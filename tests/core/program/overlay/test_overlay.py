@@ -64,6 +64,23 @@ def test_a_call_into_the_persistent_text_is_refused():
         check(linked(undefined=("helper",)))
 
 
+def test_a_call_to_a_memory_function_the_part_has_its_own_copy_of_passes():
+    """A clear the compiler made a call to memset, in the kernel's text, takes the
+    part's own copy (part_memory's names); a call to the kernel's helper is refused."""
+    memset = {"memset": (0x4200, "FUNC", "GLOBAL")}
+    persistent = dataclasses.replace(PERSISTENT, symbols=PERSISTENT.symbols | memset)
+    names = ["U", "memset", "U", "helper"]  # gcc-nm -u's words
+    memory = (("memcpy", "memset"), Path("libkm_part_memory.a"))
+    assert overlay.undefined_outside(names, memory) == ["helper"]
+    assert overlay.undefined_outside(names, None) == ["memset", "helper"]
+    own = overlay.undefined_outside(["U", "memset"], memory)
+    first, second = linked(undefined=own), linked(BASE + overlay.ALIGN, undefined=own)
+    overlay.check("mix", "pack", first, second, persistent)
+    refused = linked(undefined=overlay.undefined_outside(names, memory))
+    with pytest.raises(OverlayError, match=r"calls \['helper'\] in the persistent"):
+        overlay.check("mix", "pack", refused, second, persistent)
+
+
 def test_a_call_out_of_the_linked_part_is_refused_naming_its_callee():
     """A call the compiler made at the link (a struct copy's memcpy), which the
     object's undefined names do not list."""
@@ -98,6 +115,140 @@ def test_a_second_copy_of_runtime_state_is_refused():
 def test_a_reset_copy_of_library_state_passes():
     reset = {overlay.RESETS[0]: (BASE + 64, "OBJECT", "LOCAL")}
     check(linked(symbols=linked().symbols | reset))
+
+
+TABLE = "_ZN6headerL6kStepsE"  # a header's constexpr table, in the part and the kernel
+
+
+def constant_copy(part_bytes, kernel_bytes, read_only=True):
+    """A part holding its own copy of the kernel's LOCAL table (read-only: in its
+    .rodata, Linked.constants) and the kernel holding `kernel_bytes` of it."""
+    copy = {TABLE: (BASE + 64, "OBJECT", "LOCAL")}
+    held = {TABLE: part_bytes} if read_only else {}
+    first, second = (
+        linked(base, symbols=linked(base).symbols | copy, constants=held)
+        for base in (BASE, BASE + overlay.ALIGN)
+    )
+    kernel = {TABLE: (0xFFB00900, "OBJECT", "LOCAL")}  # its .data: the runtime's script
+    persistent = dataclasses.replace(
+        PERSISTENT,
+        symbols=PERSISTENT.symbols | kernel,
+        constants={TABLE: kernel_bytes},
+    )
+    return first, second, persistent
+
+
+def test_a_read_only_copy_of_the_kernel_s_bytes_is_not_state():
+    overlay.check(
+        "mix", "pack", *constant_copy(b"\1\0\0\0\3\0\0\0", b"\1\0\0\0\3\0\0\0")
+    )
+
+
+def test_a_read_only_copy_of_other_bytes_is_refused_saying_so():
+    copy = constant_copy(b"\1\0\0\0\3\0\0\0", b"\1\0\0\0\4\0\0\0")
+    with pytest.raises(OverlayError, match=rf"state \['{TABLE}'\].*bytes differ"):
+        overlay.check("mix", "pack", *copy)
+
+
+def test_a_writable_copy_is_refused_though_its_bytes_are_the_kernel_s():
+    copy = constant_copy(b"\1\0\0\0", b"\1\0\0\0", read_only=False)
+    with pytest.raises(OverlayError, match="its own copy of the runtime's state") as e:
+        overlay.check("mix", "pack", *copy)
+    assert "bytes differ" not in str(e.value)
+
+
+def elf_sections(*sections):
+    """A 32-bit ELF's header and section table, sections (type, flags, address,
+    offset, size): as much as progbits reads."""
+    data = bytearray(0x34 + 40 * len(sections))
+    data[0x20:0x24] = (0x34).to_bytes(4, "little")  # e_shoff
+    data[0x2E:0x32] = (40).to_bytes(2, "little") + len(sections).to_bytes(2, "little")
+    for index, (kind, flags, address, offset, size) in enumerate(sections):
+        words = np.array([0, kind, flags, address, offset, size], np.uint32)
+        data[0x34 + 40 * index : 0x34 + 40 * index + 24] = words.tobytes()
+    return bytes(data)
+
+
+def test_a_read_only_section_is_loaded_and_not_writable():
+    """.rodata (A) is read-only; .data and .got (WA) and .debug (no A) are not."""
+    data = elf_sections(
+        (1, 0x6, BASE, 0x100, 64),  # .text, AX
+        (1, 0x2, BASE + 64, 0x140, 16),  # .rodata, A
+        (1, 0x3, BASE + 80, 0x150, 8),  # .data, WA
+        (8, 0x3, BASE + 88, 0x158, 4),  # .bss, NOBITS
+        (1, 0x0, 0, 0x160, 32),  # .debug_info
+    )
+    assert overlay.progbits(data, read_only=True) == [
+        (BASE, 0x100, 64),
+        (BASE + 64, 0x140, 16),
+    ]
+    assert len(overlay.progbits(data)) == 4
+
+
+NM = """\
+00000000 T km_overlay_entry
+00000000 T _ZN7ckernel6packer4stepEv
+00000000 W _ZN7ckernel6packer5stallEv
+00000000 t _ZL5local
+00000000 W _ZN7ckernel11throttle_ptrE
+00000000 T _Z9own_helperv
+00000000 R _ZN6headerL6kStepsE
+"""
+
+
+def test_own_functions_are_the_part_s_functions_the_kernel_has_as_functions(
+    monkeypatch,
+):
+    """A part's strong and weak copies of the kernel's global or weak functions; never
+    a data name (gcc-nm prints W for a weak variable too), a function only the part
+    defines, or one the kernel holds local."""
+    kernel = {
+        "_ZN7ckernel6packer4stepEv": (0x8000, "FUNC", "GLOBAL"),
+        "_ZN7ckernel6packer5stallEv": (0x8100, "FUNC", "WEAK"),
+        "_ZL5local": (0x8200, "FUNC", "LOCAL"),
+        "_ZN7ckernel11throttle_ptrE": (0xFFB00010, "OBJECT", "WEAK"),
+        "_ZN6headerL6kStepsE": (0xFFB00900, "OBJECT", "LOCAL"),
+    }
+    monkeypatch.setattr(overlay, "run", lambda command: NM)
+    tools = types.SimpleNamespace(tool=lambda name: name)
+    assert overlay.own_functions(tools, "part.o", kernel) == [
+        "_ZN7ckernel6packer4stepEv",
+        "_ZN7ckernel6packer5stallEv",
+    ]
+
+
+def test_with_no_own_functions_the_link_is_the_one_before(tmp_path):
+    """No name: no copy of the kernel's symbols, and the link reads the kernel's own
+    ELF, word for word as before; with a copy, only its --just-symbols changes."""
+    recipe = overlay.Recipe(
+        "trisc2",
+        Path("/k/trisc2.elf"),
+        ("riscv-tt-elf-g++",),
+        "O3",
+        (),
+        (),
+        ("-flto", "-Tkernel_trisc2.ld", "-Wl,--emit-relocs"),
+        "O3",
+        (),
+    )
+    assert overlay.link_symbols(recipe, [], tmp_path) is None
+    memory = (("memset",), Path("libkm_part_memory.a"))
+    before = [
+        "riscv-tt-elf-g++",
+        "-O3",
+        "-flto",
+        "-Tpart.ld",
+        "-Wl,--just-symbols=/k/trisc2.elf",
+        "-Wl,--wrap=memset",
+        "part.o",
+        "libkm_part_memory.a",
+        "-o",
+        "part.elf",
+    ]
+    assert recipe.link_command("part.o", "part.ld", "part.elf", memory) == before
+    assert recipe.link_command("part.o", "part.ld", "part.elf", memory, None) == before
+    copy = recipe.link_command("part.o", "part.ld", "part.elf", memory, "s.elf")
+    assert copy == [w.replace("/k/trisc2.elf", "s.elf") for w in before]
 
 
 def test_a_part_larger_than_its_slot_is_refused():

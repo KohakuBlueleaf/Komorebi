@@ -55,6 +55,9 @@ SERVICE_SLOT_MOST = 10240
 ISLAND_SERVICE_SLOT_MOST = 45056
 LINK_BASE = 0x100000  # the first of the two links; the second is one line above
 LINK_LENGTH = 1 << 20
+# How a part's link binds a function its object and the persistent kernel both define
+# (link_symbols); part of its folder's key, so that a link made before is made again.
+OWN_FUNCTIONS = "the part's functions its own, the kernel's of those names made local"
 # the part's own copies of the calls a compiler emits for a copy or a clear: each a
 # member of part_memory's archive, under the define that compiles it
 MEMORY = {"memcpy": "KM_PART_MEMCPY", "memset": "KM_PART_MEMSET"}
@@ -343,17 +346,17 @@ class Recipe:
             str(out),
         ]
 
-    def link_command(self, obj, script, out, memory=None):
+    def link_command(self, obj, script, out, memory=None, symbols=None):
         """The runtime's link of this core with the builder's script, against the
-        persistent kernel's symbols; `memory`: part_memory's (names, archive), whose
-        copies the calls to those names take."""
+        kernel's symbols (from link_symbols()'s ELF `symbols`, else the kernel's own);
+        `memory`: part_memory's (names, archive), whose copies its calls take."""
         wraps, own = memory_words(memory)
         return [
             *self.compiler,
             f"-{self.link_opt}",
             *(word for word in self.lflags if not word.startswith(DROPPED_LINK)),
             f"-T{script}",
-            f"-Wl,--just-symbols={self.elf}",
+            f"-Wl,--just-symbols={symbols or self.elf}",
             *wraps,
             str(obj),
             *own,
@@ -364,10 +367,10 @@ class Recipe:
 
 @dataclass(frozen=True)
 class Linked:
-    """What the checks read of one link of a part: its base, the entry symbol's
-    address (None: none), relocation sections left, the symbols it defines {name:
-    (value, kind, binding)}, the names the object refers to, its extent and image,
-    the TABLES it defines and its calls out of the part as linked."""
+    """What the checks read of one link of a part: its base, the entry symbol's address
+    (None: none), relocation sections left, the symbols it defines {name: (value, kind,
+    binding)}, the names its object refers to outside it (undefined_outside()), its
+    extent and image, the TABLES it defines and its calls out of the part as linked."""
 
     base: int
     entry: int | None
@@ -378,6 +381,8 @@ class Linked:
     image: bytes
     tables: dict = field(default_factory=dict)  # TABLES it defines: {name: bytes}
     calls: tuple = ()  # ((name, address), ...): its calls and jumps out of the part
+    # its LOCAL objects in its read-only sections (its .rodata): {name: bytes}
+    constants: dict = field(default_factory=dict)
     # its first link's ELF and the kernel's it is called from: for the stack's count
     elf: str = field(default="", compare=False)
     kernel: str = field(default="", compare=False)
@@ -386,18 +391,20 @@ class Linked:
 @dataclass(frozen=True)
 class Persistent:
     """The persistent kernel a part links against: its .text range, its defined
-    symbols {name: (value, kind, binding)} and the bytes of the TABLES it defines."""
+    symbols {name: (value, kind, binding)}, the bytes of the TABLES it defines and of
+    its objects a part holds read-only (`constants`)."""
 
     text: tuple
     symbols: dict
     tables: dict = field(default_factory=dict)
+    constants: dict = field(default_factory=dict)
 
 
 def check(name, part, first, second, persistent, slot_bytes=None, resets=()):
-    """Refuses a part (OverlayError) that has no entry at its first byte, relocations
-    left, a call into the persistent kernel's text or out of the part, its own copy of
-    the runtime's state (but RESETS, TABLES of the kernel's bytes and `resets`, which
-    its build resets), links at two addresses that differ, or more than its slot."""
+    """Refuses a part (OverlayError) with no entry at its first byte, relocations left,
+    a call into the kernel's text (undefined_outside()'s names) or out of the part, its
+    own copy of the runtime's state (but RESETS, `resets`, TABLES and read-only copies
+    of the kernel's bytes), two links that differ, or more bytes than its slot holds."""
     where = f"overlay {name}, {part} part"
     if first.entry != first.base:
         raise OverlayError(f"{where}: no entry {ENTRY} at its first byte")
@@ -430,11 +437,19 @@ def check(name, part, first, second, persistent, slot_bytes=None, resets=()):
             persistent.symbols[symbol][2] == "LOCAL"
             and symbol in RESETS + TABLES + tuple(resets)
         )
+        and not (  # a constant: read-only in the part, the kernel's bytes
+            symbol in first.constants
+            and first.constants[symbol] == persistent.constants.get(symbol)
+        )
     ]
     if copies:
+        differ = [
+            s for s in copies if s in first.constants and s in persistent.constants
+        ]
         raise OverlayError(
             f"{where}: its own copy of the runtime's state {copies[:4]}; the "
             "persistent kernel's is the one that counts"
+            + (f" (read-only, but bytes differ: {differ[:4]})" if differ else "")
         )
     differing = [
         symbol
@@ -505,8 +520,9 @@ def elf_symbols(recipe, elf, own=False):
     return found
 
 
-def persistent_facts(recipe):
-    """The persistent kernel's .text range and symbols."""
+def persistent_facts(recipe, constants=()):
+    """The persistent kernel's .text range and symbols, and the bytes of its objects
+    named in `constants` (a part's read-only copies: Linked.constants)."""
     sections = run([recipe.tool("readelf"), "-SW", str(recipe.elf)])
     for line in sections.splitlines():
         words = line.replace("[ ", "[").split()
@@ -514,7 +530,8 @@ def persistent_facts(recipe):
             at, size = int(words[3], 16), int(words[5], 16)
             symbols = elf_symbols(recipe, recipe.elf)
             tables = table_bytes(recipe, recipe.elf, symbols)
-            return Persistent((at, at + size), symbols, tables)
+            held = table_bytes(recipe, recipe.elf, symbols, tuple(constants))
+            return Persistent((at, at + size), symbols, tables, held)
     raise OverlayError(f"{recipe.elf}: no .text")
 
 
@@ -551,6 +568,7 @@ def linked_facts(recipe, elf, base, undefined):
         image,
         table_bytes(recipe, elf, symbols),
         calls_out(recipe, elf, base, extent),
+        constant_bytes(recipe, elf),
     )
 
 
@@ -572,6 +590,51 @@ def calls_out(recipe, elf, base, end):
             out[int(target[1], 16)] = target[2].split("+")[0]
         before = (mnemonic, operands)
     return tuple((name, at) for at, name in sorted(out.items()))
+
+
+def undefined_outside(names, memory):
+    """The names a part's object refers to outside itself, from `names` (gcc-nm -u's
+    words): all but those part_memory's (names, archive) `memory` gives it its own copy
+    of, as the link sends every call to those (the compiler's too) to that copy."""
+    own = () if memory is None else memory[0]
+    return [name for name in names if name != "U" and name not in own]
+
+
+def own_functions(recipe, obj, kernel):
+    """The names of the functions `obj` defines (gcc-nm: T, W, t, w) that the kernel's
+    symbols `kernel` (elf_symbols') have as a global or weak function: the part has its
+    own copy of each (an inline or header function). Data is never among them."""
+    defined = run([recipe.tool("gcc-nm"), "--defined-only", str(obj)]).splitlines()
+    names = {w[2] for w in map(str.split, defined) if len(w) == 3 and w[1] in "TWtw"}
+    return sorted(
+        name
+        for name in names
+        if name in kernel and kernel[name][1:] in (("FUNC", "GLOBAL"), ("FUNC", "WEAK"))
+    )
+
+
+def link_symbols(recipe, names, work):
+    """The ELF a part's link reads the kernel's symbols from: None (the kernel's own)
+    when `names` (own_functions') is empty, else a copy kept in `work` with those names
+    local, which a link does not bind to: the part's calls take its own copies."""
+    if not names:
+        return None
+    out = work / "kernel-symbols.elf"
+    if out.is_file():  # the folder's key holds the kernel and the part's source
+        return out
+    listing = work / "own-functions.txt"
+    write_into(listing, "".join(f"{name}\n" for name in names))
+    run_into(
+        out,
+        lambda path: [
+            recipe.tool("objcopy"),
+            f"--localize-symbols={listing}",
+            *("-R", ".rela*", "-R", ".debug*"),  # not read by the link
+            str(recipe.elf),
+            str(path),
+        ],
+    )
+    return out
 
 
 def memory_words(memory):
@@ -619,15 +682,15 @@ def no_lto(recipe, source, out, define):
     return command
 
 
-def table_bytes(recipe, elf, symbols):
-    """{name: bytes} of the TABLES an ELF defines (`symbols`: elf_symbols'), read from
-    its sections; {} when it defines none (nothing read)."""
-    if not any(symbol in symbols for symbol in TABLES):
+def table_bytes(recipe, elf, symbols, names=TABLES):
+    """{name: bytes} of the TABLES (or other `names`) an ELF defines (`symbols`:
+    elf_symbols'), read from its sections; {} when it defines none (nothing read)."""
+    if not any(symbol in symbols for symbol in names):
         return {}
     sizes = {}
     for line in run([recipe.tool("readelf"), "-sW", str(elf)]).splitlines():
         words = line.split()
-        if len(words) == 8 and words[7] in TABLES and words[6] != "UND":
+        if len(words) == 8 and words[7] in names and words[6] != "UND":
             sizes[words[7]] = (int(words[1], 16), int(words[2]))
     data = Path(elf).read_bytes()
     found = {}
@@ -640,14 +703,38 @@ def table_bytes(recipe, elf, symbols):
     return found
 
 
-def progbits(data):
-    """(address, file offset, size) of each PROGBITS section of a 32-bit ELF."""
+def constant_bytes(recipe, elf):
+    """{name: bytes} of an ELF's LOCAL objects that lie in its read-only sections (a
+    linked part's .rodata), read from them; {} when it has none (nothing read)."""
+    sizes = {}
+    for line in run([recipe.tool("readelf"), "-sW", str(elf)]).splitlines():
+        words = line.split()
+        defined = len(words) == 8 and words[0][:-1].isdigit() and words[6].isdigit()
+        if defined and words[3] == "OBJECT" and words[4] == "LOCAL":
+            sizes[words[7]] = (int(words[1], 16), int(words[2]))
+    if not sizes:
+        return {}
+    data = Path(elf).read_bytes()
+    found = {}
+    for name, (value, size) in sizes.items():
+        for address, offset, length in progbits(data, read_only=True):
+            if address <= value and value + size <= address + length:
+                found[name] = data[
+                    offset + value - address : offset + value - address + size
+                ]
+    return found
+
+
+def progbits(data, read_only=False):
+    """(address, file offset, size) of each PROGBITS section of a 32-bit ELF;
+    `read_only`: only those loaded and not writable."""
     (table,) = np.frombuffer(data, "<u4", 1, 0x20)
     entry, count = np.frombuffer(data, "<u2", 2, 0x2E)
     out = []
     for index in range(int(count)):
         words = np.frombuffer(data, "<u4", 6, int(table) + index * int(entry))
-        if words[1] == 1 and words[5]:  # SHT_PROGBITS, not empty
+        constant = words[2] & 3 == 2  # SHF_ALLOC without SHF_WRITE
+        if words[1] == 1 and words[5] and (constant or not read_only):  # SHT_PROGBITS
             out.append((int(words[3]), int(words[4]), int(words[5])))
     return out
 
@@ -734,6 +821,7 @@ def build_part(
     digest = hashlib.sha256(preprocessed.read_bytes() + recipe_key.encode())
     provided = recipe.provided()
     digest.update(recipe.elf.read_bytes() + (SCRIPT + provided).encode())
+    digest.update(OWN_FUNCTIONS.encode())
     work = Path(cache) / f"{stem}-{digest.hexdigest()[:16]}"
     work.mkdir(exist_ok=True)
     obj = work / "part.o"
@@ -754,8 +842,10 @@ def build_part(
     os.link(obj, pinned)
     try:
         names = run([recipe.tool("gcc-nm"), "-u", str(pinned)]).split()
-        undefined = [name for name in names if name != "U"]
         memory = part_memory(recipe, cache)
+        outside = undefined_outside(names, memory)
+        own = own_functions(recipe, pinned, elf_symbols(recipe, recipe.elf))
+        symbols = link_symbols(recipe, own, work)
         links = []
         for base in (LINK_BASE, LINK_BASE + ALIGN):
             script, elf = work / f"part-{base:x}.ld", work / f"part-{base:x}.elf"
@@ -764,14 +854,14 @@ def build_part(
                 run_into(
                     elf,
                     lambda path, ld=script: recipe.link_command(
-                        pinned, ld, path, memory
+                        pinned, ld, path, memory, symbols
                     ),
                     work,
                 )
-            links.append(linked_facts(recipe, elf, base, undefined))
+            links.append(linked_facts(recipe, elf, base, outside))
     finally:
         pinned.unlink(missing_ok=True)
-    persistent = persistent_facts(recipe)
+    persistent = persistent_facts(recipe, links[0].constants)
     again = mop_defines(part, links[0], persistent)
     if again and more is None:
         return build_part(
