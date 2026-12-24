@@ -1594,6 +1594,8 @@ def message_needs(compiled):
     needs = {}
     if compiled.messages:
         needs["message_bytes"] = 4 * line_words(compiled)
+    if compiled.batch is not None:
+        needs["full_packets"] = True
     bodies = max((c.body_bytes for c in compiled.message_classes.values()), default=0)
     if bodies:
         needs["body_bytes"] = bodies
