@@ -245,8 +245,15 @@ IndexError: lookup.py, line 41, `km.go(self.table[slot])`: index 16,384 of 16,38
 
 A thread's words and functions are Python's: arithmetic, comparisons, `and`, `or`, `not`,
 `a if c else b`, `min`, `max`, `abs`, `int`, `float`, `len`, `math.sqrt`, `floor`, `exp`,
-`log`, `sin` and `cos`, and calls of Python functions with typed parameters and a typed
-result (`def mix(x: km.u32) -> km.u32`).
+`log`, `sin` and `cos`, a word's `bit_count()` and `bit_length()`, and calls of Python
+functions with typed parameters and a typed result (`def mix(x: km.u32) -> km.u32`).
+
+**A word is 32 bits without a sign, and its arithmetic is mod 2^32**: `0 - x` is the
+wrapped value, and `<`, `//`, `%` and `>>` take it as a number from 0 to 2^32 - 1. It is
+the same word where Python runs the lines: the elements of `km.Words[n](...)`, the word
+fields of an object made by `km.Held[T](...)` and `km.u32(x)` wrap, and so does what they
+are combined with, so no line needs a mask. An int Python makes itself, a literal or
+`range`'s, is Python's until it meets a word: `km.u32(0 - 1)` makes it one.
 
 ## Pinned threads of tiles
 

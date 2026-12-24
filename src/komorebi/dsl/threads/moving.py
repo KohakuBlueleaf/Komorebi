@@ -439,7 +439,7 @@ class ThreadLines(Lines):
             return
         self.once(s)
         word = node.word
-        self.put(f"// line {s.lineno}: {ast.unparse(word.call)}")
+        self.put(f"// {ast.unparse(word.call)}")
         getattr(self, f"word_{word.kind}")(node, word)
         if isinstance(s, ast.AugAssign):  # the answer has a name: now the sum
             answer = ast.copy_location(ast.Name(word.result, ast.Load()), s)
@@ -725,7 +725,7 @@ class ThreadLines(Lines):
         index, *shared = thread.definition.args.args[1:]
         once = "KM_ONCE " if self.framed else ""  # it is entered from more places
         out = [
-            f"// {thread.where.cls}.{thread.name}, line {thread.definition.lineno}",
+            f"// {thread.where.cls}.{thread.name}",
             f"{once}inline void thread_{thread.name}(",
             "    km::Threads& km_t,",
             "    uint32_t km_entry,",
