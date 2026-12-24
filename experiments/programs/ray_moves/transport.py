@@ -68,6 +68,8 @@ class PageDynamic(Dynamic):
     """A dynamic handler on the page-sized copy: its own message limit and its own
     packet size (messages of a packet and of a bin) for the buffers."""
 
+    bins: int = 16
+
     def __post_init__(self):
         constants = page_constants()
         if self.message_bytes % 64 or not (
@@ -77,10 +79,14 @@ class PageDynamic(Dynamic):
         if not 1 <= self.bins <= constants["kMessagesBinsMax"]:
             raise ValueError(f"bins {self.bins}: not in 1..16")
 
-    def args(self, queue, lines, body=0, x280=None, direct=0, stamps=0):
-        """The copy's own km::MessagesArgs: the runtime's words before its bodies."""
+    def args(self, queue, lines, slots, body=0, x280=None, direct=0, stamps=0):
+        """The copy's own km::MessagesArgs: the runtime's words, bins for its slots."""
         fields = abi.struct_fields(KERNELS / "page_messages.hpp", "MessagesArgs")
-        return super().args(queue, lines)[: len(fields)]
+        return super().args(queue, lines, self.bins)[: len(fields)]
+
+    def slots_bytes(self, cores):
+        """The copy has no slots: every message goes through a queue."""
+        return 64
 
     def buffers(self):
         constants = page_constants()
@@ -193,14 +199,13 @@ def load_program(session, size, arguments, bundle):
     options = {"message_bytes": size}
     if variant == "bodies":  # a line, and the bundle as its body
         options = {"message_bytes": LINE_BYTES, "body_bytes": size}
-    if arguments.flush_age is not None:  # the writer's flush_age (Dynamic's default)
-        options["flush_age"] = arguments.flush_age
-    kind = PageDynamic if variant in ("pages", "zero-copy") else Dynamic
+    kind = Dynamic
+    if variant in ("pages", "zero-copy"):
+        kind, options["bins"] = PageDynamic, arguments.bins
     program.messages = kind(
         handler=bundle["kHandlerBundle"],
         max_live=queue,
         queue_messages=queue,
-        bins=arguments.bins,
         counters=2,
         **options,
     )
@@ -348,7 +353,6 @@ def main():
     probe.add_argument("--queue-small", type=int, default=16384)
     probe.add_argument("--queue-pages", type=int, default=4096)
     probe.add_argument("--bins", type=int, default=16)
-    probe.add_argument("--flush-age", type=int, default=None)
     probe.add_argument("--deadline", type=float, default=10.0)
     probe.add_argument("--wait", type=float, default=1.0)
     probe.add_argument(
