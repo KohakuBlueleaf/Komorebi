@@ -793,9 +793,10 @@ class _Backend:
 
     def release_l1(self):
         """A finished run's L1 tensors (its host transfer buffer, control blocks and
-        trace, all read back) given back, so a later load of the session has them."""
+        trace, all read back; its messages) given back, for the session's next load."""
         self.io = [tensor for tensor in self.io if tensor.in_dram]
         self.control = self.trace_tensor = None
+        self.slots = self.inbox = self.direct = None
         self.bounds_tensors = []
 
     def _held_bytes(self):
