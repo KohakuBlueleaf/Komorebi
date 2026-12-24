@@ -89,6 +89,7 @@ class LoadMixin:
         """Nothing loaded yet."""
         self._last_total = 0  # the kernels' total of the last load built
         self.run = None
+        self.kept_run = None  # the run keep() left on the cards
         self.island = None  # (graph, i) of the loaded run: Session.load's `island`
         self.link_area = 0  # its link area's L1 address (Session.load's `link`), or 0
         self.link_plan = None  # Session.load's `link`
@@ -215,6 +216,7 @@ class LoadMixin:
         on every core, then the dispatcher and the X280 thread; returns a Run
         (docs/reference/host.md). A session not given `kernel_bytes` opens its card
         again first when the kernels need another kernel buffer (kernel_buffer)."""
+        self.unload()
         listed = list(program) if isinstance(program, (list, dict)) else [program]
         kernel_module.tile_words_checked(listed, self.arch)  # before any build
         module = self._module or native.load_module(self.tree)
@@ -247,6 +249,27 @@ class LoadMixin:
         self._kept.stop()
         self._remember(program)
         return run
+
+    def load_kept(self, program, **options):
+        """(the Run of `program`, whether it is a new load): the one keep() left on the
+        cards, or load(program, **options)."""
+        run, self.kept_run = self.kept_run, None
+        if run is not None and run.program is program and run.alive():
+            return run, False
+        self.kept_run = run
+        return self.load(program, **options), True
+
+    def keep(self, run):
+        """Leaves a run whose commands are done on the cards for the next load_kept of
+        its program. What needs its cores or their L1 stops it first: a load, a tensor
+        made, a tensor's own read or write, close()."""
+        self.kept_run = run
+
+    def unload(self):
+        """Stops the run keep() left on the cards, if there is one."""
+        run, self.kept_run = self.kept_run, None
+        if run is not None and not run.stopped:
+            run.stop()
 
     def _remember(self, program):
         """The kernel buffer a load needed, kept for the script's next run."""

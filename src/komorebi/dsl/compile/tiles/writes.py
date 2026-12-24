@@ -495,7 +495,8 @@ def write_field(frame, node, call, field_, first=0, columns=None):
         refuse(
             frame.where,
             node,
-            f"self.{field_} holds {columns or pages} tile(s) here and {written.id} is "
+            f"{ast.unparse(call.func.value)} holds {columns or pages} tile(s) and "
+            f"{written.id} is "
             f"{value.width}",
             f"declare self.{field_}: km.L1[km.bf16, {value.width}, 32, 32]",
         )

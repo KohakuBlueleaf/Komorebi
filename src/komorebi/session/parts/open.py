@@ -118,6 +118,7 @@ class OpenMixin:
     tree: Any  # Session
     _starting: Any  # LoadMixin
     run: Any  # LoadMixin
+    unload: Callable  # LoadMixin
 
     def _init_open(self):
         """The connection's state before open: no device module, no channel mapped."""
@@ -290,6 +291,7 @@ class OpenMixin:
         try:
             if self._memory is not None:
                 self._memory.closed()
+            self.unload()
         finally:
             self._close_run()
 
