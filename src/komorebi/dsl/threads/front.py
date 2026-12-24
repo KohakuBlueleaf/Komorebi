@@ -106,13 +106,24 @@ class Tiles:
         return self.count * TILE_BYTES
 
 
+MATRICES = [front.FORMATS[name] for name in ("bf16", "bfp8_b")]  # of a matrix
+
+
 @dataclass(frozen=True)
 class Matrix:
     """`km.Copies[km.bf16, rows, columns]`: a matrix the products of a batch method
-    read, whole on each core that answers its questions."""
+    read, whole on each core that answers its questions; `vector`: one row, declared
+    `km.Copies[km.bf16, columns]`."""
 
+    format: front.Format
     rows: int
     columns: int
+    vector: bool = False
+
+    @property
+    def shape(self):
+        """Its values' shape in numpy."""
+        return (self.columns,) if self.vector else (self.rows, self.columns)
 
     @property
     def tiles(self):
@@ -202,6 +213,8 @@ class Living:
         if not isinstance(key, tuple) or len(key) != 2:
             raise ProgramError(f"{said}[T, n]: an element's type and the count")
         kind, count = type_of(key[0]), key[1]
+        if key[0] in MATRICES:
+            return self.matrix(said, key[0], 1, count, vector=True)
         if kind is None or isinstance(kind, Object):
             raise ProgramError(
                 f"{said}[{key[0]!r}, ...]: an element is km.{spelling('u32')}, "
@@ -216,15 +229,22 @@ class Living:
             )
         return Placed(self.kind, kind, count)
 
-    def matrix(self, said, format_, rows, columns):
-        """`km.Copies[km.bf16, rows, columns]`."""
+    def matrix(self, said, format_, rows, columns, vector=False):
+        """`km.Copies[km.bf16, rows, columns]`, or km.bfp8_b."""
         sized = all(type(n) is int and n >= 1 for n in (rows, columns))
-        if self.kind != "copies" or format_ != front.FORMATS["bf16"] or not sized:
+        if self.kind != "copies" or format_ not in MATRICES or not sized:
+            other = (
+                ": km.bfp8 has another exponent, which the matrix unit does not take "
+                "beside bfloat16"
+                if format_ == front.FORMATS["bfp8"]
+                else ""
+            )
             raise ProgramError(
                 f"{said}[{format_!r}, {rows!r}, {columns!r}]: a matrix is "
-                f"km.{spelling('copies')}[km.bf16, rows, columns], two ints"
+                f"km.{spelling('copies')}[km.bf16, rows, columns] or "
+                f"km.{spelling('copies')}[km.bfp8_b, rows, columns], two ints{other}"
             )
-        return Placed(self.kind, Matrix(rows, columns), 1)
+        return Placed(self.kind, Matrix(format_, rows, columns, vector), 1)
 
 
 @dataclass(frozen=True)

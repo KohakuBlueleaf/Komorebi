@@ -3,6 +3,7 @@ class the class compiler makes: its matrices fields, a product a product of two 
 its answer a row a question. The threads run in that handler's message loop."""
 
 import ast
+import inspect
 import types
 from dataclasses import dataclass
 
@@ -16,6 +17,7 @@ from komorebi.dsl.threads.owner import km_name, returned, self_name
 
 FIRST = 3  # a question's word of its first value
 QUESTIONS = 32  # a tile's rows
+WIDE = 8  # tiles of sums DST holds: a wider product is made of several
 
 
 @dataclass
@@ -48,6 +50,43 @@ class Runtime:
         return f"uint32_t* {name} = km_threads.answering({incoming});"
 
 
+def product_of(function):
+    """The `a @ w` a tile function of `return a @ w` or `return a @ w + b` returns, its
+    parameters in that order; None of another."""
+    if is_product(function.function):
+        return source_of(function.function)[0].body[-1].value
+    definition = source_of(function.function)[0]
+    value = getattr(definition.body[-1], "value", None)
+    names = [argument.arg for argument in definition.args.args]
+    if len(names) != 3 or ast.unparse(value) != "{} @ {} + {}".format(*names):
+        return None
+    return value.left
+
+
+def biased(function):
+    return len(inspect.signature(function.function).parameters) == 3
+
+
+def product_alone(function, name):
+    """The tile function `return a @ w` of a tile function's product, its fidelity."""
+    definition, lines, first = source_of(function.function)
+    definition.name = name
+    definition.args.args = definition.args.args[:2]
+    definition.body = [ast.copy_location(ast.Return(product_of(function)), definition)]
+    definition.decorator_list = []
+
+    def product(a, w):
+        return a @ w
+
+    product.__name__ = name
+    code = function.function.__code__  # errors name the author's own line
+    product.__code__ = product.__code__.replace(
+        co_filename=code.co_filename, co_firstlineno=code.co_firstlineno
+    )
+    product.made_source = definition, lines, first
+    return front.TileFunction(product, fidelity=function.fidelity)
+
+
 class Batch:
     """The batch method `name` of a class: `lines` of its handler, its `fields`, the
     `weights` it reads, the C++ that fills a row from a question (`filled`)."""
@@ -63,6 +102,8 @@ class Batch:
         )
         self.names = self.function.__globals__
         self.fields, self.lines, self.weights = {}, [], []
+        self.biases = []  # of the weights: one row, added to every row
+        self.functions = {}  # the tile functions the handler's lines call
         self.scope, self.filled = {}, None
         said = f"km.{spelling('batch_questions')}({QUESTIONS})"
         if method.most != QUESTIONS:
@@ -155,9 +196,7 @@ class Batch:
         ):
             return self.rows(node, name)
         around, inner = [], node
-        while (function := self.tile_function(inner)) and not is_product(
-            function.function
-        ):
+        while (function := self.tile_function(inner)) and not product_of(function):
             if len(inner.args) != 1 or inner.keywords:
                 self.refuse(
                     inner,
@@ -165,14 +204,15 @@ class Batch:
                     "line does after its product is worked out in place",
                     "give it one matrix",
                 )
-            around.append(ast.unparse(inner.func))
+            around.append(f"tile_{function.name}")
+            self.functions[around[-1]] = function
             inner = inner.args[0]
-        if function is None or len(inner.args) != 2:
+        if function is None or len(inner.args) != (3 if biased(function) else 2):
             self.refuse(
                 node,
                 f"{ast.unparse(inner)} is no matrix of a batch method",
                 f"write km.{spelling('question_rows')}(...), or a tile function of a "
-                "product (`return a @ w`) of a matrix and a "
+                "product (`return a @ w`, `return a @ w + b`) of a matrix and a "
                 f"km.{spelling('copies')}[km.bf16, rows, columns]",
             )
         left = self.matrix(inner.args[0], "x")
@@ -186,17 +226,40 @@ class Batch:
             )
         left.read = True
         columns = self.owner.matrices[weights].type.columns
+        bias = self.bias(inner, columns) if len(inner.args) == 3 else None
         made = self.field(name, columns, node.lineno)
+        product = f"product_{function.name}"
+        self.functions[product] = product_alone(function, product)
         tiles = -(-columns // 32)
-        zeros = f"km.{spelling('tile')}.{spelling('zeros')}(km.fp32, {tiles})"
-        value = "".join(f"{each}(" for each in around) + "sums" + ")" * len(around)
-        total = f"sums_{made.field}"
-        self.add(node, f"{total} = {zeros}")
-        product = ast.unparse(inner.func)
-        self.add(node, f"{total} += {product}(self.{left.field}, self.{weights})")
-        value = value.replace("sums", total)
-        self.add(node, f"self.{made.field}.write({value})")
+        for first in range(0, tiles, WIDE):  # as many columns as DST holds
+            count = min(WIDE, tiles - first)
+            part = f"[:, {first}:{first + count}]"
+            window = part if tiles > WIDE else ""
+            total = f"sums_{made.field}_{first}"
+            zeros = f"km.{spelling('tile')}.{spelling('zeros')}(km.fp32, {count})"
+            self.add(node, f"{total} = {f'self.{bias}{part}' if bias else zeros}")
+            self.add(
+                node,
+                f"{total} += {product}(self.{left.field}, self.{weights}{window})",
+            )
+            value = "".join(f"{each}(" for each in around) + total + ")" * len(around)
+            self.add(node, f"self.{made.field}{window}.write({value})")
         return made
+
+    def bias(self, node, columns):
+        """The name of the one row a product's tile function adds to every row."""
+        name = self.weight(node.args[2])
+        shape = self.owner.matrices[name].type
+        if (shape.rows, shape.columns) != (1, columns):
+            self.refuse(
+                node,
+                f"self.{name} is {' x '.join(map(str, shape.shape))}, added to rows of "
+                f"{columns}",
+                f"declare self.{name}: km.{spelling('copies')}[km.bf16, {columns}]",
+            )
+        if name not in self.biases:
+            self.biases.append(name)
+        return name
 
     def tile_function(self, node):
         """The tile function a call names (the module's, or the class's), or None."""
@@ -207,6 +270,9 @@ class Batch:
             found = self.names.get(node.func.id)
         elif self_name(node.func):
             found = self.owner.tile_functions.get(node.func.attr)
+        elif isinstance(node.func, ast.Attribute):
+            module = self.names.get(ast.unparse(node.func.value))
+            found = getattr(module, node.func.attr, None)
         return found if isinstance(found, front.TileFunction) else None
 
     def weight(self, node):
@@ -338,9 +404,8 @@ class Batch:
     def annotations(self, addresses):
         made = {name: front.L1[front.FORMATS["u32"], 1] for name in addresses}
         for name in self.weights:
-            made[name] = front.L1[
-                front.FORMATS["bf16"], *self.owner.matrices[name].type.tiles, 32, 32
-            ]
+            matrix = self.owner.matrices[name].type
+            made[name] = front.L1[matrix.format, *matrix.tiles, 32, 32]
         for name, (format_, columns) in self.fields.items():
             made[name] = front.L1[format_, 1, -(-columns // 32), 32, 32]
         return made
@@ -369,7 +434,7 @@ def {self.name}(self):
             km.cxx("PACK((km_threads.answered()));")
         km.cxx("PACK((km_threads.batch_end()));")
 """
-        return self.made(text, self.lines, Question=message)
+        return self.made(text, self.lines, Question=message, **self.functions)
 
     def made(self, text, lines, **names):
         """A function of the class with `lines` after its loop's first, their places

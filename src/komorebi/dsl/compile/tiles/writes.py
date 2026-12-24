@@ -210,6 +210,9 @@ def write(frame, node, call):
     target = call.func.value
     if scope.field_name(frame, target) is not None:
         return write_field(frame, node, call, scope.field_name(frame, target))
+    window = expressions.field_columns(frame, target)
+    if window is not None:
+        return write_field(frame, node, call, *window)
     if isinstance(target, ast.Subscript) and scope.field_name(frame, target.value):
         return write_row(
             frame, node, call, scope.field_name(frame, target.value), target.slice
@@ -422,11 +425,11 @@ def write(frame, node, call):
     )
 
 
-def write_field(frame, node, call, field_):
-    """`self.f.write(acc)`, acc DST sums (or `f(acc)`, `f(acc, self.s[r])` a
-    function of them): acc's tiles packed into the field's pages for products
-    that take it as their left side. A write frees the last one's pages (their
-    readers are done), the handler's end frees the last."""
+def write_field(frame, node, call, field_, first=0, columns=None):
+    """`self.f.write(acc)`, acc DST sums (or `f(acc)`, `f(acc, self.s[r])`): packed
+    into the field's pages for products that take it on their left; the last write's
+    pages are freed first, the last ones at the handler's end. `self.f[:, a:b].write`:
+    `columns` from `first` on, a field's windows in order."""
     written = call.args[0] if len(call.args) == 1 else None
     if isinstance(written, ast.Attribute) and batches.batch_named(frame, written.value):
         return batches.fill_rows(frame, node, field_, written)
@@ -477,11 +480,22 @@ def write_field(frame, node, call, field_):
             "a field of its own",
             f"declare a field for the write: km.L1[km.bf16, {value.width}, 32, 32]",
         )
-    if pages != value.width:
+    written_to = frame.windows.pop(field_, 0)
+    if first != written_to:
         refuse(
             frame.where,
             node,
-            f"self.{field_} holds {pages} tile(s) and {written.id} is "
+            f"self.{field_} is written up to column {written_to}, and this window "
+            f"starts at {first}",
+            "write a field's windows in the order of its columns, each once",
+        )
+    if first + value.width < pages:
+        frame.windows[field_] = first + value.width
+    if (columns or pages) != value.width:
+        refuse(
+            frame.where,
+            node,
+            f"self.{field_} holds {columns or pages} tile(s) here and {written.id} is "
             f"{value.width}",
             f"declare self.{field_}: km.L1[km.bf16, {value.width}, 32, 32]",
         )
@@ -497,13 +511,14 @@ def write_field(frame, node, call, field_):
     value.kind, value.popped = "written", True
     frame.dst_live = None
     state = getattr(value, "state", None)
-    text = (
+    freed = (
         f"if ({held}) {{  // the last write's pages: their products are done\n"
         f"    cb_pop_front({buffer}, {buffer}Pages);\n"
         "}\n"
-        f"{pack(value.dst, buffer, value.width)}\n"
-        f"{held} = km_ok;"
     )
+    text = f"{'' if first else freed}{pack(value.dst, buffer, value.width)}"
+    if field_ not in frame.windows:  # the field's last tiles
+        text += f"\n{held} = km_ok;"
     compute = [Line(text, {"km_ok"})]
     if state is not None:
         steps.state_packed(
