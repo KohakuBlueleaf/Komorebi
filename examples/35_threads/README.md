@@ -119,12 +119,12 @@ One card, 2026-12-25, 262,144 paths of 31.6 cells, the median of 3 runs of
 
 | Cores a copy | Cores | ms | million paths a second | million cells a second | cores busy |
 |---:|---:|---:|---:|---:|---:|
-| 1 | 118 | 119.5 | 2.19 | 69.2 | 97 % |
-| 2 | 118 | 151.4 | 1.73 | 54.7 | 78 % |
-| 4 | 116 | 189.2 | 1.39 | 43.7 | 66 % |
-| 8 | 112 | 205.1 | 1.28 | 40.3 | 65 % |
-| 16 | 112 | 256.1 | 1.02 | 32.3 | 57 % |
-| 118 | 118 | 732.8 | 0.36 | 11.3 | 20 % |
+| 1 | 118 | 119.1 | 2.20 | 69.5 | 97 % |
+| 2 | 118 | 151.3 | 1.73 | 54.7 | 78 % |
+| 4 | 116 | 188.3 | 1.39 | 44.0 | 65 % |
+| 8 | 112 | 204.2 | 1.28 | 40.5 | 65 % |
+| 16 | 112 | 254.8 | 1.03 | 32.5 | 56 % |
+| 118 | 118 | 719.3 | 0.36 | 11.5 | 20 % |
 
 **Right** is judged against the same algorithm in numpy with the same random words, in
 fp64. A ray that passes within rounding of an edge goes another way, so some paths end
@@ -143,20 +143,20 @@ Where a path's time goes, in us of a core (its wall time x cores / paths):
 
 | Cores a copy | 1 | 8 | 118 |
 |---|---:|---:|---:|
-| the thread's own lines (one core alone) | 51.4 | 51.4 | 51.4 |
-| messages, on the thread's CPU | 0.7 | 5.8 | 12.9 |
-| idle | 1.7 | 30.4 | 265.6 |
-| together | 53.8 | 87.6 | 329.9 |
+| the thread's own lines (one core alone) | 52.1 | 52.1 | 52.1 |
+| messages, on the thread's CPU | about 0 | 4.6 | 11.9 |
+| idle | 1.8 | 30.6 | 259.8 |
+| together | 53.6 | 87.2 | 323.7 |
 | goes that leave their core, a path | 0 | 7.5 | 18.4 |
 
 The idle cores wait for one of each copy: every path begins in the eye's cell, and the
-core that holds it is busy 99 to 100 % of the run. Six cores more than whole groups make it worse
-(118 with 14 copies of 8: 329.9 ms), since they all go to the last copy.
+core that holds it is busy 99 to 100 % of the run. Six cores more than whole groups make
+it worse (`--ranks 118`, 14 copies: 327.0 ms), since they all go to the last copy.
 
 The thread's lines run on pack's CPU, which does float arithmetic in software: 58 cycles
-an addition, 102 a product, 216 a division, 507 a square root. By the operations a path
-makes, 45 of its 51 us are float: 14 the divisions that find the next cell, 12 the rest of
-that, 8 the balls, 10 the scattering.
+an addition, 102 a product, 216 a division, 581 a square root. By the operations a path
+makes, 47 of its 52 us are float: 14 the divisions that find the next cell, 13 the rest of
+that, 9 the balls, 11 the scattering.
 
 ### Threads that send and wait for tiles
 
