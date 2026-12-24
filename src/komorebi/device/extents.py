@@ -12,6 +12,19 @@ import numpy as np
 # bytes of every core's L1 each.
 MOST = 1024
 LINE = 64  # a list entry counts a tensor's bytes in 64-byte lines
+_once = None  # inside collected(): whether its one collection is made; else None
+
+
+@contextlib.contextmanager
+def collected():
+    """For a block that drops none of a session's tensors (a load, a class's make):
+    it asks for the live ones several times and collects at most once."""
+    global _once
+    before, _once = _once, bool(_once)
+    try:
+        yield
+    finally:
+        _once = before
 
 
 class Registry:
@@ -20,18 +33,6 @@ class Registry:
     def __init__(self):
         self._tensors = weakref.WeakValueDictionary()
         self._made = 0
-        self._collected = False  # inside collected(): live() collects no more
-
-    @contextlib.contextmanager
-    def collected(self):
-        """Collects once for a block that drops none of the session's tensors (a
-        load, which asks for the live ones several times)."""
-        gc.collect()
-        self._collected = True
-        try:
-            yield
-        finally:
-            self._collected = False
 
     def add(self, tensor):
         if tensor.in_dram:
@@ -48,8 +49,10 @@ class Registry:
         """The tensors still alive and not freed (a freed one has no address), after
         a collection: a tensor only a reference cycle holds is not counted, so a
         class's room and the load's list do not depend on when Python collects."""
-        if not self._collected:
+        global _once
+        if self._tensors and not _once:  # none: a collection adds no tensor
             gc.collect()
+            _once = None if _once is None else True
         return [t for t in self._tensors.values() if not getattr(t, "freed", False)]
 
 
