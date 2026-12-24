@@ -105,7 +105,7 @@ def folder_of(cls):
     [
         (Unwritten, r"self\.h is neither written above in this handler nor filled"),
         (Filled, r"self\.h is filled, summed into or a body's"),
-        (Narrow, r"self\.h holds 4 tile\(s\) and acc is 2"),
+        (Narrow, r"self\.h holds 4 tile\(s\) here and acc is 2"),
         (Short, r"self\.h is a row of 4 tile\(s\) and acc 4: the stream is 4 rows"),
     ],
 )
