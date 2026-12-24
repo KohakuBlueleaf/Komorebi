@@ -315,7 +315,8 @@ def run(self, threads, count, *args):
     status = read(self.session, self.status)[: self.ranks].astype(np.int64)
     if not mock.active():
         ended(self, names, count, status, self.frame_memory.read)
-    self.busy = status[:, BUSY] / np.maximum(status[:, CYCLES], 1)
+    busy, cycles = (status[:, w] + status[:, w + 1] * 2.0**32 for w in (BUSY, CYCLES))
+    self.busy = busy / np.maximum(cycles, 1)
     self.batch = status[:, QUESTIONS].sum() / max(status[:, BATCHES].sum(), 1)
     return event
 
