@@ -15,6 +15,10 @@ namespace km {
         return 0;
     }
 
+    inline uint64_t wall64() {
+        return 0;
+    }
+
     struct Message {
         uint32_t handler;
         uint32_t words[64];
