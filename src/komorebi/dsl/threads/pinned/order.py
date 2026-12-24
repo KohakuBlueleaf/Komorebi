@@ -7,13 +7,13 @@ from komorebi.dsl.front.names import spelling
 from komorebi.errors import ProgramError
 
 
-def order(owner, threads, ranks):
-    """{rank: [(thread, step)]} of `threads` {(method, number): steps}, thread i of a
-    method on rank i mod the ranks; each wait's value is the one sent (`same`). A core
+def order(owner, threads, rank_of):
+    """{rank: [(thread, step)]} of `threads` {(method, number): steps}, each on its
+    rank_of(thread); each wait's value is the one sent (`same`). A core
     runs its threads in turn, each until it stands at a wait nobody has answered."""
     standing = defaultdict(list)
     for thread in threads:
-        standing[thread[1] % ranks].append([thread, 0])
+        standing[rank_of(thread)].append([thread, 0])
     mail, lists = defaultdict(deque), {rank: [] for rank in standing}
     moved = True
     while moved:
@@ -22,7 +22,7 @@ def order(owner, threads, ranks):
             for each in here:
                 thread, at = each
                 steps = threads[thread]
-                while at < len(steps) and meets(thread, steps[at], mail, ranks):
+                while at < len(steps) and meets(thread, steps[at], mail, rank_of):
                     lists[rank].append((thread, steps[at]))
                     at, moved = at + 1, True
                 each[1] = at
@@ -30,7 +30,7 @@ def order(owner, threads, ranks):
     return lists
 
 
-def meets(thread, step, mail, ranks):
+def meets(thread, step, mail, rank_of):
     """Whether a step can be done now: a wait takes the value sent to it, which goes on
     as it is within a core."""
     if step.kind == "send":
@@ -42,7 +42,7 @@ def meets(thread, step, mail, ranks):
         return False
     step.sender, value = sent.popleft()
     step.out.count = value.count
-    if thread[1] % ranks == step.to[1] % ranks:
+    if rank_of(thread) == rank_of(step.to):
         step.out.same = value
     return True
 

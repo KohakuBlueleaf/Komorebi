@@ -10,7 +10,7 @@ from komorebi.dsl.threads.pinned.record import Element, Value
 from komorebi.errors import ProgramError
 
 HEAD = 6  # words: how many reads, where; entries, where; outs, where
-READ_WORDS, ENTRY_WORDS, OUT_WORDS = 5, 8, 5
+READ_WORDS, ENTRY_WORDS, OUT_WORDS = 5, 8, 6
 TAKE, GIVE = 1 << 16, 1 << 17  # of an entry: a token taken before it, given after it
 ARRIVED, SENT = 0, 0  # a read's and an out's first case
 RING = 4  # items a ring holds
@@ -58,10 +58,12 @@ def root(value):
 
 class Placed:
     """Every core's words for the lists of `order`, and what they need: `rings`, the
-    compute `cases`, the reads' (tensor, ring) and the outs' states, by number."""
+    compute `cases`, the reads' (tensor, ring) and the outs' states, by number.
+    `direct`: a value leaves from its own slots, which nothing else takes any more;
+    else a copy of it leaves."""
 
-    def __init__(self, lists, ranks, dtypes):
-        self.ranks, self.dtypes = ranks, dtypes
+    def __init__(self, lists, rank_of, dtypes, direct=True):
+        self.rank_of, self.dtypes, self.direct = rank_of, dtypes, direct
         self.rings, self.cases = [], [Case("came")]
         self.sources, self.sinks = [], []
         self.functions = {}  # a case's function key: the function
@@ -78,9 +80,6 @@ class Placed:
             items.append(item)
         return items.index(item)
 
-    def rank_of(self, thread):
-        return thread[1] % self.ranks
-
     def across(self, thread, step):
         """Whether a send or a wait meets a thread of another rank."""
         return self.rank_of(thread) != self.rank_of(step.to)
@@ -94,7 +93,9 @@ class Placed:
                 continue  # the same value goes on in the other thread
             for value in (*step.takes, step.base):
                 if isinstance(value, Value):
-                    last[id(root(value))] = at
+                    leaves = self.direct and step.kind in ("send", "emit")
+                    until = len(steps) if leaves else at
+                    last[id(root(value))] = max(until, last.get(id(root(value)), 0))
         free, ends = [], defaultdict(list)
 
         def take(value, at):
@@ -156,6 +157,12 @@ class Placed:
                 continue
             if step.kind == "send" and not self.across(thread, step):
                 continue
+            leaves = self.direct and step.kind in ("send", "emit")
+            if leaves and isinstance(step.takes[0], Value):
+                core.entries.append([self.number(self.cases, Case("ready"))])
+                slot = core.slots[id(root(step.takes[0]))]
+                self.leaves(core, step, slot + 1)
+                continue
             takes, places, after = [], [], known
             for place, operand in enumerate(step.takes):
                 if isinstance(operand, Value):
@@ -215,14 +222,7 @@ class Placed:
             case = self.number(self.cases, Case("out", None, takes))
             core.entries.append([case | flags, 0, count, 0, *places])
             self.most_out = max(self.most_out, count)
-            if step.kind == "emit":
-                sink = self.number(self.sinks, step.to.state)
-                core.outs.append([sink + 1, step.to.page, count])
-                return
-            to = self.rank_of(step.to)
-            slot, flag = self.cores[to].arrivals[id(step)]
-            core.outs.append([SENT, to, slot, count, flag])
-            self.sent, self.sent_bytes = self.sent + 1, self.sent_bytes + count * 4096
+            self.leaves(core, step, 0)
             return
         key, columns, turns = None, 0, 0
         if step.function is not None:
@@ -235,6 +235,18 @@ class Placed:
         case = self.number(self.cases, Case(step.kind, key, takes, columns))
         words = [case | flags, self.out(core, step), step.out.count]
         core.entries.append([*words, int(step.base is not None), *places, turns])
+
+    def leaves(self, core, step, source):
+        """Mover B's words of a send or an emit: `source`, a slot + 1 or 0, the copy."""
+        count = step.takes[0].count
+        if step.kind == "emit":
+            sink = self.number(self.sinks, step.to.state)
+            core.outs.append([sink + 1, step.to.page, count, 0, 0, source])
+            return
+        to = self.rank_of(step.to)
+        slot, flag = self.cores[to].arrivals[id(step)]
+        core.outs.append([SENT, to, slot, count, flag, source])
+        self.sent, self.sent_bytes = self.sent + 1, self.sent_bytes + count * 4096
 
     @staticmethod
     def product_fits(step, left, right):

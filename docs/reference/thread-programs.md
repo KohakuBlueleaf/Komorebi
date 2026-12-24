@@ -252,7 +252,8 @@ result (`def mix(x: km.u32) -> km.u32`).
 
 A class whose threads never `go` or `ask`, with a state of `km.Tiles` or a `km.Tensor`
 argument, keeps every thread on its core from its start to its end: thread i of each
-method on rank i mod the ranks. Its make and run are the ones above
+method on rank i mod the ranks. `place={"shadow": range(32, 64)}` gives a method ranks of
+its own: thread i on the i-th of them, round and round. Its make and run are the ones above
 ([product.py](../../examples/35_threads/product.py),
 [tile.py](../../examples/35_threads/tile.py)):
 
@@ -270,7 +271,8 @@ work: mover A its reads and arrivals, compute its steps, mover B its sends and w
 - A core runs its threads in turn, each until it stands at a `wait` nobody has answered;
   its values stay in L1 meanwhile. A value sent to a thread of the same core is not
   moved; one to another core is written into its own place there, then a word that says
-  so.
+  so. It leaves from where it was made, and its L1 is not used again in that run; when a
+  core has no room for that, a copy leaves instead.
 - `part += self.times(xb, wb)` adds a product of blocks, `part += value` a value; any
   other arithmetic, and `km.sqrt` and its like, is a tile function of the tiles it names.
 - `km.Stream(x.tiles[r0:r1, c0:c1], block=n)` gives the tiles of a tensor argument: the
@@ -279,6 +281,9 @@ work: mover A its reads and arrivals, compute its steps, mover B its sends and w
   `[count, n, 32, 32]`. An `emit` stores.
 - Values are float32 tiles, 4,096 B each. Threads whose values do not fit a core's L1 at
   once are refused with their bytes: run fewer at a time, or on more cores.
+
+While `run` records a class's threads (its first run with those arguments) the words of
+`komorebi` have their meaning there, so no other host thread may make or run one then.
 
 Refused before a core runs, by the thread and its line: a thread that would wait for a
 value nobody gives (two that wait for each other, or a method that was not started), a
