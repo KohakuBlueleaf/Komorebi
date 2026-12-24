@@ -28,15 +28,15 @@ python selfplay.py               # 944 games, with 1, 4 and 8 a core at once
 ## Measured
 
 Card 0, 2026-12-25, 10000 threads of 43 steps, every run exact; the median of 5 runs of
-the `RUN` command, beside example 14's hand-written handlers in the same session of the
-card (`message_handlers.py --threads 10000 --steps 43 --repeat 5`, `--count` two more
+the `RUN` command, beside example 14's hand-written handlers on the same card
+(`message_handlers.py --threads 10000 --steps 43 --repeat 5`, `--count` two more
 than the ranks).
 
 | Ranks | handlers.py | example 14 | lookup.py |
 |---:|---:|---:|---:|
-| 1 | 17.62 ms | 235.40 ms | 21.89 ms |
-| 12 | 26.55 ms | 23.36 ms | 22.77 ms |
-| 118 | 11.15 ms | 11.14 ms | 6.21 ms |
+| 1 | 16.52 ms | 235.62 ms | 21.81 ms |
+| 12 | 26.89 ms | 23.36 ms | 23.56 ms |
+| 118 | 11.11 ms | 11.12 ms | 6.23 ms |
 
 A thread that goes to an index of its own core sends no message, which is all of the
 difference at one rank. At 12 ranks the cores' work is the limit: the straight thread
@@ -48,6 +48,6 @@ holds at once, and the first 64 as Python plays them.
 
 | Games a core at once | 12 ranks, 96 games | cores busy | 118 ranks, 944 games | cores busy |
 |---:|---:|---:|---:|---:|
-| 1 | 63.2 ms | 47 % | 70.4 ms | 42 % |
-| 4 | 34.1 ms | 86 % | 36.1 ms | 81 % |
-| 8 | 30.6 ms | 94 % | 34.1 ms | 84 % |
+| 1 | 63.3 ms | 47 % | 70.5 ms | 42 % |
+| 4 | 34.2 ms | 86 % | 36.5 ms | 80 % |
+| 8 | 30.9 ms | 94 % | 34.2 ms | 84 % |

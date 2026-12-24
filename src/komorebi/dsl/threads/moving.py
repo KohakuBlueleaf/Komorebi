@@ -653,9 +653,10 @@ class ThreadLines(Lines):
     def whole(self):
         thread = self.f
         index, *shared = thread.definition.args.args[1:]
+        once = "KM_ONCE " if self.framed else ""  # it is entered from more places
         out = [
             f"// {thread.where.cls}.{thread.name}, line {thread.definition.lineno}",
-            f"KM_ONCE inline void thread_{thread.name}(",
+            f"{once}inline void thread_{thread.name}(",
             "    km::Threads& km_t,",
             "    uint32_t km_entry,",
             "    uint32_t km_index,",
