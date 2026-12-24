@@ -39,6 +39,8 @@ messages and casters.
   atomic add is lost: only when the asked tile submits atomics of its own on the same NoC
   with a changing return address (11 to 35 of 2.38 M); none from tiles that only answer.
   Decision: the routed messages' tails live on counter tiles.
+- [page_reads](noc/page_reads/README.md): how many random pages a second the DRAM gives
+  readers that do nothing else, by the page's size and the reads in flight
 - [casters](noc/casters/README.md): every core of a broadcast casting its own part of each
   block into one rectangle at once, an arrangement the NoC documentation warns can lose a
   flit and hang. Ten casters into a column of 10 cores, 80,000 blocks: every word and every

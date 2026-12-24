@@ -283,7 +283,8 @@ class BatchMethod:
 def batch(most):
     if isinstance(most, bool) or not isinstance(most, int) or not 1 <= most <= 32:
         raise ProgramError(
-            f"km.{spelling('batch')}({most!r}): the most questions together, 1 to 32"
+            f"km.{spelling('batch_questions')}({most!r}): the most questions together, "
+            "1 to 32"
         )
     return lambda function: BatchMethod(function, most)
 
@@ -305,7 +306,7 @@ def exports():
     """The module-level names of `komorebi` for threads."""
     made = {
         "thread": ThreadMethod,
-        "batch": batch,
+        "batch_questions": batch,
         **{NAME_OF[word]: word_only(NAME_OF[word]) for word in WORDS},
         "home": Living("home"),
         "copies": Living("copies"),

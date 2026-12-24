@@ -116,6 +116,7 @@ class Value:
     waited: bool = False  # a written tile: mover B has waited for its page
     popped: bool = False  # a written tile: mover B has freed its page
     words: dict | None = None  # a message: its class's named words
+    message: type | None = None  # a message, or a batch of them: its km.Message class
     width: int = 1  # a streamed row, or a tile function's result: its tiles
     # a composed result (`t = f(a, b)` read by a later tile line of its loop): the
     # call or tile expression, inlined where the name is read
@@ -186,6 +187,12 @@ class CompiledText:
     stamps: dict = field(default_factory=dict)  # overlay handler -> (tensor, word)
     dynamic: str | None = None  # the handler whose lines are a message loop
     messages: dict = field(default_factory=dict)  # km.Message class name -> words
+    # the most bytes one self.fetch asks for (0: no line fetches): the slots' size
+    fetch_bytes: int = 0
+    message_classes: dict = field(default_factory=dict)  # name -> km.Message class
+    # the handler that takes its messages in batches, and a batch's most, or None
+    batch: tuple | None = None
+    message_loops: bool = False  # the class has a dynamic handler
     buffers: list = field(default_factory=list)
     movement: dict = field(default_factory=dict)  # handler -> nodes
     compute: dict = field(default_factory=dict)  # handler -> nodes

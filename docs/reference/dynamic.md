@@ -32,7 +32,9 @@ arrives, and a program has up to 16 handlers
 ([Handlers as overlays](#handlers-as-overlays)). A message can carry data of up to
 4 KiB beside its line ([A message with a body](#a-message-with-a-body)). Beside the
 queues, a message can go straight into the L1 of a declared receiver
-([A direct message](#a-direct-message)).
+([A direct message](#a-direct-message)). A handler can ask for pages of a tensor in
+DRAM: its core goes on with other messages, and the message goes on when the pages are
+in L1 ([A page from DRAM](#a-page-from-dram)).
 
 ## The calls
 
@@ -112,6 +114,9 @@ options are those of `komorebi.program.Dynamic`:
 | `flush_age` | 500 | cycles: a bin whose first message is this old is sent while no line comes (0: only when full, needed, or compute waits) |
 | `idle_cycles` | 20000 | how long a core must stay idle before its line says so |
 | `counters` | 2 | counter tiles, 1 to 4: the last cores of each run's group |
+| `body_packet` | 4 | in a program with bodies, the most messages of a packet, 1 to 32: two packets' bodies lie in L1 (`2 * body_packet * body_bytes`) |
+| `fetch_pages` | 0 | L1 slots for the pages handlers ask for ([A page from DRAM](#a-page-from-dram)), 1 to 32; 0: none, and the kernels have no code for them |
+| `fetch_bytes` | 4096 | the bytes of a slot: a multiple of 64 to 16384 |
 | `hold_links` | False | across islands: False, a message to another island's rank is a delivery by the link service (any group, the links shared with pages); True, between two cards only, a RUN of every rank holds the links and the message service carries its messages, pages across waiting meanwhile (example 05's 10^6 forwards: 307.4 ms against 1,531.5 ms by deliveries; [islands](islands.md#the-run)) |
 | `stamps` | False | a measurement: each core's reader and writer add up the cycles of each step of a message ([What a queued hop costs](#what-a-queued-hop-costs)) |
 
@@ -320,8 +325,8 @@ mark finds the body landed. The writer then counts the body as written, which is
 pack thread waits for before `forward` returns (or `done`, for bodies of the packet in
 hand). The reader reads the bodies of a packet's
 messages into the packet's page after its lines; a packet of a program with bodies holds
-at most 4 messages (`kMessagesBodyPacket`), so the incoming buffer's page is 18,496 bytes
-for 64-byte lines and 4 KiB bodies (two pages).
+at most `body_packet` messages (4 by default), so the incoming buffer's page is 18,496
+bytes for 64-byte lines and 4 KiB bodies (two pages).
 
 A body whose bytes are above `body_bytes` or whose address is not 64-byte aligned stops
 the run: the core gives up with reason 50 (`body`), as it does when the writer has not
@@ -433,6 +438,103 @@ exact ([direct_ring](../../experiments/programs/direct_ring/README.md)):
 | a ring, r to r + 1 | 16.44 ms, 1.94 µs a hop; 75 % of hops direct | 97.93 ms, 11.55 µs a hop |
 | pairs, r to 5r + 1 or r² + 3 (mod 118) | 26.20 ms, 3.09 µs a hop; 67 % direct | 26.93 ms, 3.18 µs a hop |
 | a ring with a 2 KiB body each token | 22.32 ms, 2.63 µs a hop; 72 % direct | 43.99 ms, 5.19 µs a hop |
+
+## A page from DRAM
+
+A handler that needs a page of a tensor in DRAM asks for it and hands over its message.
+The core takes other messages; when the page is in L1 the message comes back, to the
+handler the call named, with the page.
+
+```python
+program.dynamic("walk", "read", fetch_pages=16)  # 16 slots of fetch_bytes (4096)
+```
+
+```c++
+// in handler walk: the page this message needs, and the handler that goes on with it
+messages.fetch(km::FetchPages{table, page_bytes, page}, message, kHandlerRead);
+
+// in handler read: the message as it was handed over, and its page
+const km::Body page = packet.page(index);  // in L1 until done(packet)
+... page.words()[i] ...
+```
+
+| Call | What it does |
+|---|---|
+| `FetchPages{tensor, bytes, first, count}` | what to read: `count` pages (1 by default, at most 64) of `bytes` each (`tensor.aligned_page_bytes`) from page `first` of the tensor of reference word `tensor` (`tensor.address`), side by side in one slot |
+| `fetch(pages, message, handler)` | the message in hand goes on at this core, handled by `handler`, once the pages are in L1. It takes the place of the message's `forward` or `consume`: one a message. The words are the message's; a body stays behind. Without `handler` the message keeps its own |
+| `packet.page(index)` | the pages message `index` was fetched with: `address`, `words()`, and the slot's bytes; 0 bytes for a message that came another way |
+| `fetch_now(pages)` | the pages now: compute waits for them, and the core does nothing else. Its slot is its own, valid until the next `fetch_now`. 0 bytes when the run gave up |
+
+`fetch` suits a program with several messages a core: the reads overlap, and no message
+waits behind another's page. `fetch_now` suits a handler that needs one page and has
+nothing else to do; it may be called while seeding. A program whose handlers are
+[parts](#handlers-as-overlays) has `fetch` alone (the reader may be waiting for compute
+to take a part, so compute may not wait for the reader).
+
+A fetch reads pages this island holds: a tensor on one card, a copy, or the part here
+(on two cards, 232 ranks walking a table held as a copy on each were exact). A page
+another island holds gives the run up by name; a message can go to a rank there and ask
+for it. A fetched page is read by the CPUs' loads. A body that hands it to the
+unpacker waits for the unpacker before `done(packet)`, as before any L1 is given back.
+
+A class writes it as `self.fetch(...)`
+([Programs written as classes](classes.md#pages-asked-for-in-the-loop)).
+
+### Why it is safe
+
+The area lies in L1 after the writer's bins: five lines of counts, 128 requests, their
+messages, `fetch_pages` slots and one more for `fetch_now`
+(8 slots of 4 KiB: 47,232 bytes a core). Each word has one writer.
+
+| Word | Writer | Reader | Order |
+|---|---|---|---|
+| a request and its message, then `asked` | pack | the reader | the request, a fence, the count |
+| the page in slot k mod `fetch_pages` | the NoC | compute | the read's transaction id has nothing outstanding, then the packet is pushed |
+| `freed` | unpack | the reader | after math's and pack's word that they left the packet |
+
+- **Requests are served in order, k into slot k mod `fetch_pages`.** Request k starts
+  only when request k - `fetch_pages` is freed, so a slot is never written while a
+  compute CPU may read it. Landed requests are handed over in order; one that lands
+  late holds back those after it.
+- **The reader never waits for compute.** While both packet pages are compute's, it goes
+  on starting and landing reads, so `fetch_now` always gets its answer. Its own reads
+  (tails, queue lines) have a transaction id apart, so waiting for a tail is not waiting
+  for the fetches.
+- **There is always a record for a request.** The reader takes messages from the queue
+  only while those that wait for a page or are in compute's hands leave room for a
+  packet more within 64. Each holds at most two of the 128 records: the one it came
+  with and the one it asks for.
+- **The run cannot end early.** A core shows idle only when it has handed over every
+  request. It reads `asked` after compute's word that it waits in `next()`, by which
+  time every handler has asked. A message handed over by a fetch is counted consumed
+  again at `done()`, and the idle line adds the fetches to `sent`.
+- **Counts carry their run.** Each line begins with the run it counts for, written last;
+  the reader takes any other as 0, and leaves a run only when its reads have landed. So
+  a run given up leaves nothing to the next.
+
+A request that cannot be read ends the run with reason 100 (`fetch`), its position the
+page and its `seen` the cause: 1 its bytes are not a multiple of 64 or more than a slot,
+2 past the tensor's last page (under `KM_GUARD`), 3 held by another island, 4 not landed
+within the wait limit, 5 a second fetch for one message, or one while seeding. The
+timeout says it in words.
+
+### What a fetch costs
+
+[36_message_fetch](../../examples/36_message_fetch/README.md#measured): threads that
+each read random pages one after another, 118 ranks, against readers that do nothing
+else ([page_reads](../../experiments/noc/page_reads/README.md)); millions of pages a
+second:
+
+| | 4 KiB pages | 1 KiB | 64 B |
+|---|---|---|---|
+| 1 thread a rank | 82 (335 GB/s) | 99 | 101 |
+| 4 threads | 87 (354 GB/s) | 270 | 282 |
+| 16 threads | 89 (364 GB/s) | 344 | 384 |
+| 34 threads | 94 (387 GB/s) | | |
+| `fetch_now`, 1 thread | 83 (339 GB/s) | | |
+| readers alone, the best of 1, 4 and 14 in flight | 104 (427 GB/s) | 369 | 514 |
+
+On a run of one rank, a thread alone takes 1.3 µs a page and 16 threads 0.38 µs a page.
 
 ## How a message travels
 
@@ -626,10 +728,11 @@ the same loaded program.
 | 35 | counter | a counter tile did not show READY within the wait limit, or the group has no core beside them |
 | 40 | handler | handlers as parts: a message names a handler that is not one of the program's dynamic handlers, or a program other than 0; word 3 is its word 0 |
 | 41 | load | handlers as parts: a handler's part did not load (the core's gave-up record names the overlay) |
+| 100 | fetch | a page a handler asked for cannot be read ([A page from DRAM](#why-it-is-safe)): word 1 its page, word 3 the cause |
 | 77 | direct | `direct()` to a rank that is not a declared receiver of this core, or a run with direct pairs whose group does not start at core 0; word 1 is the rank |
 
 The codes follow the runtime's where codes (0 to 18), 40 and 41 follow the overlays',
-77 follows the asks', and all are `kWhereMessages*` in `km_core.hpp`.
+77 follows the asks', 100 is the last, and all are `kWhereMessages*` in `km_core.hpp`.
 
 ## X280 ranks
 
@@ -721,8 +824,8 @@ and island 0's X280 ranks sending to each other.
 - A direct path the runtime chooses by itself, with DRAM as overflow: a
   [direct message](#a-direct-message) is the program's call, and a false is the
   program's to handle.
-- A body that asks for a DRAM fetch decided by a message: a dynamic program keeps what its
-  body reads in L1.
+- A fetch of a page another island holds (a message goes to a rank there and asks), and
+  a write to DRAM from a handler.
 - Quota moving between cores; dynamic handlers with different message sizes in one
   program; more than four handlers with the bodies in the program's compute kernel.
 - Dynamic handlers of two programs in one run: the program field of a message is 0.

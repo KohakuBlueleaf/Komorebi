@@ -10,11 +10,11 @@ import numpy as np
 import komorebi as km
 from komorebi.device import tensor as tensor_module
 from komorebi.errors import ChannelError
+from komorebi.session import process
 
 PAGE = 4096  # bytes of a row, one page of the tensor
 WORDS = PAGE // 4  # 32-bit words a page
 MEGABYTES = 256  # the check's default, and the size of each tensor of --all
-RULE = "reset the card again (tt-smi -r {card}), then check again"
 
 
 def _refuse_without_channel(session):
@@ -154,6 +154,8 @@ def run_cli(args, out):
         file=out,
     )
     if wrong:
-        print(f"card {args.card}: " + RULE.format(card=args.card), file=out)
+        print(
+            f"card {args.card}: {process.reset(args.card)}, and check again", file=out
+        )
         return 1
     return 0

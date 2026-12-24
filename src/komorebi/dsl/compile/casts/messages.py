@@ -4,13 +4,16 @@ branch."""
 
 import ast
 
-from komorebi.dsl.compile import expressions
+from komorebi.dsl.compile import expressions, scope
+from komorebi.dsl.compile.casts import batches
 from komorebi.dsl.compile.cxx import camel
-from komorebi.dsl.compile.records import Value
+from komorebi.dsl.compile.pages import ranges
+from komorebi.dsl.compile.records import Move, Value
 from komorebi.dsl.compile.source import (
     Where,
     check_name,
     file_of,
+    line_text,
     refuse,
     self_call,
     source_of,
@@ -23,12 +26,13 @@ from komorebi.dsl.front.nodes import Block, Glue, Line
 def arrive_loop(frame, node):
     """`for message in self.arrive():` each message given to this core, in packets
     (copied from the queue), each then forwarded, consumed or left."""
-    if not isinstance(node.target, ast.Name):
+    size = batches.batch_size(frame, node)
+    if takes_pages(node):
         refuse(
             frame.where,
             node,
-            "one message name",
-            "write for message in self.arrive()",
+            "the RUN command's handler takes its messages from the queue, with no page",
+            "take the pages in a handler self.fetch(..., to=) names",
         )
     args = node.iter.args
     cls = None
@@ -48,34 +52,56 @@ def arrive_loop(frame, node):
             "the loop's message class is not known",
             "write self.arrive(Visit), Visit a km.Message of the module",
         )
-    name = node.target.id
-    check_name(frame.where, node, name)
     messages_of(frame, cls)
-    frame.scope[name] = Value("message", name, words=cls.words)
-    _, body = frame.statements(node.body)
-    frame.scope.pop(name)
+    batch = []
+    if size is not None:  # its messages gathered, handled after the packet's others
+        batch = [batches.batch_block(frame, node, cls, size)]
+        name, body = message_of_others(frame), [Line(GATHERED)]
+    else:
+        name, _ = target_name(frame, node)
+        frame.scope[name] = batches.message_value(name, cls)
+        _, body = frame.statements(node.body)
+        frame.scope.pop(name)
     if frame.compiled.folded:
-        body = [handler_cases(frame, name, cls, body)]
-    copy = (
-        "const volatile tt_l1_ptr uint32_t* km_incoming = km_packet[km_arrived];\n"
-        f"uint32_t {name}[kMessageWords] = {{}};  // word 0: the runtime's\n"
-        "for (uint32_t km_word = 1; km_word < kMessageWords; km_word++) {\n"
-        f"    {name}[km_word] = km_incoming[km_word];\n"
-        "}"
-    )
-    inner = Block(
-        "for (uint32_t km_arrived = 0; "
-        "km_arrived < km_packet.count; km_arrived++) {",
-        "}",
-        [Line(copy), *body],
-    )
+        body = [handler_cases(frame, name, cls, body, batch)]
+    if name is not None:
+        body = [Line(batches.message_copied(name, cls, "km_arrived")), *body]
+    inner = [
+        Block(
+            "for (uint32_t km_arrived = 0; "
+            "km_arrived < km_packet.count; km_arrived++) {",
+            "}",
+            body,
+        )
+    ]
+    if batch:
+        gathered = "uint8_t km_batch[km::kMessagesPacket];\nuint32_t km_batched = 0;"
+        inner = [Line(gathered), *inner, *batch]
     outer = Block(
         "while (km::Packet km_packet = km_messages.next()) {",
         "}",
-        [inner, Line("km_messages.done(km_packet);")],
+        [*inner, Line("km_messages.done(km_packet);")],
         {"km_messages"},
     )
     return [], [outer]
+
+
+GATHERED = "km_batch[km_batched++] = km_arrived;"
+
+
+def message_of_others(frame):
+    """The message's name in the loops of a class's other dynamic handlers, beside a
+    RUN command's handler that takes batches; None when there is none."""
+    for folded in frame.compiled.folded.values():
+        return target_name(frame, arrive_of(source_of(folded.function)[0]))[0]
+    return None
+
+
+def batched(frame):
+    """Whether a loop of the class's dynamic handlers takes batches."""
+    methods = (frame.method, *frame.compiled.folded.values())
+    loops = (arrive_of(source_of(method.function)[0]) for method in methods)
+    return any(loop is not None and loop.iter.keywords for loop in loops)
 
 
 def arrives(frame):
@@ -93,9 +119,9 @@ def direct_call(frame, node, name, call, kind="direct_message"):
     `went = self.send(rank, message)`: 0 when this core had no quota left."""
     if not frame.dynamic:
         refuse(frame.where, node, "a message call is a dynamic handler's", "use one")
-    arguments, uses = message_arguments(frame, node, call, kind)
     method = "direct" if kind == "direct_message" else "send"
-    text = f"(km_messages.{method}({arguments}) ? 1u : 0u)"
+    sent, uses = message_sent(frame, node, call, kind, method)
+    text = f"({sent} ? 1u : 0u)"
     if name in frame.scope:
         if frame.scope[name].kind != "int" or name not in frame.assigned:
             refuse(frame.where, node, f"{name} is already defined", "use a new name")
@@ -106,17 +132,143 @@ def direct_call(frame, node, name, call, kind="direct_message"):
     return [], [Line(f"{declared} {name} = {text};", uses)]
 
 
-def dynamic_start(frame, compute):
-    """A dynamic handler: one in a class, no moves; its message loop's state, the
-    rank and size of the loop's ranks."""
-    if frame.compiled.dynamic is not None:
+def target_name(frame, loop):
+    """The names of a message loop's target: (message, page), the page None in
+    `for message in self.arrive():`."""
+    names = loop.target.elts if takes_pages(loop) else [loop.target]
+    if not all(isinstance(name, ast.Name) for name in names):
         refuse(
             frame.where,
-            frame.definition,
-            f"{frame.compiled.dynamic} is the class's dynamic handler already",
-            "make one class for each dynamic handler",
+            loop,
+            "one message name (and the name of its page)",
+            "write for message in self.arrive(), or for message, page in it",
         )
-    frame.compiled.dynamic = frame.method.name
+    for name in names:
+        check_name(frame.where, loop, name.id)
+    return (names[0].id, names[1].id if len(names) == 2 else None)
+
+
+def takes_pages(loop):
+    """Whether a message loop is `for message, page in self.arrive():`: its handler
+    takes the messages self.fetch sends on."""
+    return isinstance(loop.target, ast.Tuple) and len(loop.target.elts) == 2
+
+
+def page_handler(frame, name):
+    """Whether dynamic handler `name` of the class takes pages."""
+    folded = frame.compiled.folded.get(name)
+    return folded is not None and takes_pages(arrive_of(source_of(folded.function)[0]))
+
+
+def fetch_pages(frame, node, pages):
+    """The km::FetchPages of `t.pages(first, n)`, and the names it reads."""
+    if not frame.dynamic:
+        refuse(
+            frame.where,
+            node,
+            "a fetch is a dynamic handler's: the reader of its message loop reads the "
+            "page",
+            f"read it with km.{spelling('stream')}({ast.unparse(pages)}) here",
+        )
+    if not (ranges.is_range(frame, pages) and isinstance(pages, ast.Call)):
+        refuse(
+            frame.where,
+            node,
+            f"`{ast.unparse(pages)}` is no page range of a tensor",
+            f"write self.{spelling('fetch')}(t.{spelling('pages')}(i, 1), ...), t a "
+            "tensor parameter of the RUN command's handler",
+        )
+    value = ranges.range_of(frame, pages)
+    example = frame.tensors.get(value.tensor)
+    if not getattr(example, "in_dram", False) or value.items is not None:
+        refuse(
+            frame.where,
+            node,
+            f"a fetch reads whole pages of a DRAM tensor, and {value.tensor} is "
+            "not one the program is made with",
+            f"make the program with {value.tensor}=a tensor in DRAM and name its "
+            f"{spelling('pages')}",
+        )
+    if not value.count.isdigit() or int(value.count) < 1:
+        refuse(
+            frame.where,
+            node,
+            "the count of a fetch's pages sizes its L1 slots: an int the build knows",
+            f"write {value.tensor}.{spelling('pages')}(first, 1)",
+        )
+    page_bytes = example.aligned_page_bytes
+    compiled = frame.compiled
+    compiled.fetch_bytes = max(compiled.fetch_bytes, page_bytes * int(value.count))
+    compiled.moves.append(
+        Move(
+            compiled.dynamic,  # the command whose cores read it
+            node.lineno,
+            line_text(frame.where, node),
+            value.tensor,
+            "fetch",
+        )
+    )
+    text = (
+        f"km::FetchPages{{{value.tensor}, {page_bytes}u, {value.first}, "
+        f"{value.count}u}}"
+    )
+    return text, expressions.uses(frame, pages) | {value.tensor, "km_messages"}
+
+
+def fetch(frame, node, call):
+    """`self.fetch(t.pages(i, 1), message, to=Class.handler)`: the message goes on as
+    handler on this core once the pages are in L1; the core takes other messages."""
+    to = [k for k in call.keywords if k.arg == spelling("to")]
+    if len(call.args) != 2 or len(to) != 1 or len(call.keywords) != 1:
+        refuse(
+            frame.where,
+            node,
+            "pages, a message and the handler it goes on as (to=)",
+            f"write self.{spelling('fetch')}(t.{spelling('pages')}(i, 1), m, "
+            f"to={frame.compiled.name}.handler), or page = "
+            f"self.{spelling('fetch')}(t.{spelling('pages')}(i, 1)) to wait for it",
+        )
+    pages, uses = fetch_pages(frame, node, call.args[0])
+    message = message_named(frame, node, call.args[1])
+    handler = handler_named(frame, node, to[0].value)
+    if not page_handler(frame, to[0].value.attr):
+        refuse(
+            frame.where,
+            node,
+            f"{to[0].value.attr} takes no page",
+            f"write its loop `for {message}, page in "
+            f"self.{spelling('arrive_messages')}():`",
+        )
+    return [], [
+        Line(f"km_messages.fetch({pages}, {message}, {handler});", uses | {message})
+    ]
+
+
+def fetch_now(frame, node, name, call):
+    """`page = self.fetch(t.pages(i, 1))`: the pages in L1, waited for (the core does
+    nothing else meanwhile); valid until the next such line."""
+    if len(call.args) != 1 or call.keywords:
+        refuse(
+            frame.where,
+            node,
+            "a fetch given a name waits for its pages and goes on in this handler",
+            f"write {name} = self.{spelling('fetch')}(t.{spelling('pages')}(i, 1))",
+        )
+    if name in frame.scope:
+        refuse(frame.where, node, f"{name} is already defined", "use a new name")
+    pages, uses = fetch_pages(frame, node, call.args[0])
+    frame.scope[name] = Value("page", name, mover="compute")
+    text = (
+        f"const km::Body km_fetched_{name} = km_messages.fetch_now({pages});\n"
+        f"if (!km_fetched_{name}) {{\n    return;  // the run gave up\n}}\n"
+        f"[[maybe_unused]] const volatile tt_l1_ptr uint32_t* {name} = "
+        f"km_fetched_{name}.words();"
+    )
+    return [], [Line(text, uses)]
+
+
+def compute_alone(frame):
+    """Refuses a line of a dynamic handler that a mover would run."""
     for node in ast.walk(frame.definition):
         moving = isinstance(node, ast.Call) and (
             expressions.construct(frame, node)
@@ -133,6 +285,20 @@ def dynamic_start(frame, compute):
                 "carry its messages",
                 "move pages in a handler of another class",
             )
+
+
+def dynamic_start(frame, compute):
+    """A dynamic handler: one in a class, no moves; its message loop's state, the
+    rank and size of the loop's ranks."""
+    if frame.compiled.dynamic is not None:
+        refuse(
+            frame.where,
+            frame.definition,
+            f"{frame.compiled.dynamic} is the class's dynamic handler already",
+            "make one class for each dynamic handler",
+        )
+    frame.compiled.dynamic = frame.method.name
+    compute_alone(frame)
     compute.insert(
         0, Glue("km::Messages km_messages(compute, command);", {"km_messages"})
     )
@@ -148,37 +314,34 @@ def dynamic_start(frame, compute):
     )
 
 
-def handler_cases(frame, name, cls, body):
+def handler_cases(frame, name, cls, body, batch):
     """The message loop's body of a class of several dynamic handlers: a case of
     each, by the handler the message names (its own loop's, compiled here with its
-    own lines and names); a message of no handler of the class is consumed."""
-    cases = [
-        Block(
-            f"case kHandler{camel(frame.method.name)}: {{",
-            "}",
-            [*body, Line("break;")],
-        )
-    ]
+    own lines and names; the one that takes batches gathers its messages, its lines
+    added to `batch`); a message of no handler of the class is consumed."""
+    cases = [handler_case(frame.method.name, body)]
     for folded in frame.compiled.folded.values():
         saved = (frame.method, frame.definition, frame.where, frame.scope)
+        assigned = frame.assigned
         frame.method = folded
         frame.definition, lines, first = source_of(folded.function)
         file = file_of(folded.function)
         frame.where = Where(frame.compiled.name, folded.name, lines, first, file)
         frame.compiled.handler_files[folded.name] = file
         frame.scope = {}
+        frame.assigned = scope.assigned_names(frame)
         try:
+            compute_alone(frame)
             loop = arrive_of(frame.definition)
-            if not isinstance(loop.target, ast.Name):
-                refuse(
-                    frame.where,
-                    loop,
-                    "one message name",
-                    "write for m in self.arrive()",
-                )
-            check_name(frame.where, loop, loop.target.id)
-            frame.scope[loop.target.id] = Value("message", name, words=cls.words)
-            if loop.target.id != name:
+            for parameter in frame.definition.args.args[1:]:  # the RUN command's
+                frame.scope[parameter.arg] = saved[-1][parameter.arg]
+            size = batches.batch_size(frame, loop)
+            if size is not None:
+                batch.append(batches.batch_block(frame, loop, cls, size))
+                cases.append(handler_case(folded.name, [Line(GATHERED)]))
+                continue
+            message, page = target_name(frame, loop)
+            if message != name:
                 refuse(
                     frame.where,
                     loop,
@@ -186,18 +349,30 @@ def handler_cases(frame, name, cls, body):
                     f"message alike ({name})",
                     f"write for {name} in self.arrive()",
                 )
+            frame.scope[name] = batches.message_value(name, cls)
+            pages = []
+            if page is not None:
+                frame.scope[page] = Value("page", page, mover="compute")
+                pages = [
+                    Glue(
+                        f"const volatile tt_l1_ptr uint32_t* {page} = "
+                        "km_packet.page(km_arrived).words();",
+                        {page},
+                    )
+                ]
             _, lines = frame.statements(loop.body)
+            lines = [*pages, *lines]
         finally:
             frame.method, frame.definition, frame.where, frame.scope = saved
-        cases.append(
-            Block(
-                f"case kHandler{camel(folded.name)}: {{",
-                "}",
-                [*lines, Line("break;")],
-            )
-        )
+            frame.assigned = assigned
+        cases.append(handler_case(folded.name, lines))
     cases.append(Line("default:\n    km_messages.consume();", {"km_messages"}))
     return Block("switch (km_messages.handler()) {", "}", cases, {"km_messages"})
+
+
+def handler_case(name, lines):
+    """The case of handler `name` in the message loop."""
+    return Block(f"case kHandler{camel(name)}: {{", "}", [*lines, Line("break;")])
 
 
 def handler_named(frame, node, value):
@@ -225,16 +400,20 @@ def made_message(frame, node, name, cls, call):
         refuse(
             frame.where, node, "a message is a dynamic handler's", "send it from one"
         )
-    if call.args or any(k.arg not in cls.words for k in call.keywords):
+    words = [word for word in cls.words if word not in cls.arrays]
+    if call.args or any(k.arg not in words for k in call.keywords):
         refuse(
             frame.where,
             node,
             f"a {cls.__name__} is made of its named words",
-            f"write {cls.__name__}({', '.join(f'{w}=...' for w in cls.words)})",
+            f"write {cls.__name__}({', '.join(f'{w}=...' for w in words)})",
         )
     messages_of(frame, cls)
-    frame.scope[name] = Value("message", name, words=cls.words)
+    frame.scope[name] = batches.message_value(name, cls)
     text = [f"uint32_t {name}[kMessageWords] = {{}};"]
+    if cls.body_bytes:
+        frame.made.add(name)
+        text.append(f"km::Body {expressions.body_name(name)};  // none")
     uses = set()
     for given in call.keywords:
         word = f"k{cls.__name__}{camel(given.arg)}"
@@ -243,8 +422,9 @@ def made_message(frame, node, name, cls, call):
     return [], [Line("\n".join(text), uses)]
 
 
-def message_arguments(frame, node, call, kind):
-    """The C++ arguments of self.<kind>(rank, message[, to=]) and their uses."""
+def message_sent(frame, node, call, kind, method):
+    """The C++ of self.<kind>(rank, message[, to=]), by km_messages.<method>, and the
+    names it reads."""
     to = [k for k in call.keywords if k.arg == spelling("to")]
     if len(call.args) != 2 or len(call.keywords) != len(to) or len(to) > 1:
         refuse(
@@ -254,16 +434,32 @@ def message_arguments(frame, node, call, kind):
             f"write self.{spelling(kind)}(rank, m) or "
             f"self.{spelling(kind)}(rank, m, to={frame.compiled.name}.handler)",
         )
-    message = call.args[1]
+    message = message_named(frame, node, call.args[1])
+    rank = expressions.integer(frame, call.args[0])
+    uses = expressions.uses(frame, call.args[0]) | {"km_messages", message}
+    handler = handler_named(frame, node, to[0].value) if to else None
+    there = to[0].value.attr if to else frame.method.name
+    if page_handler(frame, there):
+        refuse(
+            frame.where,
+            node,
+            f"{there} takes each message with a page, which only "
+            f"self.{spelling('fetch')} brings",
+            f"name a handler without one (to=), or self.{spelling('fetch')}(pages, "
+            f"{message}, to={frame.compiled.name}.{there})",
+        )
+    cls = frame.scope[message].message
+    return batches.sent(message, cls, method, rank, handler), uses
+
+
+def message_named(frame, node, message):
+    """The name of a message given to a call; refused when it is none."""
     if not (
         isinstance(message, ast.Name)
         and frame.scope.get(message.id, Value("")).kind == "message"
     ):
         refuse(frame.where, node, "the second is a message", "give a message's name")
-    rank = expressions.integer(frame, call.args[0])
-    uses = expressions.uses(frame, call.args[0]) | {"km_messages", message.id}
-    handler = f", {handler_named(frame, node, to[0].value)}" if to else ""
-    return f"{rank}, {message.id}{handler}", uses
+    return message.id
 
 
 def message_call(frame, node, call, kind):
@@ -275,9 +471,9 @@ def message_call(frame, node, call, kind):
         if call.args or call.keywords:
             refuse(frame.where, node, "consume() takes nothing", "write self.consume()")
         return [], [Line("km_messages.consume();", {"km_messages"})]
-    arguments, uses = message_arguments(frame, node, call, kind)
     method = "send_or_give_up" if kind == "send" else kind
-    return [], [Line(f"km_messages.{method}({arguments});", uses)]
+    text, uses = message_sent(frame, node, call, kind, method)
+    return [], [Line(f"{text};", uses)]
 
 
 def message_class(frame, node, call):
@@ -296,6 +492,16 @@ def messages_of(frame, cls):
     known = frame.compiled.messages.setdefault(cls.__name__, cls.words)
     if known != cls.words:
         refuse(frame.where, frame.definition, f"two {cls.__name__}s", "name one")
+    classes = frame.compiled.message_classes
+    classes[cls.__name__] = cls
+    if len({bool(each.body_bytes) for each in classes.values()}) == 2:
+        refuse(
+            frame.where,
+            frame.definition,
+            f"{' and '.join(sorted(classes))}: one has a body and another none, and "
+            "word 1 is the body's bytes in every message of a program with bodies",
+            f"give each a km.{spelling('body')} array, or none",
+        )
 
 
 def seeding_branch(frame, node):

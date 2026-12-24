@@ -235,6 +235,8 @@ class Program:
     own_island_pages: bool = False
     sizes: KernelSizes | None = field(default=None, init=False, compare=False)
     pairs: list = field(default_factory=list, init=False)  # the BufferPairs given
+    # a class's: the options of dynamic() its lines need (dsl.program.message_needs)
+    message_needs: dict = field(default_factory=dict, init=False)
     overlays: dict = field(default_factory=dict, init=False)  # name -> Overlay
     overlay_slots: Slots = field(default_factory=Slots, init=False)
     header: Path | None = field(default=None, init=False)  # the handlers' header
@@ -549,6 +551,14 @@ class Program:
                 f"{self.name}: handlers as parts take the overlay numbers; a program "
                 "with overlays of its own keeps its handlers in its compute kernel"
             )
+        for option, needed in self.message_needs.items():
+            least = 1 if option == "fetch_pages" else needed
+            given = options.setdefault(option, needed)
+            if given < least or option == "message_bytes" and given != needed:
+                raise ProgramError(
+                    f"{self.name}: {option}={given}, and its handlers' lines need "
+                    f"{least}: leave it out"
+                )
         numbers = tuple(int(self.handler(each)) for each in (handler, *handlers))
         messages = Dynamic(
             handler=numbers[0], handlers=numbers, parts=parts is not None, **options
@@ -642,10 +652,9 @@ def message_word(position, queue_messages, handler, program=0):
 
 @dataclass(frozen=True)
 class Dynamic:
-    """Dynamic `handlers` (default `handler`; `parts`: bodies as parts), messages of
-    `message_bytes` (bodies to `body_bytes`), queues of `queue_messages`, `max_live`
-    alive; `bins`, sent at `flush_age` cycles old (0: never); `idle_cycles`; `counters`,
-    `x280_ranks`; `direct`; `hold_links` (two cards: every rank, the links held)."""
+    """Dynamic `handlers` (default `handler`; `parts`: bodies as parts), their messages,
+    bodies, queues, quota, bins, quiet end, counter tiles, X280 ranks, direct pairs and
+    fetches: each option in docs/reference/dynamic.md, "The host side"."""
 
     handler: int
     message_bytes: int = 64
@@ -663,6 +672,9 @@ class Dynamic:
     stamps: bool = False
     flush_age: int = 500
     hold_links: bool = False
+    body_packet: int = 4
+    fetch_pages: int = 0
+    fetch_bytes: int = 4096
 
     def __post_init__(self):
         constants, _ = messages_header()
@@ -724,12 +736,23 @@ class Dynamic:
             raise ValueError("X280 ranks take no bodies: body_bytes must be 0")
         if self.direct and self.x280_ranks:
             raise ValueError("direct messages are between cores: no X280 ranks")
+        most = constants["kMessagesPacket"]
+        if not 1 <= self.body_packet <= most:
+            raise ValueError(f"body_packet {self.body_packet}: not in 1..{most}")
+        most = constants["kFetchSlotsMost"]
+        if not 0 <= self.fetch_pages <= most:
+            raise ValueError(f"fetch_pages {self.fetch_pages}: not in 0..{most}")
+        most = constants["kFetchBytesMost"]
+        if self.fetch_bytes % 64 or not 64 <= self.fetch_bytes <= most:
+            raise ValueError(
+                f"fetch_bytes {self.fetch_bytes}: a multiple of 64 to {most}"
+            )
 
     def buffers(self):
         """Runtime buffers of a dynamic handler: packets, outgoing messages, bins."""
         constants, _ = messages_header()
         packet = constants["kMessagesPacket"]
-        bodies = constants["kMessagesBodyPacket"]  # a packet's bodies, after its lines
+        bodies = self.body_packet  # a packet's bodies, after its lines
         return [
             Buffer(
                 constants["kCbMessagesIn"],
@@ -745,10 +768,22 @@ class Dynamic:
             Buffer(
                 constants["kCbMessagesBins"],
                 "uint32",
-                self.bins * packet * self.message_bytes,
+                self.bins * packet * self.message_bytes + self.fetch_area(),
                 1,
             ),
         ]
+
+    def fetch_area(self):
+        """L1 bytes of a core's fetches, after its bins: their lines and records, then
+        a slot of `fetch_bytes` each and the waiting form's; 0 with none."""
+        if not self.fetch_pages:
+            return 0
+        constants, _ = messages_header()
+        records = constants["kFetchRecordCount"] * (
+            constants["kFetchHead"] + self.message_bytes
+        )
+        slots = (self.fetch_pages + 1) * self.fetch_bytes
+        return constants["kFetchRecords"] + records + slots
 
     def queue_bytes(self, cores):
         """DRAM bytes of the queues of `cores` cores, their bodies included."""
@@ -848,13 +883,22 @@ class Dynamic:
         return sum(number << 8 * index for index, number in enumerate(runs))
 
     def defines(self):
-        """The defines of the runtime's kernels of handlers as parts: the program's
-        handlers in order (handler i is overlay i + 1)."""
-        stamps = [("KM_MESSAGES_STAMPS", "1")] if self.stamps else []
+        """The defines of the runtime's kernels: of handlers as parts, the program's
+        handlers in order (handler i is overlay i + 1); of fetches, their slots."""
+        options = [("KM_MESSAGES_STAMPS", "1")] if self.stamps else []
+        if self.body_packet != messages_header()[0]["kMessagesBodyPacket"]:
+            options += [("KM_MESSAGES_BODY_PACKET", str(self.body_packet))]
+        if self.fetch_pages:
+            packet = messages_header()[0]["kMessagesPacket"]
+            options += [
+                ("KM_MESSAGES_FETCH", str(self.fetch_pages)),
+                ("KM_MESSAGES_FETCH_BYTES", str(self.fetch_bytes)),
+                ("KM_MESSAGES_FETCH_AT", str(self.bins * packet * self.message_bytes)),
+            ]
         if not self.parts:
-            return stamps
+            return options
         handlers = ",".join(str(number) for number in self.handlers)
-        return [("KM_MESSAGE_PARTS", "1"), ("KM_MESSAGE_HANDLERS", handlers)] + stamps
+        return [("KM_MESSAGE_PARTS", "1"), ("KM_MESSAGE_HANDLERS", handlers)] + options
 
     def ranks(self, cores, x280=None):
         """The ranks of a group of `cores` cores: its cores without the counter tiles,

@@ -133,20 +133,7 @@ def compiled_class(compiled, cls, methods, plan, tensors, l1, constants, handler
             del compiled.fields[name]
     whole_fields(compiled, methods)
     compiled.field_users = field_users(methods, compiled.fields)
-    dynamic = [m for m in methods if arrive_of(source_of(m.function)[0])]
-    if len(dynamic) > 1:
-        loops = [m for m in dynamic if not loop_alone(m)]
-        if len(loops) > 1:
-            definition = source_of(loops[1].function)[0]
-            raise Refused(
-                f"{cls.__name__}.{loops[1].name}, line "
-                f"{definition.lineno}: {loops[0].name} has lines "
-                "besides its message loop, and so has this one: the RUN command's "
-                "handler has them, a handler a message names is its loop alone; "
-                f"keep the seeding and the totals in {loops[0].name}"
-            )
-        run = loops[0] if loops else dynamic[0]
-        compiled.folded = {m.name: m for m in dynamic if m is not run}
+    folded_loops(compiled, methods)
     for number, method in handler_variants(compiled, methods, handlers):
         compiled.handlers[method.name] = number
         if method.overlay:
@@ -154,6 +141,12 @@ def compiled_class(compiled, cls, methods, plan, tensors, l1, constants, handler
         names = handler_names(method)
         compile_handler(compiled, method, names, plan, tensors)
     listed_words(compiled, methods)
+    if compiled.dynamic and compiled.rectangle:
+        raise Refused(
+            f"{cls.__name__}: self.x, self.y or a broadcast in a class with a dynamic "
+            f"handler ({compiled.dynamic}): a message loop's program arguments hold no "
+            "rectangle; place a core by self.rank"
+        )
     declared_pairs(compiled, class_pairs(compiled, cls, {}))
     kernel_handler.constants_kept(compiled, [(cls.__name__, compiled.class_constants)])
     bind_fields(compiled, plan, l1)
@@ -613,20 +606,54 @@ def field_users(methods, fields):
     return users
 
 
+def folded_loops(compiled, methods):
+    """A class's dynamic handlers: the RUN command's (the one with lines besides its
+    loop, else the one with the most parameters), and the others, whose loops are
+    cases of its loop; each names parameters of the RUN command's or none."""
+    dynamic = [m for m in methods if arrive_of(source_of(m.function)[0])]
+    compiled.message_loops = bool(dynamic)
+    if len(dynamic) < 2:
+        return
+    loops = [m for m in dynamic if not loop_alone(m)]
+    if len(loops) > 1:
+        definition = source_of(loops[1].function)[0]
+        raise Refused(
+            f"{compiled.name}.{loops[1].name}, line "
+            f"{definition.lineno}: {loops[0].name} has lines "
+            "besides its message loop, and so has this one: the RUN command's "
+            "handler has them, a handler a message names is its loop alone; "
+            f"keep the seeding and the totals in {loops[0].name}"
+        )
+
+    def parameters(method):
+        given = source_of(method.function)[0].args.args[1:]
+        return {p.arg: ast.dump(p.annotation) if p.annotation else "" for p in given}
+
+    run = loops[0] if loops else max(dynamic, key=lambda m: len(parameters(m)))
+    compiled.folded = {m.name: m for m in dynamic if m is not run}
+    words = parameters(run)
+    for method in compiled.folded.values():
+        for name, annotation in parameters(method).items():
+            if words.get(name) != annotation:
+                raise Refused(
+                    f"{compiled.name}.{method.name}, line "
+                    f"{source_of(method.function)[0].lineno}: {name} is no parameter "
+                    f"of {run.name}, the RUN command's handler: a handler a message "
+                    "names reads that command's words, by their names there; give "
+                    f"{run.name} the same `{name}`, or carry it in the message"
+                )
+
+
 def loop_alone(method):
-    """Whether a dynamic handler is its message loop alone (no words, nothing
-    before or after the loop but a docstring)."""
+    """Whether a dynamic handler is its message loop alone (nothing before or after
+    the loop but a docstring)."""
     definition = source_of(method.function)[0]
     body = [
         n
         for n in definition.body
         if not (isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant))
     ]
-    return (
-        len(definition.args.args) == 1
-        and len(body) == 1
-        and body[0] is arrive_of(definition)
-    )
+    return len(body) == 1 and body[0] is arrive_of(definition)
 
 
 def word_field(value):
