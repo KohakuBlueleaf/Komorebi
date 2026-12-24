@@ -38,7 +38,7 @@ def test_random_games_as_the_plain_rules_play_them():
         while not ended:
             board = plain.squares(position)
             moves = plain.legal_moves(board)
-            assert board_set(native.legal_moves(position)) == moves
+            assert board_set(native.legal_moves(position[None])[0]) == moves
             move = int(rng.choice(moves)) if moves else 64
             position = native.play(position, move)
             after = plain.play(board, move) if moves else -board
@@ -59,8 +59,8 @@ def test_symmetries_are_the_boards_eight_and_keep_the_rules():
         same = same[:, ::-1] if which & 1 else same
         same = same[::-1] if which & 2 else same
         assert (square == (same.T if which & 4 else same)).all()
-        moves = native.symmetry(native.legal_moves(position), which)
-        assert (native.legal_moves(np.concatenate(turned)) == moves).all()
+        moves = native.symmetry(native.legal_moves(position[None])[0], which)
+        assert (native.legal_moves(np.stack([np.concatenate(turned)])) == moves).all()
     assert len(seen) == 8
 
 
@@ -108,9 +108,9 @@ def test_games_end_with_the_discs_their_moves_give():
             if game < 4:  # the root's own visit is no edge's
                 assert turns["visits"][at].sum() == 23
             position, side = native.play(position, turns["move"][at]), 1 - side
-            if not native.legal_moves(position).any():
+            if not native.legal_moves(position[None]).any():
                 position, side = native.play(position, 64), 1 - side
-        assert not native.legal_moves(position).any()
+        assert not native.legal_moves(position[None]).any()
         assert discs[game] == plain.squares(position).sum() * (1 - 2 * side)
 
 

@@ -42,10 +42,10 @@ class Network(torch.nn.Module):
         ]
 
 
-def planes(positions):
-    """Positions (n, 4 int32 on a device) as the 128 inputs."""
-    shifts = torch.arange(32, device=positions.device)
-    return (positions[:, :, None] >> shifts & 1).flatten(1).float()
+def planes(words):
+    """Boards (n, halves, int32 on a device) as zeros and ones, 32 a half."""
+    shifts = torch.arange(32, device=words.device)
+    return (words[:, :, None] >> shifts & 1).flatten(1).float()
 
 
 def evaluator(network):
@@ -64,8 +64,8 @@ def evaluator(network):
 
 
 class Learner:
-    """Adam on the policy's cross entropy with the visits and the value's squared error
-    with the game's result; each row under a random one of the board's 8 symmetries."""
+    """Adam on the policy's cross entropy with the visits, over the legal moves
+    alone, and the value's squared error with the result; a random symmetry a row."""
 
     def __init__(self, hidden, device, rate=1e-3):
         self.device = device
@@ -79,24 +79,25 @@ class Learner:
 
     def add(self, positions, visits, result, window):
         """Keeps the rows of the last `window` generations on the GPU."""
-        new = (positions.view(np.int32), visits.astype(np.int16), result)
+        boards = np.concatenate([positions, native.legal_moves(positions)], 1)
+        new = (boards.view(np.int32), visits.astype(np.int16), result)
         self.rows.append([torch.from_numpy(a).to(self.device) for a in new])
         self.rows = self.rows[-window:]
 
     def train(self, steps, batch=4096):
         """Returns the mean policy and value losses."""
-        positions, visits, result = map(torch.cat, zip(*self.rows))
+        boards, visits, result = map(torch.cat, zip(*self.rows))
         sums = torch.zeros(2, device=self.device)
         for _ in range(steps):
             at = torch.randint(len(result), (batch,), device=self.device)
             source = self.source[torch.randint(8, (batch,), device=self.device)]
-            x = planes(positions[at]).view(-1, 2, 64)
-            x = x.gather(2, source[:, None].expand(-1, 2, -1)).flatten(1)
+            x = planes(boards[at]).view(-1, 3, 64)
+            x = x.gather(2, source[:, None].expand(-1, 3, -1))
             target = visits[at].float().gather(1, source)
             target /= target.sum(1, keepdim=True)
-            value, logits = self.network(x)
-            legal = logits.log_softmax(1)
-            policy = -(target * legal).sum(1).mean()
+            value, logits = self.network(x[:, :2].flatten(1))
+            logits = logits.masked_fill(x[:, 2] == 0, -1e9)
+            policy = -(target * logits.log_softmax(1)).sum(1).mean()
             error = F.mse_loss(torch.tanh(value), result[at].float())
             self.adam.zero_grad(set_to_none=True)
             (policy + error).backward()

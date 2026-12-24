@@ -121,10 +121,11 @@ def perft(position, depth):
     return library().perft(_at(position), depth, ctypes.byref(ended)), ended.value
 
 
-def legal_moves(position):
-    """The legal moves' two halves of one position."""
-    out = np.empty(2, np.uint32)
-    library().board_moves(_at(np.ascontiguousarray(position, np.uint32)), _at(out))
+def legal_moves(positions):
+    """The legal moves' two halves of each position, (n, 2)."""
+    positions = np.ascontiguousarray(positions, np.uint32)
+    out = np.empty((len(positions), 2), np.uint32)
+    library().board_moves(len(positions), _at(positions), _at(out))
     return out
 
 

@@ -244,10 +244,12 @@ uint64_t perft(const uint32_t* position, int depth, uint64_t* ended) {
     return leaves;
 }
 
-void board_moves(const uint32_t* position, uint32_t* moves) {
-    const Board found = legal_moves(load(position));
-    moves[0] = found.low;
-    moves[1] = found.high;
+void board_moves(int n, const uint32_t* positions, uint32_t* moves) {
+    for (int i = 0; i < n; ++i) {
+        const Board found = legal_moves(load(positions + 4 * i));
+        moves[2 * i] = found.low;
+        moves[2 * i + 1] = found.high;
+    }
 }
 
 void board_play(const uint32_t* position, uint32_t move, uint32_t* next) {
