@@ -1,0 +1,144 @@
+"""What a regular thread cannot be: each refusal names the line, the cause and what to
+write instead, at the class or at its plan (no card)."""
+
+import re
+
+import pytest
+from cut_fixture import line_of
+from regular_fixture import plan_of
+
+import komorebi as km
+
+LOOPS = "total += self.x.tiles[i, k] @ self.w.tiles[k, j]"
+
+
+def thread_class(*lines, body=LOOPS, turns="range(self.K)", store="i, j", more=""):
+    """The source of a class whose thread is the regular form with one part changed."""
+    loop = "\n".join(f"            {line}" for line in (lines or (body,)))
+    return f"""
+import komorebi as km
+
+class Bad(km.Program):
+    K = km.constant()
+    x: km.Tensor
+    w: km.Tensor
+    y: km.Tensor
+    {more}
+
+    @km.thread
+    def tile(self, i, j):
+        total = km.Held[km.fp32, 32, 32]()
+        for k in {turns}:
+{loop}
+        self.y.tiles[{store}] = total
+"""
+
+
+REFUSED = {
+    "both threads in one read": (
+        thread_class(body="total += self.x.tiles[i + j, k] @ self.w.tiles[k, j]"),
+        "total +=",
+        ("depends on i and j", "leave j out of its index"),
+    ),
+    "a tile of every row's threads": (
+        thread_class(store="i, 0"),
+        "self.y.tiles",
+        ("leaves out j", "write a tile a thread"),
+    ),
+    "tiles that are no neighbours": (
+        thread_class(store="j, i"),
+        "self.y.tiles",
+        ("neighbouring tiles", "self.y.tiles[i, j]"),
+    ),
+    "a loop of its thread's own length": (
+        thread_class(turns="range(i + 1)"),
+        "for k",
+        ("different i", "km.outside"),
+    ),
+    "a sum of no product": (
+        thread_class(body="total += self.x.tiles[i, k]"),
+        "total +=",
+        ("no sum of a product",),
+    ),
+}
+
+
+@pytest.mark.parametrize("case", REFUSED)
+def test_a_thread_of_another_form_is_refused_at_its_class(case, tmp_path, monkeypatch):
+    text, line, said = REFUSED[case]
+    (tmp_path / "bad_thread.py").write_text(text)
+    monkeypatch.syspath_prepend(tmp_path)
+    monkeypatch.delitem(__import__("sys").modules, "bad_thread", raising=False)
+    with pytest.raises(km.KomorebiError) as caught:
+        __import__("bad_thread")
+    number = next(n for n, each in enumerate(text.split("\n"), 1) if line in each)
+    assert f"line {number}" in str(caught.value)
+    for part in said:
+        assert part in str(caught.value)
+
+
+class Past(km.Program):
+    K = km.constant()
+    x: km.Tensor
+    w: km.Tensor
+    y: km.Tensor
+
+    @km.thread
+    def tile(self, i, j):
+        total = km.Held[km.fp32, 32, 32]()
+        for k in range(self.K):
+            total += self.x.tiles[i + 1, k] @ self.w.tiles[k, j]  # here
+        self.y.tiles[i, j] = total
+
+
+def test_a_read_past_the_tensor_is_refused_with_its_thread():
+    with pytest.raises(km.KomorebiError, match=re.escape("i = 3, k = 0")) as caught:
+        plan_of(Past, 2, ((128, 64), (64, 32), (128, 32)))
+    assert f"line {line_of(Past, 'here')}" in str(caught.value)
+    assert "tile row 4" in str(caught.value) and "km.outside" in str(caught.value)
+
+
+class Whole(Past):
+    @km.thread
+    def tile(self, i, j):
+        total = km.Held[km.fp32, 32, 32]()
+        for k in range(self.K):
+            total += self.x.tiles[i, k] @ self.w.tiles[k, j]
+        self.y.tiles[i, j] = total
+
+
+class ByRows(Whole):
+    def source(self, row: km.Row, k):
+        return row, k
+
+    @km.thread
+    def tile(self, i, j):
+        total = km.Held[km.fp32, 32, 32]()
+        for k in range(self.K):
+            total += self.x.tiles[self.source(i, k)] @ self.w.tiles[k, j]
+        self.y.tiles[i, j] = total
+
+
+def test_a_tile_given_to_a_method_of_rows_is_refused():
+    class Later(ByRows):
+        def source(self, i, k):
+            return super().source(i + 1, k)
+
+    with pytest.raises(km.KomorebiError, match="annotate the parameter of source"):
+        plan_of(Later, 2, ((128, 64), (64, 32), (96, 32)))
+
+
+def test_sums_past_a_cores_l1_and_cores_past_the_threads_are_refused():
+    shapes = ((2048, 64), (64, 2048), (2048, 2048))
+    with pytest.raises(km.KomorebiError, match="are kept whole; store a part"):
+        plan_of(Whole, 2, shapes, cores=(1, 1))
+    with pytest.raises(km.KomorebiError, match=r"cores=\(13, 1\).*12 x 10 grid"):
+        plan_of(Whole, 2, shapes, cores=(13, 1))
+    with pytest.raises(km.KomorebiError, match="step=3.*one of 1, 2"):
+        plan_of(Whole, 2, shapes, step=3)
+
+
+def test_a_number_of_cores_is_the_most_a_plan_takes():
+    shapes = ((2048, 64), (64, 2048), (2048, 2048))
+    columns, rows = plan_of(Whole, 2, shapes, cores=24).shape.cores
+    assert columns * rows <= 24

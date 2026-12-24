@@ -126,6 +126,8 @@ A thread is **pinned** when it has no `go` and no `ask`, and its sends and waits
 threads of its own method by its index, constants and loops: one thread a rank, thread j
 on rank j. Every other thread is **moving**; the report says which line makes it so.
 
+A pinned thread that reads tensors is a [regular thread](#regular-threads).
+
 ## Making and running it
 
 ```python
@@ -186,6 +188,103 @@ A thread's words and functions are Python's: arithmetic, comparisons, `and`, `or
 `log`, `sin` and `cos`, and calls of Python functions with typed parameters and a typed
 result (`def mix(x: km.u32) -> km.u32`).
 
+## Regular threads
+
+A thread that makes one tile of a tensor as a sum of products of other tensors' tiles is
+pinned and regular. What its cores share is read from the indices: a thread index that a
+read does not name is a direction in which every thread reads the same value, so it is
+read once and cast that way.
+
+```python
+class Product(km.Program):
+    K = km.constant()  # tiles: w's rows
+    x: km.Tensor
+    w: km.Tensor
+    y: km.Tensor
+
+    def source(self, i, k):
+        return i, k
+
+    @km.thread
+    def tile(self, i, j):
+        total = km.Held[km.fp32, 32, 32]()
+        for k in range(self.K):
+            total += self.x.tiles[self.source(i, k)] @ self.w.tiles[k, j]
+        self.y.tiles[i, j] = total
+```
+
+An index is an expression of tiles, or a method of the class that returns (row, column).
+A method with a `km.Row` parameter is asked for each **row** of the tile instead: it gets
+the row's number and returns a row of the tensor and a tile column, or `km.outside` where
+there is none, which reads as zeros. It may use Python's arithmetic, tests, loops, the
+class's constants and its tuples. With that a convolution of any number of dimensions is
+the same thread with another `source`
+([same.py](../../examples/35_threads/same.py)):
+
+```python
+class Convolution(Product):
+    DIMS = ()  # a dimension: output and input size, taps, stride, padding, dilation
+
+    def source(self, row: km.Row, k):
+        channels, tap = divmod(k, math.prod(taps for _, _, taps, *_ in self.DIMS))
+        pixel, pitch = 0, 1
+        for out, size, taps, stride, pad, dilation in reversed(self.DIMS):
+            row, place = divmod(row, out)
+            tap, step = divmod(tap, taps)
+            at = place * stride + step * dilation - pad
+            if not 0 <= at < size:
+                return km.outside
+            pixel, pitch = pixel + at * pitch, pitch * size
+        return pixel, channels
+```
+
+`print(Convolution.report())` prints what was derived:
+
+```text
+Convolution.tile (same.py:32): pinned and regular, one thread a tile of y
+  line 35   read  self.x.tiles[self.source(i, k)]  depends on i, k: one value for every j, read once and cast along j
+  line 35   read  self.w.tiles[k, j]               depends on j, k: one value for every i, read once and cast along i
+  line 35   sum   x @ w                            a core's threads run k together: a step is one product
+  line 36   write self.y.tiles[i, j]               one thread a tile
+```
+
+```python
+program = Product(session, K=32, x=x, w=w, y=y, fidelity="HiFi2")
+event = program.run()
+print(program.report())  # the same, and the plan: cores, a step, bytes a core
+```
+
+| Keyword of the make | What it is |
+|---|---|
+| a tensor's name | the tensor, of tiles |
+| a constant's name | its value for this program |
+| `cores` | (columns, rows), or the most cores the plan may take (default: the plan's choice) |
+| `step` | the turns of the loop in one cast and one product (default: the plan's choice) |
+| `fidelity` | the products' (default `"HiFi4"`) |
+| `chain` | True: its command may stand in a chain |
+
+A core holds a block of neighbouring threads and runs their loops together, `step` turns
+at a time: one product of blocks. The cores of a line cast in turn, and each makes its
+next block while the others cast
+([casts in turns](broadcast.md#casts-in-turns)). A tile whose rows are not one tile of the
+tensor is made of copied rows by the data-movement CPUs. The program is written as a class
+of one handler; the report names its file. To call it many times, load it once:
+`session.load(program.lowered)`, then `submit(program.handler, program.group,
+args=program.arguments)`.
+
+**When the sums do not fit.** The sums of a core's threads stay in its L1 until the loop
+ends, 4,096 B a tile. A plan with no room for them on any allowed number of cores is
+refused with the bytes it needs. Then give the program more cores, or store a part of the
+output a run, its `y` the part alone:
+
+```python
+class Part(Convolution):
+    FIRST = 0  # the part's first row of the output, a multiple of 32
+
+    def source(self, row: km.Row, k):
+        return super().source(row + self.FIRST, k)
+```
+
 ## What is refused
 
 Each refusal names the line, the cause and what to write instead.
@@ -203,6 +302,11 @@ Each refusal names the line, the cause and what to write instead.
 | `a or b` taken for a value | `a if a != 0 else b` |
 | a home read where the thread does not stand | write the `km.go` before the line |
 | a word inside a longer line or a test | write it on a line of its own |
+| a regular thread's read that names both of its indices | leave one out; the left tile names the row's, the right one the column's |
+| its write that leaves an index out, or gives them in another order | write a tile a thread, `self.y.tiles[i, j]` |
+| its loop's length different between threads | one bound, and `km.outside` where there is no tile |
+| its read past the tensor (named with the thread and the turn) | `km.outside`, or the tensor's own bound |
+| the rows of one tile taken from several tile columns | one column for all rows of a tile |
 | a name read that a way through the lines does not set | give it a value first |
 | a name of two types | write the type at its first line |
 | a loop's name set in its body, or read after the loop | another name |

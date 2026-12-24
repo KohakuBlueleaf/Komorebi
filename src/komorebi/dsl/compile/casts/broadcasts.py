@@ -3,6 +3,7 @@ others' arrival, a loop over a block a broadcast brought, and a broadcast on a
 rectangle given at each submit."""
 
 import ast
+import math
 
 from komorebi import abi
 from komorebi.dsl.compile import expressions, handler_buffers, layout, scope
@@ -146,6 +147,7 @@ def broadcast(frame, node, name, call):
             spelling("broadcast_mover"),
             spelling("broadcast_length"),
             spelling("broadcast_unread"),
+            spelling("broadcast_turns"),
         ):
             placed[keyword_.arg] = keyword_.value
         else:
@@ -153,7 +155,7 @@ def broadcast(frame, node, name, call):
                 frame.where,
                 node,
                 f"a broadcast has no {keyword_.arg}=",
-                "use along=, window=, mover=, length= and unread=",
+                "use along=, window=, mover=, length=, unread= and turns=",
             )
     if along is None:
         refuse(
@@ -194,6 +196,9 @@ def broadcast(frame, node, name, call):
     arg = "kArgBroadcast" + (f" + km::kBroadcastArgs * {index}" if index else "")
     if frame.rect_param is not None:  # its arguments computed on the core
         arg = rect_broadcast(frame, name, along, mover, window, length, index)
+    turns = placed.get(spelling("broadcast_turns"))
+    if turns is not None:
+        return turns_made(frame, node, name, arg, turns)
     movement = Line(
         f"km::Broadcast {name}(movement, command, {arg});\n"
         f"if (!{name}.ok()) {{\n    return false;\n}}\n"
@@ -201,20 +206,149 @@ def broadcast(frame, node, name, call):
         {"km_grid", frame.rect_param} if frame.rect_param else set(),
         mover=mover,
     )
+    skips, breaks = left_out(frame, mover)
     counter = f"km_blocks_{name}"  # kept where casts count over loops
     counted = [
         Glue(f"uint32_t {counter} = 0;", {counter}, mover=mover),
         Glue(f"uint32_t {counter} = 0;", {counter}),
     ]
-    compute = []
-    if len(frame.movers) == 1:
-        test, uses = included_test(frame, "compute")
-        compute.append(Line(f"if ({test}) {{\n    break;\n}}", uses))
-        return [movement, counted[0], other_mover_skips(frame, mover)], [
-            *compute,
-            counted[1],
-        ]
-    return [movement, counted[0]], [counted[1]]
+    return [movement, counted[0], *skips], [*breaks, counted[1]]
+
+
+def left_out(frame, mover):
+    """The lines by which the other mover and compute skip the handler on a core its
+    first broadcast, on `mover`, leaves out: (movement, compute)."""
+    if len(frame.movers) > 1:
+        return [], []
+    test, uses = included_test(frame, "compute")
+    compute = Line(f"if ({test}) {{\n    break;\n}}", uses)
+    return [other_mover_skips(frame, mover)], [compute]
+
+
+def turns_made(frame, node, name, arg, plan):
+    """`b = km.Broadcast(self, along=, turns=plan)`: a line whose cores cast its blocks
+    in turn, each by its plan (km_turns.hpp); its buffers are the first turn's."""
+    broadcast = frame.scope[name]
+    if frame.rect_param is not None or broadcast.unread is not None:
+        refuse(
+            frame.where,
+            node,
+            "a broadcast in turns has the rectangle of its make and reads every block",
+            "drop rect as a parameter and unread=",
+        )
+    lines = [
+        call
+        for call in ast.walk(frame.definition)
+        if isinstance(call, ast.Assign) and is_turn(frame, call.value, name)
+    ]
+    if len(lines) != 1:
+        refuse(
+            frame.where,
+            node,
+            f"{name} casts in turns: one line makes its blocks, and there are "
+            f"{len(lines)}",
+            f"write v = {name}.{spelling('turn')}(t, self.made) once, in a loop",
+        )
+    fields = [scope.field_name(frame, arg) for arg in lines[0].value.args[1:]]
+    if not fields or any(field not in frame.compiled.own for field in fields):
+        refuse(
+            frame.where,
+            lines[0],
+            "a turn makes its block in own fields: the block's tiles, then the source "
+            "rows' where tiles are made of rows",
+            f"declare them = km.{spelling('own')}(push=None)",
+        )
+    frame.compiled.includes |= {"turns"}
+    buffers = [f"kField{camel(field)}" for field in fields] + ["km::kTurnsNoRows"]
+    movement = Line(
+        f"km::Turns {name}(\n    movement, command, {arg}, "
+        f"{expressions.integer(frame, plan)}, {buffers[0]}, {buffers[1]}\n);\n"
+        f"if (!{name}.ok()) {{\n    return false;\n}}\n"
+        f"if (!{name}.included()) {{\n    return true;\n}}",
+        expressions.uses(frame, plan),
+        mover=broadcast.mover,
+    )
+    skips, breaks = left_out(frame, broadcast.mover)
+    broadcast.turns = fields[0]
+    return [movement, *skips], breaks
+
+
+def is_turn(frame, node, name=None):
+    """`b.turn(t, self.made)` or with self.rows after it, b a broadcast (`name`)."""
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == spelling("turn")
+        and isinstance(node.func.value, ast.Name)
+        and frame.scope.get(node.func.value.id, Value("")).kind == "broadcast"
+        and name in (None, node.func.value.id)
+        and len(node.args) in (2, 3)
+        and not node.keywords
+    )
+
+
+def turn(frame, node, value, call):
+    """`v = b.turn(t, self.made)`: the next block of b, on every core of the line: made
+    in self.made by the core whose turn it is, cast, and taken as an arrived block."""
+    name = call.func.value.id
+    broadcast = frame.scope[name]
+    tensor = isinstance(call.args[0], ast.Name) and call.args[0].id
+    if broadcast.turns is None or tensor not in frame.compiled.tensors:
+        refuse(
+            frame.where,
+            node,
+            f"a turn is of a tensor's tiles, and {name} is made with turns=",
+            f"write {name} = km.{spelling('broadcast')}(self, along=, "
+            f"{spelling('broadcast_turns')}=plan)",
+        )
+    loops = frame.loops
+    if len(loops) != 1 or loops[0]["first"] != "0":
+        refuse(
+            frame.where, node, "a turn is a block of one loop from 0", "write it there"
+        )
+    check_name(frame.where, node, value)
+    dtype, page = handler_buffers.tensor_format(frame, node, tensor)
+    handler_buffers.moved(frame, node, tensor, "broadcast's read")
+    pages = math.prod(frame.compiled.fields[broadcast.turns].shape[:-2])
+    buffer = layout.other_buffer(
+        frame.compiled,
+        f"kBroadcast{len(frame.compiled.broadcasts)}",
+        "broadcast",
+        dtype,
+        page,
+        broadcast.window * pages,
+        f"line {node.lineno}: {line_text(frame.where, node)}",
+    )
+    buffer.block = pages
+    broadcast.buffer, broadcast.loop = buffer, loops[0]
+    loops[0]["casts"].append(name)
+    frame.compiled.broadcasts.append(
+        (
+            broadcast.pattern,
+            buffer,
+            broadcast.window,
+            broadcast.mover,
+            broadcast.length,
+            broadcast.index,
+        )
+    )
+    frame.scope[value] = Value(
+        "arrived",
+        buffer.name,
+        buffer=buffer,
+        tensor=tensor,
+        parts=((0, None, None, False),),
+        made_at=(1, node.lineno),
+    )
+    frame.scope[value].sides = (("1", str(pages)),)
+    mover = f"mover {broadcast.mover}"
+    for kind in (WAIT_FREE, WAIT_DONE, WAIT_VALID):
+        wait(frame.where, frame.compiled.waits, node, mover, kind)
+    text = (
+        f"if (!{name}.take(movement, command, {loops[0]['name']}, "
+        f"{camel(tensor)}({tensor}))) {{\n    return false;\n}}"
+    )
+    return [Line(text, {name, tensor, loops[0]["name"]}, mover=broadcast.mover)], []
 
 
 def broadcast_branch(frame, node):

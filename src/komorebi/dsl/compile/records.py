@@ -112,6 +112,7 @@ class Value:
     window: int = 0  # broadcast: blocks in flight
     length: int | None = None  # broadcast: cores a band (None: the whole side)
     unread: tuple | None = None  # broadcast: (C++ of its unread word, names it reads)
+    turns: str | None = None  # broadcast in turns: the own field a block is made in
     loop: dict | None = None  # broadcast: the range loop its blocks count
     waited: bool = False  # a written tile: mover B has waited for its page
     popped: bool = False  # a written tile: mover B has freed its page
