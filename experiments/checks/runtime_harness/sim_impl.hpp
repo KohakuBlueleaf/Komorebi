@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <map>
 #include <mutex>
 #include <queue>
 #include <random>
@@ -73,8 +74,10 @@ namespace kmsim {
             const char* last = "start";
             uint32_t last_cb = ~0u;
             uint64_t frozen_until = 0;
-            uint32_t writes = 0;   // writes submitted and not yet landed
-            uint32_t atomics = 0;  // atomics submitted and not yet landed
+            uint32_t writes = 0;            // writes submitted and not yet landed
+            uint32_t atomics = 0;           // atomics submitted and not yet landed
+            uint32_t trid = 0;              // the transaction id of the next writes
+            uint32_t trid_writes[16] = {};  // writes not yet landed, by id
         };
 
         struct Cb {
@@ -106,6 +109,7 @@ namespace kmsim {
             Thread* from;
             uint32_t kind;  // 0 plain, 1 report, 2 ack, 3 stop
             uint32_t sequence;
+            uint32_t trid = 0;
             uint32_t ret = ~0u;  // atomic: image offset of the value before the add
 
             bool operator>(const Pending& o) const {
@@ -306,7 +310,12 @@ namespace kmsim {
                     continue;
                 }
                 Pending q = {};
-                q.due = clock + static_cast<uint64_t>(d);
+                // one source's writes to one 16-byte piece of a core land in order
+                uint64_t& due = last_due[{src, uint64_t{dst} << 32 | (first + p)}];
+                due = std::max(due, clock + static_cast<uint64_t>(d));
+                q.due = due;
+                q.trid = from->trid;
+                from->trid_writes[q.trid]++;
                 q.ord = ord++;
                 q.src = src;
                 q.dst = dst;
@@ -320,6 +329,9 @@ namespace kmsim {
                 pending.push(q);
             }
         }
+
+        // When the last write from a core to a 16-byte piece lands.
+        std::map<std::pair<uint32_t, uint64_t>, uint64_t> last_due;
 
         // What a core may receive from the NoC; anything else is a violation.
         bool may_land(const Pending& q) const {
@@ -346,6 +358,9 @@ namespace kmsim {
             if (q.off < kControlOff) {
                 return false;
             }
+            if (q.src < n && q.off >= cfg.slots && q.off + q.bytes <= cfg.slots_end) {
+                return true;
+            }
             if (q.atomic) {
                 return (
                     q.src < n &&
@@ -359,7 +374,8 @@ namespace kmsim {
                             at >= KM_CONTROL_TAILS + KM_TAILS_LINE &&
                             at < KM_CONTROL_TAILS + KM_TAILS_BYTES &&
                             (at - KM_CONTROL_TAILS - KM_TAILS_LINE) % 16 == 0
-                        )
+                        ) ||
+                        at == KM_CONTROL_MESSAGES + KM_MESSAGES_QUEUED
                     )
                 );
             }
@@ -414,6 +430,7 @@ namespace kmsim {
                 } else {
                     std::memcpy(to, q.data, q.bytes);
                     q.from->writes--;
+                    q.from->trid_writes[q.trid]--;
                 }
                 if (q.kind == 1) {
                     log(q.src, kEventReportLand, q.sequence, q.dst);

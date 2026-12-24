@@ -552,9 +552,9 @@ KM_STATIC_ASSERT(
 #define KM_CONTROL_MESSAGES (KM_CONTROL_BROADCAST + KM_BROADCASTS * KM_BROADCAST_BYTES)
 
 /* Routed messages: offsets in KM_CONTROL_MESSAGES, one 16-byte slot per word. */
-/* reader: its tail as last read from its counter tile */
-#define KM_MESSAGES_IN_TAIL 0x00u
-#define KM_MESSAGES_IN_HEAD 0x10u /* reader */
+/* lines that went to this core's queue in DRAM: 1 added by each one's sender */
+#define KM_MESSAGES_QUEUED 0x00u
+#define KM_MESSAGES_IN_HEAD 0x10u /* reader: of them, taken */
 /* writer: messages sent to any queue, new ones included */
 #define KM_MESSAGES_SENT 0x20u
 #define KM_MESSAGES_CONSUMED 0x30u /* compute: messages of the packets it finished */
@@ -659,7 +659,7 @@ KM_STATIC_ASSERT(
     "slots"
 );
 KM_STATIC_ASSERT(
-    KM_MESSAGES_IN_TAIL % 16u == 0 && KM_MESSAGES_OUT % 16u == 0, "16-byte slots"
+    KM_MESSAGES_QUEUED % 16u == 0 && KM_MESSAGES_OUT % 16u == 0, "16-byte slots"
 );
 KM_STATIC_ASSERT(
     KM_HANDLER_MESSAGES_END > KM_HANDLER_USER_MAX, "not a program handler"

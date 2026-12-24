@@ -1,6 +1,7 @@
 """The session's device memory: tensors, the L1 a load leaves, page bounds, NoCs."""
 
 import os
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
@@ -30,6 +31,7 @@ class MemoryMixin:
     channel: Any  # OpenMixin
     island: Any  # LoadMixin
     run: Any  # LoadMixin
+    unload: Callable  # LoadMixin
 
     def _init_memory(self):
         """No tensor made yet; the owner holds no L1."""
@@ -72,6 +74,7 @@ class MemoryMixin:
         (formats.DTYPES; a block format in tiles) in `layout` ("row" or "tile"), each
         tile transposed if `transposed_tiles`, `page_tiles` tiles a DRAM page; in DRAM,
         or a row in each core's L1 of `shard_grid`. Written before or while it runs."""
+        self.unload()
         self._module = self._module or native.load_module(self.tree)
         raw, shape = formats.to_bytes(data, dtype, layout, transposed_tiles)
         tensor = tensor_module.empty(
@@ -109,6 +112,7 @@ class MemoryMixin:
         """A tensor as tensor() makes it, not written. `own`: a region the runtime
         makes for itself, written by bank address: no transfer chunk follows its page.
         """
+        self.unload()
         self._module = self._module or native.load_module(self.tree)
         tensor = tensor_module.empty(
             self._module,
@@ -129,7 +133,8 @@ class MemoryMixin:
 
     def _run_loaded(self):
         """Whether a run of this session is loaded and not stopped: Tensor.read()
-        refuses then (tensor.refuse_live)."""
+        refuses then (tensor.refuse_live). One that is only kept is stopped here."""
+        self.unload()
         return self.run is not None and not getattr(self.run, "stopped", False)
 
     def _note_page(self, tensor):
@@ -186,11 +191,13 @@ class MemoryMixin:
             size = 2 * chunk + abi_headers["KM_TRANSFER_WORD_BYTES"] + sizes.NOC_ALIGN
             rows.append(("host transfer buffer", size))
         messages = getattr(program, "messages", None)
-        if messages is not None and messages.direct:
+        if messages is not None:
             cores = self.grid[0] * self.grid[1]
-            rows.append(
-                ("direct messages (tables, slots)", messages.direct_bytes(cores))
-            )
+            rows.append(("messages between cores (slots)", messages.slots_bytes(cores)))
+            if messages.direct:
+                rows.append(
+                    ("direct messages (tables, slots)", messages.direct_bytes(cores))
+                )
         bounds = self.page_bounds_list(placed.programs if placed else [program])
         if bounds is not None:
             rows.append(("page bounds list", bounds[0].nbytes))

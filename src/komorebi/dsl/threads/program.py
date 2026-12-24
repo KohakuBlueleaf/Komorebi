@@ -57,11 +57,19 @@ def prepare(cls):
     cls.report = classmethod(lambda cls: report(cut_owner(Owner(cls))))
 
 
+def read(session, tensor):
+    """A tensor's values, its program kept on the cards."""
+    (pages,) = session.read(tensor)
+    return formats.from_bytes(
+        pages.reshape(-1), tensor.shape, tensor.dtype, tensor.layout
+    )
+
+
 class State:
     """A state of a made program: read and written whole, between two runs."""
 
     def __init__(self, session, placement):
-        self.placement = placement
+        self.session, self.placement = session, placement
         cores = session.grid[0] * session.grid[1]
         rows = np.zeros((cores, placement.part * placement.width), np.uint32)
         grid = session.grid
@@ -77,10 +85,11 @@ class State:
     def write(self, values):
         rows = np.zeros(self.tensor.shape, np.uint32)
         rows[: self.placement.ranks] = self.placement.rows(values)
-        self.tensor.write(rows)
+        raw, _ = formats.to_bytes(rows, "uint32", "row")
+        self.session.write(self.tensor, raw.reshape(self.tensor.pages, -1))
 
     def read(self):
-        rows = self.tensor.read()[: self.placement.ranks]
+        rows = read(self.session, self.tensor)[: self.placement.ranks]
         return self.placement.values(rows)
 
 
@@ -89,6 +98,7 @@ class Weights:
     as its format keeps them. `every`: its one row is each row of its tiles (a bias)."""
 
     def __init__(self, session, name, matrix, every):
+        self.session = session
         self.name, self.matrix, self.every = name, matrix, every
         zeros = np.zeros([32 * n for n in matrix.tiles], np.float32)
         self.tensor = session.tensor(zeros, matrix.format.dtype, "tile")
@@ -106,11 +116,12 @@ class Weights:
         padded = np.zeros([32 * n for n in self.matrix.tiles], np.float32)
         rows = 32 if self.every else self.matrix.rows
         padded[:rows, : self.matrix.columns] = values
-        self.tensor.write(padded)
+        self.tensor.write(padded)  # which unloads the program: a load reads them
 
     def read(self):
         rows, columns = self.matrix.rows, self.matrix.columns
-        return self.tensor.read()[:rows, :columns].reshape(self.matrix.shape)
+        values = read(self.session, self.tensor)
+        return values[:rows, :columns].reshape(self.matrix.shape)
 
 
 def make(
@@ -132,6 +143,11 @@ def make(
     constants, values = constants_given(cls, {}, given)
     owner = Owner(cls, constants)
     self.name, self.session, self.deadline = cls.__name__, session, deadline
+    if not hasattr(session, "load_kept"):  # one of several cards
+        raise ProgramError(
+            f"{self.name}: threads run on one card; open the session on one, "
+            f"km.Session(card=0), not a {type(session).__name__}"
+        )
     self.ranks = session.ranks - COUNTERS if ranks is None else ranks
     self.methods = cut_owner(owner)
     for name, thread in self.methods.items():
@@ -176,17 +192,19 @@ def make(
         STATUS_WORDS,
         self.frames * self.lowered.frame_words,
         self.slots_of_box * self.lowered.slot_words,
+        self.ranks if self.slots_of_box else 0,  # the numbers of the values sent
     ]
-    self.status, self.frame_memory, self.box = (
+    held = [
         session.tensor(
             np.zeros((grid[0] * grid[1], max(words, 4)), np.uint32),
             "uint32",
             shard_grid=grid,
         )
         for words in memory
-    )
+    ]
+    self.status, self.frame_memory, self.box, self.value_turns = held
     folder = write(self, cls, placed)
-    given = [self.status, self.frame_memory, self.box]
+    given = [*held]
     for name in placed:
         given += self.states[name].tensors()
     options = {
@@ -331,8 +349,8 @@ def run(self, threads, count, *args):
             )
     words = command(self.methods, names, count, args)
     with l1_told(self):
-        loaded = self.session.load(self.program, deadline=self.deadline)
-    if self.lowered.batch is not None and self.lowered.batch[1].weights:
+        loaded, new = self.session.load_kept(self.program, deadline=self.deadline)
+    if new and self.lowered.batch is not None and self.lowered.batch[1].weights:
         _, batch = self.lowered.batch
         span = self.spans.get(batch.name, range(self.ranks))
         weights = [self.states[name].tensor for name in batch.weights]
@@ -342,13 +360,12 @@ def run(self, threads, count, *args):
     group = (0, self.ranks + COUNTERS)
     handle = loaded.submit(self.program.starts, group, words, exclusive=True)
     try:
-        loaded.drain(timeout=self.deadline + 5.0)
-        loaded.stop()
+        event = loaded.wait(handle, timeout=self.deadline + 5.0)
     except MessagesGaveUp as error:
         raise_fault(self, loaded, error)
         raise
-    event = loaded.event(handle)
-    status = self.status.read()[: self.ranks].astype(np.int64)
+    self.session.keep(loaded)
+    status = read(self.session, self.status)[: self.ranks].astype(np.int64)
     if not mock.active():
         ended(self, names, count, status, self.frame_memory.read)
     self.busy = status[:, BUSY] / np.maximum(status[:, CYCLES], 1)

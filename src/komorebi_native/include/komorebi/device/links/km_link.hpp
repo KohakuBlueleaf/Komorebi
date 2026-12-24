@@ -548,6 +548,7 @@ namespace km {
         *message_mark_half(base) = marks(0);
         invalidate_l1_cache();
         noc_async_write(base, at(first_position), 16);
+        noc_semaphore_inc<true>(messages_bell(core, destination), count);
         if (!noc_timeout(core, [] {
             return ncrisc_noc_nonposted_writes_flushed(noc_index);
         })) {

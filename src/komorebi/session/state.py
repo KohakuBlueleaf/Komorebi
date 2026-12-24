@@ -368,9 +368,10 @@ MESSAGES_WHERES = {
 
 
 def dynamic(block, abi_headers=None):
-    """A core's dynamic-run words from its control block: queue head and tail, messages
-    sent and consumed, quota left, the first give-up (where named, position, run, the
-    word seen; None if none), and as a counter tile its last run and cores served."""
+    """A core's dynamic-run words from its control block: the messages that went to its
+    queue in DRAM and those it took there, messages sent and consumed, quota left, the
+    first give-up (where named, position, run, the word seen; None if none), and as a
+    counter tile its last run and cores served."""
     abi_headers = abi_headers or abi.headers()
     first_word = abi_headers["KM_CONTROL_MESSAGES"] // 4
 
@@ -393,8 +394,8 @@ def dynamic(block, abi_headers=None):
     }
     runtime = where_names(abi_headers)  # a runtime code (kWhereFar...) by its name
     return {
+        "queued": word(abi_headers["KM_MESSAGES_QUEUED"]),
         "head": word(abi_headers["KM_MESSAGES_IN_HEAD"]),
-        "tail": word(abi_headers["KM_MESSAGES_IN_TAIL"]),
         "sent": word(abi_headers["KM_MESSAGES_SENT"]),
         "consumed": word(abi_headers["KM_MESSAGES_CONSUMED"]),
         "quota": word(abi_headers["KM_MESSAGES_QUOTA"]),

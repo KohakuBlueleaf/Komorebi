@@ -50,7 +50,7 @@ void kernel_main() {
         }
         messages.seeded();
         while (km::Packet packet = messages.next()) {
-            const uint32_t header = packet.base - km::kMessagesHeader;
+            const uint32_t header = packet.header;
             const volatile tt_l1_ptr uint8_t*
                 bytes = (reinterpret_cast<const volatile tt_l1_ptr uint8_t*>(header));
             const uint32_t groups = km::l1(header)[km::kMessagesGroups];
@@ -66,9 +66,7 @@ void kernel_main() {
                 km::Packet part = packet;
                 part.count = end - first;
                 part.order = bytes + km::kMessagesOrder + first;
-                const uint32_t word = (
-                    km::l1(packet.base + part.order[0] * packet.message_bytes)[0]
-                );
+                const uint32_t word = packet.line(part.order[0])[0];
                 *packet.current = km::messages_handler(word);
                 // a handler not in the list: one the run added (the reader checked)
                 const uint32_t listed = km::message_overlay(word);

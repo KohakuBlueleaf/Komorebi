@@ -10,7 +10,6 @@ SIZES = {
     "small": (256, 256),
     "medium": (512, 512),
     "large": (512, 512, 512),
-    "card": (255, 255, 255, 255),  # and a unit of 1 a layer: for_card()
 }
 # Cycles a tile product with float32 sums, blocks of 2 x 2 x 4 tiles
 # (experiments/language/tile_cost).
@@ -20,7 +19,7 @@ TILE_BYTES = {"bfloat16": 2048, "bfp8_b": 1088}
 
 def cost(hidden):
     """Tile products of one evaluation of 32 positions, and the weights' tiles."""
-    widths = [-(-w // TILE) for w in (INPUTS, *hidden, OUTPUTS)]
+    widths = [w // TILE for w in (INPUTS, *hidden, OUTPUTS)]
     products = sum(a * b for a, b in zip(widths, widths[1:]))
     return products, products + sum(widths[1:])  # a row of bias tiles a layer
 
@@ -86,6 +85,8 @@ def weight_tiles(layers, dtype="bfloat16"):
     rounded = to_bfloat16 if dtype == "bfloat16" else to_bfp8_b
     out = []
     for w, b in layers:
+        rest = -w.shape[1] % TILE  # columns of zeros to a whole tile
+        w, b = np.pad(w, ((0, 0), (0, rest))), np.pad(b, (0, rest))
         rows, columns = w.shape[0] // TILE, w.shape[1] // TILE
         tiles = w.reshape(rows, TILE, columns, TILE).transpose(0, 2, 1, 3)
         out.append(rounded(tiles.reshape(-1, TILE, TILE)))
@@ -95,61 +96,52 @@ def weight_tiles(layers, dtype="bfloat16"):
     return np.concatenate(out)
 
 
-def emulate(positions, tiles, hidden, fidelity="HiFi2"):
-    """forward() as the card computes it from weight_tiles(): bfloat16 between layers,
-    the weight in SrcB and the bits the fidelity multiplies, float32 sums."""
+CENTRE = (27, 28, 35, 36)  # taken from the start: never a move
+COLUMNS = [*(s for s in range(64) if s not in CENTRE), VALUE]
+
+
+def for_card(layers):
+    """The layers with othello.py's answers: 60 logits times 256 and the value times
+    512, which the search takes as whole numbers."""
+    w, b = layers[-1]
+    scale = np.array([256] * 60 + [512], np.float32)
+    return [*layers[:-1], (w[:, COLUMNS] * scale, b[COLUMNS] * scale)]
+
+
+def products(positions, tiles, widths, fidelity="HiFi2"):
+    """The last layer's sums as the card computes them from weight_tiles(): float32
+    sums; between layers bfloat16, in SrcB, where HiFi2 multiplies 7 bits of its 8.
+    `widths`: every layer's outputs."""
     x = features(positions)
     digits = 7 if fidelity == "HiFi2" else 8
-    widths = [w // TILE for w in (INPUTS, *hidden, OUTPUTS)]
+    widths = [-(-w // TILE) for w in (INPUTS, *widths)]
     at = 0
     for layer, (rows, columns) in enumerate(zip(widths, widths[1:])):
         w = tiles[at : at + rows * columns].reshape(rows, columns, TILE, TILE)
         w = w.transpose(0, 2, 1, 3).reshape(rows * TILE, columns * TILE)
         b = tiles[at + rows * columns : at + (rows + 1) * columns, 0].reshape(-1)
         at += (rows + 1) * columns
-        x = x @ cut(w, digits) + b
-        if layer < len(hidden):
+        x = cut(x, digits) @ w + b
+        if layer < len(widths) - 2:
             x = to_bfloat16(np.maximum(x, 0))
+    return x
+
+
+def emulate(positions, tiles, hidden, fidelity="HiFi2"):
+    """forward() by products(), its answers rounded to bfloat16."""
+    x = products(positions, tiles, (*hidden, OUTPUTS), fidelity)
     return to_bfloat16(np.tanh(x[:, VALUE])), to_bfloat16(x[:, :VALUE])
 
 
-CENTRE = (27, 28, 35, 36)  # taken from the start: never a move
-COLUMNS = [*(s for s in range(64) if s not in CENTRE), VALUE]
-
-
-def for_card(layers):
-    """othello.py's weights: products alone, with answers of 60 logits times 256 and the
-    value times 512, which the search takes as whole numbers. A layer has a unit more,
-    always 1, whose weights are the next layer's biases; in the inputs that 1 is square
-    27, which one of the players always holds."""
-    made = []
-    for i, (w, b) in enumerate(layers):
-        if i == 0:
-            w = w.copy()
-            w[[27, 64 + 27]] += b
-            one = np.zeros((len(w), 1), np.float32)
-            one[[27, 64 + 27]] = 1
-        else:
-            w = np.concatenate([w, b[None]])
-            one = np.eye(len(w), dtype=np.float32)[:, -1:]
-        if i == len(layers) - 1:
-            w = w[:, COLUMNS] * np.array([256] * 60 + [512], np.float32)
-        else:
-            w = np.concatenate([w, one], 1)
-        made.append(to_bfloat16(w))
-    return made
-
-
-def evaluator(layers):
-    """The card's player as the games take it, its products at HiFi2: positions ->
-    (values before tanh, logits), bfloat16 bits."""
-    weights = [cut(w, 7) for w in for_card(layers)]
+def evaluator(layers, dtype="bfp8_b", fidelity="HiFi2"):
+    """The card's player as the games take it: positions -> (values before tanh,
+    logits), bfloat16 bits."""
+    layers = for_card(layers)
+    tiles = weight_tiles(layers, dtype)
+    widths = [len(b) for _, b in layers]
 
     def evaluate(positions):
-        x = features(positions)
-        for w in weights[:-1]:
-            x = to_bfloat16(np.maximum(x @ w, 0))
-        x = x @ weights[-1]
+        x = products(positions, tiles, widths, fidelity)
         logits = np.zeros((len(x), 64), np.float32)
         logits[:, COLUMNS[:-1]] = x[:, :60] / 256
         return bits(to_bfloat16(x[:, 60] / 512)), bits(to_bfloat16(logits))

@@ -54,7 +54,7 @@ def match(search, openings, depths):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("network", help="a network of train/run.py --size card")
+    parser.add_argument("network", help="a network of train/run.py --size large")
     parser.add_argument("--games", type=int, default=400, help="a depth")
     parser.add_argument("--depths", type=int, nargs="+", default=[2, 4, 6])
     parser.add_argument("--simulations", type=int, default=128)

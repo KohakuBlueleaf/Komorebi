@@ -163,7 +163,7 @@ class Page(BaseHTTPRequestHandler):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("network", help="a network of train/run.py --size card")
+    parser.add_argument("network", help="a network of train/run.py --size large")
     parser.add_argument("--host", default="127.0.0.1", help="the address it listens on")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--host-only", action="store_true", help="play without a card")

@@ -100,6 +100,23 @@ inline void noc_async_write(uint32_t src, uint64_t dst, uint32_t bytes) {
     kmsim::noc_write(src, dst, bytes);
 }
 
+inline void noc_async_write_one_packet(uint32_t src, uint64_t dst, uint32_t bytes) {
+    noc_async_write(src, dst, bytes);
+}
+
+// The transaction id of the writes that follow, and whether those of one id landed.
+inline void noc_async_write_set_trid(uint32_t trid) {
+    kmsim::point("noc_async_write_set_trid");
+    kmsim::noc_write_trid(trid);
+}
+
+inline bool ncrisc_noc_nonposted_write_with_transaction_id_flushed(
+    uint32_t, uint32_t trid
+) {
+    kmsim::point("ncrisc_noc_nonposted_write_with_transaction_id_flushed");
+    return kmsim::noc_trid_writes_done(trid);
+}
+
 template <typename Args>
 inline void noc_async_write_page(
     uint32_t page, const TensorAccessor<Args>& t, uint32_t src
@@ -121,9 +138,10 @@ inline void noc_async_writes_flushed() {
 }
 
 // Atomic add on a 32-bit word of another core, delivered like a write chunk.
+template <bool posted = false>
 inline void noc_semaphore_inc(uint64_t addr, uint32_t incr) {
     kmsim::point("noc_semaphore_inc");
-    kmsim::noc_inc(addr, incr);
+    kmsim::noc_inc(addr, incr, posted);  // a posted one is no completion report
 }
 
 // Waits until every atomic of this kernel has landed; writes are not covered.
@@ -199,6 +217,7 @@ constexpr uint8_t DM_DEDICATED_NOC = 0;
 constexpr uint8_t DM_DYNAMIC_NOC = 1;
 constexpr uint8_t noc_mode = DM_DEDICATED_NOC;
 constexpr uint32_t write_at_cmd_buf = 0;
+constexpr uint32_t write_cmd_buf = 1;
 constexpr uint32_t NOC_UNICAST_WRITE_VC = 0;
 
 // Command buffer registers (Blackhole's names): ready, a read 0, a write dropped; the

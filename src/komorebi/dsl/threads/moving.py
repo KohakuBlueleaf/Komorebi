@@ -199,7 +199,7 @@ class Moving:
                 "use one type",
             )
         names = [each.f.name for each in self.threads]
-        return names.index(to) << 8 | names.index(sender)
+        return names.index(to) * METHODS_MOST + names.index(sender)
 
     # the files
 
@@ -689,7 +689,7 @@ class ThreadLines(Lines):
             f"if ({to} == km_t.rank()) {{",
             f"    km_t.deliver({pair}, {at}, {self.own_index()}, {value});",
         )
-        words = (f"uint32_t({pair})", at, self.own_index(), value)
+        words = (f"km_t.numbered({pair}, {to})", at, self.own_index(), value)
         self.given_away(False, to, self.program.box[0], words)
 
     def word_wait(self, node, word):
@@ -765,7 +765,7 @@ const auto km_address = [&](uint32_t n) {
     return compute.arg(km::kMessagesCArgs + n);
 };
 km_program::Program::bind([&](uint32_t n) {
-    return km_address(3 + n);
+    return km_address(4 + n);
 });
 #if defined(TRISC_PACK)
 const uint32_t km_args[] = {
@@ -775,7 +775,8 @@ const uint32_t km_args[] = {
 const km::ThreadMemory km_memory = {
     reinterpret_cast<uint32_t*>(km_address(0)),
     reinterpret_cast<uint32_t*>(km_address(1)),
-    reinterpret_cast<uint32_t*>(km_address(2))
+    reinterpret_cast<uint32_t*>(km_address(2)),
+    reinterpret_cast<uint32_t*>(km_address(3))
 };
 km::ThreadsRun<km_program::Program> km_threads(km_messages, km_memory, km_args);
 if (!km_messages.counter()) {
