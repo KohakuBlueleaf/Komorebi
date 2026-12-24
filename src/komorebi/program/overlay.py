@@ -957,6 +957,7 @@ def built_key(recipe, overlay, kernel):
     """The key of a part in the cache of built parts: its source file, its defines and
     compile arguments, the recipe, the persistent kernel's ELF, the link script and
     the builder (builder_key)."""
+    # not seen: a new header earlier on the include path than one a part includes
     defines, compile_args = part_defines(overlay, kernel)
     digest = hashlib.sha256(
         repr(
