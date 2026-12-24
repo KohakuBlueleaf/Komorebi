@@ -197,6 +197,62 @@ void games_take(
     }
 }
 
+// The rows of n whole games from othello.py's records, `room` bytes each: their number,
+// or -1 - g when record g is no game that ends with `discs`.
+int games_read(
+    int n,
+    int room,
+    const uint8_t* records,
+    const int32_t* lengths,
+    const int32_t* discs,
+    uint32_t* positions,
+    uint16_t* visits,
+    int8_t* results
+) {
+    int at = 0;
+    for (int g = 0; g < n; ++g) {
+        const uint8_t* byte = records + static_cast<size_t>(room) * g;
+        const uint8_t* end = byte + lengths[g];
+        const int first = at;
+        Position p = start();
+        int32_t side = 1;
+        while (byte < end) {
+            Board moves = legal_moves(p);
+            uint32_t left = *byte++, move = kSquares;
+            if (!any(moves) || byte + count(moves) > end) {
+                return -1 - g;
+            }
+            store(p, positions + 4 * at);
+            uint16_t* row = visits + kSquares * at;
+            std::memset(row, 0, kSquares * sizeof(*row));
+            while (any(moves)) {
+                const uint32_t square = take_square(moves);
+                row[square] = *byte++;
+                move = left-- == 0 ? square : move;
+            }
+            if (move == kSquares) {
+                return -1 - g;
+            }
+            results[at++] = side;
+            p = play(p, move);
+            side = -side;
+            if (!any(legal_moves(p)) && any(legal_moves(pass(p)))) {
+                p = pass(p);
+                side = -side;
+            }
+        }
+        const int32_t last = disc_difference(p);
+        if (any(legal_moves(p)) || last != discs[g]) {
+            return -1 - g;
+        }
+        const int32_t won = side * ((last > 0) - (last < 0));
+        for (int turn = first; turn < at; ++turn) {
+            results[turn] *= won;
+        }
+    }
+    return at;
+}
+
 // ---- references and the tests' entries
 // ------------------------------------------------
 

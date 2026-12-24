@@ -5,29 +5,34 @@ small network plays games against itself, the network learns from them, and the 
 network plays the old one. On the card a game is a thread: its tree stays in its core's
 L1, and a leaf is a question to another core.
 
-What runs where today: the card plays, its search and its network both, whole games
-against itself or one move against a person. The training loop and its self-play are the
-host's.
+What runs where today: the card plays, its search and its network both: whole games
+against itself, from which a GPU trains the next network, or one move against a person.
+The network it began with was trained on games the host played.
 
 ## Files
 
 - `othello.py`: self-play, and the search for one move, as a thread program for the
   card.
-- `match.py`: the card against the alpha-beta player.
+- `match.py`: the card against the alpha-beta player, or another network.
 - `web/`: a page to play against it: `server.py` and `page.html`.
 - `game/othello.hpp`: the rules. A board is two 32-bit halves.
-- `search/tree.hpp`: one game's tree in a fixed block. - `card.py`: a game on every core
-  with a stand-in for the network. - `instructions.py`, `instructions.cpp`, `rv32.cpp`:
-  what the search executes on the card's CPU, counted by a small RISC-V interpreter. -
-  `stand_in.hpp`: the game those two play, answers drawn from the position's bits.
+- `search/tree.hpp`: one game's tree in a fixed block.
+  - `card.py`: a game on every core with a stand-in for the network.
+  - `instructions.py`, `instructions.cpp`, `rv32.cpp`: what the search executes on the
+    card's CPU, counted by a small RISC-V interpreter.
+  - `stand_in.hpp`: the game those two play, answers drawn from the position's bits.
 - `net/model.py`: the network in numpy, its weight tiles, the card's arithmetic.
-- `reference/`: - `solver.hpp`: the exact end of a game, and the alpha-beta opponent. -
-  `endgames.py`: the fixed set of solved endgames, made from a seed. - `plain.py`: the
-  rules written plainly and slowly.
-- `train/`: - `run.py`: the loop. - `play.py`: many games at once, on the host. -
-  `learn.py`: the network in torch. - `strength.py`: a saved network's report, on a GPU,
-  in about a minute. - `games.cpp`, `native.py`: the host's games in C++ and their
-  Python side.
+- `reference/`:
+  - `solver.hpp`: the exact end of a game, and the alpha-beta opponent.
+  - `endgames.py`: the fixed set of solved endgames, made from a seed.
+  - `plain.py`: the rules written plainly and slowly.
+- `train/`:
+  - `loop.py`: the loop with the card: it plays, a GPU learns, the weights go back.
+  - `run.py`: the loop on the host alone.
+  - `play.py`: many games at once, on the host.
+  - `learn.py`: the network in torch.
+  - `strength.py`: a saved network's report, on a GPU, in about a minute.
+  - `games.cpp`, `native.py`: the host's games in C++ and their Python side.
 
 ## Running it
 
@@ -38,12 +43,15 @@ python projects/selfplay/search/instructions.py 128 256 384
 python projects/selfplay/search/card.py
 python projects/selfplay/othello.py <out>/kept_015.npz
 python projects/selfplay/match.py <out>/kept_015.npz
+python projects/selfplay/train/loop.py <new> <out>/kept_015.npz --gpu 0
 python projects/selfplay/web/server.py <out>/kept_015.npz    # http://127.0.0.1:8765/
 python projects/selfplay/web/server.py <out>/kept_015.npz --host-only
 ```
 
 - `run.py` needs torch and a GPU that no other process uses; it stops when one appears.
   It writes a network each time one is kept, and a line a generation to `log.jsonl`.
+- `loop.py` stops then too; the same command goes on after its last network. `--card` is
+  the command that starts Python with a card, when that is another Python than torch's.
 - `instructions.py` needs the card's compiler (`TT_METAL_HOME`), no card.
 - `server.py` holds its card until it is interrupted. It answers whoever reaches its
   address (`--host`), without a password. `--host-only` needs no card.
@@ -128,9 +136,10 @@ moves, the last kept networks of both sizes, by `strength.py`.
 | medium | bfp8_b | HiFi2 | 0.0072 | 0.066 | 0.015 | 98.4 % |
 | medium | bfp8_b | HiFi4 | 0.0068 | 0.067 | 0.013 | 98.5 % |
 
-HiFi2 multiplies 7 of the 8 bits of the values between the layers, and all of the weights;
-in bfp8_b the weights' own rounding is the larger error, so HiFi4 gains little. The
-emulation has exact products and float32 sums; the matrix unit's own sums are not in it.
+HiFi2 multiplies 7 of the 8 bits of the values between the layers, and all of the
+weights; in bfp8_b the weights' own rounding is the larger error, so HiFi4 gains little.
+The emulation has exact products and float32 sums; the matrix unit's own sums are not in
+it.
 
 ## On the card
 
@@ -204,7 +213,8 @@ network:
 So the block holds 256 simulations a move. Training and the card use 128, for which
 `othello.py` holds 160 nodes and 1,760 edges in 32,044 bytes. Every core keeps room for
 eight such trees and for the network's matrices, 763,904 bytes, whichever of the two it
-uses; with 192 nodes and 2,256 edges the program was 66,208 bytes too large.
+uses; with 192 nodes and 2,256 edges the program was 66,208 bytes too large. In
+self-play 1.3 to 1.9 % of the searches stop a few visits early for want of room.
 
 ## Playing against it
 
@@ -219,9 +229,9 @@ after each of its moves:
 - how many positions the network answered together.
 
 A person picks a colour and the simulations a tree, takes moves back, or watches it play
-itself. In a trial through the page it won three games of three against alpha-beta of
-depth 2: by 28 and 8 with 128 simulations a tree, by 28 with 32. A move took 0.7 s,
-nearly all of it around the search: every run loads the program again.
+itself. In a trial through the page the network of `loop.py` won
+three games of three against alpha-beta of depth 2: by 30 and 20 with 128 simulations a
+tree, by 24 with 32. A move took 0.06 s, a third of it the run on the card.
 
 ## Checks
 
@@ -285,3 +295,39 @@ empties, of which the player to move wins 51 %, draws 2 % and loses 46 %.
 | the search's move keeps the best result, in the 672 endgames where another loses it (won 93 %, drawn 7 %, lost none) | 93.3 % | 93.0 % |
 | the value alone has the result's sign, draws left out | 89.9 % | 88.3 % |
 | the value puts a won position above a lost one | 96.7 % | 96.0 % |
+
+## The loop with the card
+
+One generation of `loop.py`: the card plays 19,968 games in 32 runs of one loaded
+program, a V100 takes 2,000 steps of 4,096 rows drawn from the last 20 generations, and
+the card's next job has the new weights. No match decides whether a network is kept.
+
+**What a game gives back.** A turn is a byte for the move played and one a legal move
+for its visits, in the order of the squares. The host plays the moves again, which gives
+the positions, and refuses a record that is no whole game or ends with other discs. That
+is 548 bytes a game, 671 at most. It leaves a core 64 bytes a message, to a home in the
+cores' L1: 1 KiB of room a game, 5.4 KB a core for the 624 games of a run, read after
+it.
+
+Ten generations from the large network of the run above (2026-12-25, 199,680 games, 12.0
+million positions), the mean of a generation:
+
+| part | seconds |
+| --- | --- |
+| the card plays | 16.3 |
+| reading the records | 0.05 |
+| between the runs | 1.0 |
+| opening the card, making the program with the new weights | 2.5 |
+| writing the file, closing the card | 1.4 |
+| playing the records again on the host | 0.6 |
+| training | 6.2 |
+| waiting for a card that others use | 10.7 |
+
+So 711 games a second without the wait, 515 with it; the card alone plays 1,227 a
+second. Weights written into a made program take 0.09 s, and its next run 0.5 s more,
+because it is loaded again; here each generation is a process of its own.
+
+**What it learned,** by `match.py`, 1,200 games each: the tenth network scores 0.537
+against the one the loop began with (a standard error is 0.014). Against alpha-beta of
+depth 6, from the same openings, the two score 0.956 and 0.955: that opponent no longer
+tells them apart.
