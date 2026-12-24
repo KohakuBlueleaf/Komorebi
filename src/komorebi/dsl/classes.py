@@ -7,7 +7,7 @@ from komorebi.dsl import first_use, merged
 from komorebi.dsl import program as made
 from komorebi.dsl.chain import chain_calls
 from komorebi.dsl.threads import program as threads
-from komorebi.dsl.threads import regular_make
+from komorebi.dsl.threads.regular import make as regular
 from komorebi.program import description
 
 
@@ -26,7 +26,7 @@ class Program(description.Program):
             merged.prepare(cls, parents, compute, defines, startup)
         else:
             made.prepare(cls, compute, defines, startup)
-        if not regular_make.prepare(cls):
+        if not regular.prepare(cls):
             threads.prepare(cls)
         for value in vars(cls).values():  # its km.chain methods expand through the DSL
             if isinstance(value, kc.ChainMethod):

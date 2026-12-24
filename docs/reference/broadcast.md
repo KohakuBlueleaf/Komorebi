@@ -196,6 +196,26 @@ From the cast to the last call done this took 2.26 µs down a column of 10 when 
 core loaded the overlay and 1.67 µs when every core held it
 ([17_leader_overlay](../../examples/17_leader_overlay/README.md)).
 
+## Casts in turns
+
+With one sender a line, that core reads every block while its receivers' DRAM ports and
+data-movement CPUs wait. `km::Turns`
+([km_turns.hpp](../../src/komorebi_native/include/komorebi/device/movement/km_turns.hpp))
+lets the line's cores cast in turn: block b is cast by rank b mod the ranks, and each
+rank makes its next block in a buffer of its own meanwhile, a few reads or copies each
+time it looks for an arrival.
+
+A rank tells block b's caster that its slot is free only when block b - 1 has arrived
+there, so one multicast at a time is on the line and no rank collects for the others. The
+caster waits for the word of every rank, casts the block's packets linked, waits for
+their acknowledgements and casts VALID.
+
+What a rank reads and copies is a list of words the host writes to its L1
+(`komorebi.dsl.threads.regular.plan`): the line's corners and ranks, then for each of its
+blocks the pages to read and the runs of rows to copy from them. A class takes it with
+`km.Broadcast(self, ..., turns=plan)`; a [regular
+thread](thread-programs.md#regular-threads) makes it from its indices.
+
 ## Rules for a program
 
 1. Blocks of a command go in order, block 0 to the last, on every core of the broadcast,

@@ -11,6 +11,36 @@ from regular_fixture import block_made, faces, plan_of
 sys.path.insert(0, str(Path(__file__).parents[4] / "examples" / "35_threads"))
 import same
 
+import komorebi as km
+
+
+class Part(same.Product):
+    """The threads from tile row FIRST on."""
+
+    FIRST = 1
+
+    def source(self, i, k):
+        return i + self.FIRST, k
+
+
+def part_of_convolution():
+    """The output's rows from 32 on, its class asked for each row."""
+    made, k, x, w, y = same.convolution((13, 21), 64, 64, (3, 3), pad=(1, 1))
+
+    class Rows(made):
+        FIRST = 32
+
+        def source(self, row: km.Row, k):
+            return super().source(row + self.FIRST, k)
+
+    return Rows, k, x, w, y[32:]
+
+
+def part_of_product():
+    _, k, x, w, y = same.product(256, 128, 96)
+    return Part, k, x, w, y[32:]
+
+
 CASES = {
     "product": lambda: same.product(256, 128, 96),
     "product, odd rows": lambda: same.product(70, 64, 33),
@@ -24,6 +54,8 @@ CASES = {
     ),
     "conv2d, 1 x 1": lambda: same.convolution((8, 24), 64, 32, (1, 1)),
     "conv3d": lambda: same.convolution((5, 7, 9), 32, 64, (3, 1, 3), pad=(1, 0, 1)),
+    "product, a part of its rows": part_of_product,
+    "conv2d, a part of its rows": part_of_convolution,
 }
 
 

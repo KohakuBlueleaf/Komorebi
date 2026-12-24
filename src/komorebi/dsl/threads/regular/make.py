@@ -10,8 +10,8 @@ from komorebi.dsl.files import builds, camel, put, text_key
 from komorebi.dsl.front import front
 from komorebi.dsl.front.names import spelling
 from komorebi.dsl.program import constants_given
-from komorebi.dsl.threads import regular, regular_index
-from komorebi.dsl.threads.regular_plan import MHZ, WINDOW, Operand, Plan
+from komorebi.dsl.threads.regular import index, reader
+from komorebi.dsl.threads.regular.plan import MHZ, WINDOW, Operand, Plan
 from komorebi.errors import ProgramError
 
 SPARE = 64 * 1024  # of a core's L1, left for the plan's words and the output's rows
@@ -20,13 +20,13 @@ SPARE = 64 * 1024  # of a core's L1, left for the plan's words and the output's 
 def prepare(cls):
     """Checks a class whose thread reads tensors and gives it its make, `run()` and
     `report()`; False for any other class."""
-    if not regular.tensors_of(cls) or not regular.Owner(cls).threads:
+    if not reader.tensors_of(cls) or not reader.Owner(cls).threads:
         return False
-    regular.read(cls)
+    reader.read(cls)
     cls.__init__ = make
     cls.run = run
     cls.group = property(lambda self: self.lowered.rectangle["group"])
-    cls.report = classmethod(lambda cls: regular.report(regular.read(cls)))
+    cls.report = classmethod(lambda cls: reader.report(reader.read(cls)))
     return True
 
 
@@ -41,10 +41,11 @@ def make(
     **given,
 ):
     """Makes the class for its tensors and constants (`given`, by name) on `session`:
-    `cores` (columns, rows) and `step`, the loop's turns a cast, are the plan's own
-    choice when not given; `chain`: its command may stand in a chain."""
+    `cores` ((columns, rows), or the most it may use) and `step`, the loop's turns a
+    cast, are the plan's own choice when not given; `chain`: its command may stand in
+    a chain."""
     cls = type(self)
-    tensors = {name: given.pop(name, None) for name in regular.tensors_of(cls)}
+    tensors = {name: given.pop(name, None) for name in reader.tensors_of(cls)}
     missing = [name for name, tensor in tensors.items() if tensor is None]
     if missing:
         raise ProgramError(f"{cls.__name__}: give its tensors, {', '.join(missing)}=")
@@ -53,7 +54,7 @@ def make(
         raise ProgramError(
             f"{cls.__name__} has no tensor or constant {', '.join(left_over)}"
         )
-    self.thread = thread = regular.read(cls, constants)
+    self.thread = thread = reader.read(cls, constants)
     output = tensors[thread.write.tensor]
     counts = [math.prod(output.shape[:-1]) // 32, output.shape[-1] // 32]
     operands = [
@@ -108,7 +109,7 @@ def operand(thread, access, own, count, tensors, output):
         if line.lineno <= access.line <= line.end_lineno
     )
     node = next((n for n in getattr(node, "body", []) if n.lineno == access.line), node)
-    rows, columns = regular_index.values(
+    rows, columns = index.values(
         thread.owner,
         thread.where,
         node,
@@ -125,7 +126,7 @@ def operand(thread, access, own, count, tensors, output):
         kind = "row" if rows.shape[-1] > 1 else "tile row"
         height = height if rows.shape[-1] > 1 else height // 32
         thread_ = ", ".join(f"{n} = {v}" for n, v in zip((own, thread.loop), at))
-        regular.refuse(
+        reader.refuse(
             thread.where,
             node,
             f"at {thread_} it is {kind} {row}, tile column {column} of "
@@ -246,7 +247,7 @@ def made_report(self):
     thread, plan = self.thread, self.plan
     shape, own = plan.shape, thread.own
     lines = [
-        regular.report(thread),
+        reader.report(thread),
         f"  {plan.threads[0]} x {plan.threads[1]} threads on {shape.cores[0]} x "
         f"{shape.cores[1]} cores, {shape.block[0]} of {own[0]} by {shape.block[1]} of "
         f"{own[1]} a core; {own[0 if shape.along == 'i' else 1]} along the rows of "

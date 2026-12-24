@@ -10,7 +10,7 @@ from komorebi import _env
 from komorebi.dsl.classes import Program
 from komorebi.dsl.front import front as _front
 from komorebi.dsl.threads import front as _threads
-from komorebi.dsl.threads import regular_index as _regular
+from komorebi.dsl.threads.regular import index as _regular
 from komorebi.errors import (
     CardBusy,
     CardNotReady,

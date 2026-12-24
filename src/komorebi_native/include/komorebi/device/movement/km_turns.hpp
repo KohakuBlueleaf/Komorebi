@@ -8,7 +8,7 @@
 namespace km {
 
     // A core's plan, words of its L1 the host wrote
-    // (komorebi.dsl.threads.regular_plan).
+    // (komorebi.dsl.threads.regular.plan).
     constexpr uint32_t kTurnsStart = 0;    // the whole line's multicast corners, NoC
     constexpr uint32_t kTurnsEnd = 1;      // x | y << 16, in the order of its NoC
     constexpr uint32_t kTurnsPlane = 2;    // bytes of a staged half channel tile's rows

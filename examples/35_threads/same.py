@@ -1,10 +1,11 @@
-"""One thread body that is a matrix product and a convolution of 1, 2 or 3 dimensions:
-only `source` and the sizes differ. y[i, j] is the sum over k of A[i, k] w[k, j], in
-tiles of 32 x 32. A product's A is x itself. A convolution's rows are its output's
-pixels, its k is (32 channels, tap), and A's row is the pixel of x the tap reads there.
-"""
+"""One thread body: tile y[i, j] is the sum over k of A[i, k] w[k, j]. A product when
+A is x; a convolution of 1, 2 or 3 dimensions when i counts pixels, k is (32 channels,
+tap) and A's row is the pixel of x the tap reads. Only `source` and the sizes differ.
+python same.py [conv512 --cores all --report]"""
 
+import argparse
 import math
+import sys
 
 import numpy as np
 
@@ -113,3 +114,86 @@ def product(rows, inner, columns, seed=1):
     x = bf16(rng.uniform(-1, 1, (rows, inner)))
     w = bf16(rng.uniform(-1, 1, (inner, columns)) / 32)
     return Product, inner // 32, x, w, x.astype(np.float64) @ w.astype(np.float64)
+
+
+CASES = {  # sizes; then channels in and out, taps, stride, padding, dilation
+    "product": lambda: product(256, 128, 96),
+    "product, 70 x 64 x 33": lambda: product(70, 64, 33),
+    "conv1d": lambda: convolution((1000,), 64, 96, (3,), pad=(1,)),
+    "conv1d, stride 2, dilation 5": lambda: convolution(
+        (333,), 40, 33, (4,), (2,), (3,), (5,)
+    ),
+    "conv2d": lambda: convolution((50, 47), 96, 64, (3, 3), pad=(1, 1)),
+    "conv2d, 1 x 1": lambda: convolution((8, 24), 64, 32, (1, 1)),
+    "conv2d, strides 2, 3": lambda: convolution(
+        (30, 17), 32, 32, (3, 2), (2, 3), (1, 0), (1, 2)
+    ),
+    "conv3d": lambda: convolution((5, 7, 9), 32, 64, (3, 1, 3), pad=(1, 0, 1)),
+    "conv3d, stride 2": lambda: convolution(
+        (8, 15, 16), 64, 64, (3, 3, 3), (1, 2, 1), (1, 1, 1)
+    ),
+}
+LARGE = {
+    "product1024": lambda: product(1024, 1024, 1024),
+    "conv320": lambda: convolution((64, 64), 320, 320, (3, 3), pad=(1, 1)),
+    "conv320, stride 2": lambda: convolution(
+        (64, 64), 320, 320, (3, 3), (2, 2), (1, 1)
+    ),
+    "conv512": lambda: convolution((64, 64), 512, 512, (3, 3), pad=(1, 1)),
+}
+CORES = {"1": 1, "12": 12, "all": None}
+
+
+def measured(session, name, cores, args):
+    """Makes and runs one case; whether it is right."""
+    made, k, x, w, y = {**CASES, **LARGE}[name]()
+    tensors = {
+        "x": session.tensor(x, "bfloat16", "tile"),
+        "w": session.tensor(w, "bfloat16", "tile"),
+        "y": session.empty(y.shape, "bfloat16", "tile"),
+    }
+    program = made(session, K=k, cores=cores, fidelity=args.fidelity, **tensors)
+    if args.report:
+        print(program.report())
+    loaded, times = session.load(program.lowered, deadline=5.0), []
+    for _ in range(args.repeat):
+        event = loaded.wait(
+            loaded.submit(program.handler, program.group, args=program.arguments)
+        )
+        if event.kind != "done":
+            raise SystemExit(f"{name}: {event}")
+        times.append(event.microseconds)
+    loaded.stop()
+    got = tensors["y"].read()[: y.shape[0], : y.shape[1]].astype(np.float64)
+    error = np.sqrt(((got - y) ** 2).mean() / (y**2).mean())
+    shape = program.plan.shape
+    print(
+        f"| {name} | {shape.cores[0]} x {shape.cores[1]} | {shape.block[0]} x "
+        f"{shape.block[1]} | {shape.step} of {k} | {np.median(times):,.1f} | "
+        f"{error:.1e} |",
+        flush=True,
+    )
+    return error < 1e-2
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("cases", nargs="*", help=f"of {', '.join({**CASES, **LARGE})}")
+    parser.add_argument("--cores", nargs="+", choices=CORES, default=list(CORES))
+    parser.add_argument("--fidelity", default="HiFi2")
+    parser.add_argument("--repeat", type=int, default=5)
+    parser.add_argument("--report", action="store_true")
+    args = parser.parse_args()
+    print("| Case | Cores | Tiles a core | Step | us | Error to float64 (rms) |")
+    print("|---|---:|---:|---:|---:|---:|")
+    right = True
+    with km.Session() as session:
+        for name in args.cases or CASES:
+            for cores in args.cores:
+                right &= measured(session, name, CORES[cores], args)
+    print("right" if right else "NOT right")
+    sys.exit(0 if right else 1)
+
+
+if __name__ == "__main__":
+    main()

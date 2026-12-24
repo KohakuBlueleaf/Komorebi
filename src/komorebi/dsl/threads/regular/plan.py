@@ -197,7 +197,10 @@ class Plan:
         }
 
     def choose(self, grid, room, cores, step):
-        """The Shape of the least estimated time that fits a core's L1."""
+        """The Shape of the least estimated time that fits a core's L1: on `cores`
+        (columns, rows), or on at most `cores` of them."""
+        most = cores if isinstance(cores, int) else grid[0] * grid[1]
+        only = None if cores is None or isinstance(cores, int) else tuple(cores)
         steps = [n for n in range(1, self.turns + 1) if self.turns % n == 0]
         if step is not None:
             if step not in steps:
@@ -211,7 +214,9 @@ class Plan:
             sides = self.threads if along == "i" else self.threads[::-1]
             for columns in distinct(sides[0], grid[0]):
                 for rows in distinct(sides[1], grid[1]):
-                    if cores is not None and (columns, rows) != tuple(cores):
+                    if (columns, rows) != (
+                        only or (columns, rows)
+                    ) or columns * rows > most:
                         continue
                     counts = (columns, rows) if along == "i" else (rows, columns)
                     block = tuple(
@@ -228,7 +233,7 @@ class Plan:
                             best = shape
         if best is None and least is None:
             raise ProgramError(
-                f"cores={tuple(cores)}: {self.threads[0]} x {self.threads[1]} threads "
+                f"cores={cores}: {self.threads[0]} x {self.threads[1]} threads "
                 f"do not go in equal blocks on it, or it is past the {grid[0]} x "
                 f"{grid[1]} grid; leave cores out for the plan's own choice"
             )

@@ -6,8 +6,8 @@ from types import SimpleNamespace
 import numpy as np
 
 from komorebi import formats, layout
-from komorebi.dsl.threads import regular, regular_make
-from komorebi.dsl.threads.regular_plan import FACE, RANKS, ROWS, STAGED, ZEROS, Plan
+from komorebi.dsl.threads.regular import make, reader
+from komorebi.dsl.threads.regular.plan import FACE, RANKS, ROWS, STAGED, ZEROS, Plan
 
 COLUMNS_NOC0 = [1, 2, 3, 4, 5, 6, 11, 12, 13, 14, 15, 16]
 GRID = (12, 10)
@@ -27,12 +27,12 @@ def tensor(shape, dtype="bfloat16"):
 
 def plan_of(cls, k, shapes, room=1_300_000, **given):
     """The plan of `cls` with K = k for x, w and y of `shapes`."""
-    thread = regular.read(cls, {"K": k})
+    thread = reader.read(cls, {"K": k})
     x, w, y = (tensor(shape) for shape in shapes)
     tensors = {"x": x, "w": w, "y": y}
     counts = (y.shape[0] // ROWS, y.shape[1] // ROWS)
     operands = [
-        regular_make.operand(thread, access, own, count, tensors, y)
+        make.operand(thread, access, own, count, tensors, y)
         for access, own, count in zip((thread.left, thread.right), thread.own, counts)
     ]
     return Plan(*operands, GRID, nocs(), "HiFi2", room, **given)

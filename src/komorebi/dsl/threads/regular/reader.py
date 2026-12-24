@@ -10,8 +10,8 @@ from pathlib import Path
 from komorebi.dsl.compile.source import Where, file_of, refuse, source_of
 from komorebi.dsl.front import front
 from komorebi.dsl.front.names import spelling
-from komorebi.dsl.threads import regular_index
 from komorebi.dsl.threads.owner import Owner, self_name
+from komorebi.dsl.threads.regular import index
 from komorebi.errors import ProgramError
 
 
@@ -126,7 +126,7 @@ class Reader:
         )
         names = {*self.own, turn}
         for access in (left, right, write):
-            access.depends = regular_index.depends(self.owner, access.index, names)
+            access.depends = index.depends(self.owner, access.index, names)
         self.sharing(thread, loop, turns)
         return thread
 
@@ -226,7 +226,7 @@ class Reader:
                 "the thread's last line stores its sum in a tile",
                 f"write self.y.tiles[{', '.join(self.own)}] = {total}",
             )
-        used = regular_index.depends(self.owner, write.index, set(self.own))
+        used = index.depends(self.owner, write.index, set(self.own))
         if len(used) < len(self.own):
             missing = next(name for name in self.own if name not in used)
             self.refuse(
@@ -249,17 +249,17 @@ class Reader:
         """Refuses a product whose reads are not shared one along each index, and a
         loop that threads sharing a value do not run alike."""
         i, j = thread.own
-        varying = regular_index.depends(self.owner, turns, set(thread.own))
+        varying = index.depends(self.owner, turns, set(thread.own))
         if varying:
-            index = min(varying)
+            one = min(varying)
             shared = [
                 access.text
                 for access in (thread.left, thread.right)
-                if index in thread.shared(access)
+                if one in thread.shared(access)
             ]
             self.refuse(
                 loop,
-                f"threads of different {index} run it a different number of times"
+                f"threads of different {one} run it a different number of times"
                 + (f", and they share {shared[0]}" if shared else ""),
                 "give the loop one bound, and return "
                 f"km.{spelling('no_row')} from the index where there is no tile",
@@ -282,16 +282,16 @@ class Reader:
 
     def owner_int(self, loop, bound):
         """The loop's bound (None: a constant the make gives)."""
-        threads = regular_index.Threads(self.owner, None)
+        threads = index.Threads(self.owner, None)
         try:
             turns = eval(
                 compile(ast.Expression(bound), self.where.file, "eval"),
                 self.names | {"self": threads},
             )
-        except regular_index.RunTime as missing:
+        except index.RunTime as missing:
             if missing.args[0] in front.constants_of(self.owner.cls):
                 return None
-            regular_index.at_run_time(self.where, loop, missing)
+            index.at_run_time(self.where, loop, missing)
         if not isinstance(turns, int) or turns < 1:
             self.refuse(loop, f"the loop runs {turns!r} times", "give it 1 or more")
         return turns

@@ -94,11 +94,16 @@ class Index:
 
 
 class Threads:
-    """`self` of an index: the class's constants, ints and tuples, and its methods, a
-    km.Row parameter given each row of the tile it is called with."""
+    """`self` of an index: the class's constants, ints and tuples, and its methods. A
+    km.Row parameter of the method the thread calls is given each row of its tile; a
+    method called from there, or by super(), is given what its caller gives."""
 
     def __init__(self, owner, row):
-        self._owner, self._row = owner, row
+        self._owner, self._row, self._called = owner, row, False
+
+    @property
+    def __class__(self):  # super() in a method of the class
+        return self._owner.cls
 
     def __getattr__(self, name):
         owner = self._owner
@@ -110,9 +115,10 @@ class Threads:
                 return plain
             raise RunTime(name)
         function = owner.helpers[name]
-        rows = row_parameters(function)
 
         def call(*args):
+            rows = () if self._called else row_parameters(function)
+            self._called = True
             named = list(inspect.signature(function).parameters)[1:]
             return function(
                 self,
@@ -139,6 +145,29 @@ def by_rows(owner, expression):
         and row_parameters(owner.helpers[self_name(node.func)])
         for node in ast.walk(expression)
     )
+
+
+def rows_of_a_base(owner, expression):
+    """A method the index calls that takes a tile where the one it overrides, or calls,
+    takes a km.Row: (its name, the other's), or None."""
+    for node in ast.walk(expression):
+        name = self_name(node.func) if isinstance(node, ast.Call) else None
+        if name not in owner.helpers or row_parameters(owner.helpers[name]):
+            continue
+        for inner in ast.walk(source_of(owner.helpers[name])[0]):
+            if not isinstance(inner, ast.Call):
+                continue
+            called, above = self_name(inner.func), ()
+            if called in owner.helpers:
+                above = (owner.helpers[called],)
+            elif isinstance(inner.func, ast.Attribute) and "super()" in ast.unparse(
+                inner.func.value
+            ):
+                called = inner.func.attr
+                above = [vars(cls).get(called) for cls in owner.cls.__mro__]
+            if any(row_parameters(each) for each in above if each is not None):
+                return name, called
+    return None
 
 
 def depends(owner, expression, names):
@@ -170,6 +199,14 @@ def values(owner, where, node, expression, names, given):
     how many}): two arrays of one axis a name, and of one more, the tile's rows, where a
     method is asked row by row (row -1: outside)."""
     rows = by_rows(owner, expression)
+    if mixed := rows_of_a_base(owner, expression):
+        refuse(
+            where,
+            node,
+            f"{mixed[0]} takes a tile and calls {mixed[1]}, which takes a "
+            f"km.{spelling('tile_row')}",
+            f"annotate the parameter of {mixed[0]} km.{spelling('tile_row')} too",
+        )
     shape = (*given.values(), ROWS if rows else 1)
     places = np.indices(shape).reshape(len(shape), -1)
     found = np.empty((2, places.shape[1]), np.int64)
