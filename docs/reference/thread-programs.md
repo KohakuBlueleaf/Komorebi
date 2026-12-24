@@ -378,9 +378,9 @@ at a time: one product of blocks. The cores of a line cast in turn, and each mak
 next block while the others cast
 ([casts in turns](broadcast.md#casts-in-turns)). A tile whose rows are not one tile of the
 tensor is made of copied rows by the data-movement CPUs. The program is written as a class
-of one handler; the report names its file. To call it many times, load it once:
-`session.load(program.lowered)`, then `submit(program.handler, program.group,
-args=program.arguments)`.
+of one handler; the report names its file. It stays on the cores after a run, as above.
+For a chain of its commands load it yourself: `session.load(program.lowered)`, then
+`program.handler(*program.arguments, cores=program.group)` is one.
 
 **When the sums do not fit.** The sums of a core's threads stay in its L1 until the loop
 ends, 4,096 B a tile. A plan with no room for them on any allowed number of cores is
