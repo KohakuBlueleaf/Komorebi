@@ -1,55 +1,34 @@
-"""The cut of a thread: its method as a control-flow graph, each word that can stop it a
-cut, what is live there its state. No device knowledge; what no lowering could make
-right is refused here by line, cause and what to write instead."""
+"""The cut of a thread: each word that can stop it a cut, what is live there its
+state. No device knowledge; what no lowering could make right is refused here by line,
+cause and what to write instead."""
 
 import ast
 import inspect
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
-from komorebi.dsl.compile.source import (
-    Where,
-    check_name,
-    file_of,
-    refuse,
-    source_of,
-)
+from komorebi.dsl.compile.source import check_name
 from komorebi.dsl.front.names import spelling
 from komorebi.dsl.threads.front import (
-    F32,
     NAME_OF,
     STOPS,
     U32,
-    WORDS,
     Object,
     Scalar,
     Tiles,
     type_of,
 )
-from komorebi.dsl.threads.owner import Owner, Typing, element, km_name, self_name
+from komorebi.dsl.threads.graph import (
+    LEAVES,
+    SIMPLE,
+    Function,
+    Local,
+    changed,
+    names,
+    word_of,
+)
+from komorebi.dsl.threads.owner import Owner, element, km_name, self_name
 
 TRAVELS_MOST = 4096  # bytes: a message's body, the most state a go carries
-
-
-@dataclass
-class Local:
-    """A name of the thread: its type, the line that made it; `place`: it is a view of
-    that place (its state the place's index, a word)."""
-
-    name: str
-    type: object = None
-    line: int = 0
-    annotated: bool = False
-    place: str = ""
-
-    @property
-    def bytes(self):
-        return U32.bytes if self.place else self.type.bytes
-
-    @property
-    def said(self):
-        """The name as a report and a refusal say it."""
-        kind, _, line = self.name.partition("@")
-        return f"the loop's {kind} (line {line})" if line else self.name
 
 
 @dataclass
@@ -70,25 +49,6 @@ class Word:
         return ast.unparse(self.call.args[0])
 
 
-@dataclass(eq=False)
-class Node:
-    """A step of the graph: the names it reads and sets, where it goes on."""
-
-    statement: ast.stmt
-    uses: set = field(default_factory=set)
-    defs: set = field(default_factory=set)
-    word: Word | None = None
-    role: str = ""  # a range loop's "start", "head" (its test) or "step"
-    next: list = field(default_factory=list)
-    before: set = field(default_factory=set)  # live at its start
-    after: set = field(default_factory=set)  # live at its end
-    here: frozenset | None = None  # the places the thread stands at, at its start
-
-    @property
-    def line(self):
-        return self.statement.lineno
-
-
 @dataclass
 class Cut:
     """A word of the thread for the report: its line, the word, where to, the state
@@ -100,87 +60,19 @@ class Cut:
     gives: list
 
 
-def word_of(node):
-    """The word (go, emit, send, wait, ask) call `node` is, or None."""
-    if isinstance(node, ast.Call):
-        name = km_name(node.func)
-        for word in WORDS:
-            if name == spelling(NAME_OF[word]):
-                return word
-    return None
-
-
-def names(node, context):
-    """The names of `node` in a context (ast.Load, ast.Store), annotations left out."""
-    if node is None:
-        return set()
-    skipped = set()
-    for item in ast.walk(node):
-        if isinstance(item, ast.AnnAssign):
-            skipped |= {id(n) for n in ast.walk(item.annotation)}
-    return {
-        item.id
-        for item in ast.walk(node)
-        if isinstance(item, ast.Name)
-        and isinstance(item.ctx, context)
-        and id(item) not in skipped
-    }
-
-
-def stored_names(body):
-    """Every name the statements of `body` set."""
-    return set().union(set(), *(names(statement, ast.Store) for statement in body))
-
-
-def changed(statement):
-    """The names a statement may change: those it sets, the bases of the elements and
-    fields it sets, the objects whose methods it calls."""
-    found = names(statement, ast.Store)
-    for item in ast.walk(statement):
-        base = None
-        if isinstance(item, ast.Subscript | ast.Attribute) and isinstance(
-            item.ctx, ast.Store
-        ):
-            base = item.value
-        elif isinstance(item, ast.Call) and isinstance(item.func, ast.Attribute):
-            base = item.func.value
-        while isinstance(base, ast.Subscript | ast.Attribute):
-            base = base.value
-        if isinstance(base, ast.Name):
-            found.add(base.id)
-    return found
-
-
-class Thread:
-    """A thread cut: its graph, its names' types, its cuts, whether it is pinned."""
+class Thread(Function):
+    """A thread cut: its cuts, whether it is pinned (`why_moving`: '')."""
 
     def __init__(self, owner, method):
-        self.owner, self.method, self.name = owner, method, method.name
-        self.definition, lines, first = source_of(method.function)
-        self.file = file_of(method.function)
-        self.where = Where(owner.cls.__name__, self.name, lines, first, self.file)
-        self.names = method.function.__globals__
-        self.nodes, self.locals, self.loops = [], {}, []
         self.held_loops = {}  # a word's node -> the line of a loop that is no range's
-        self.parameters()
-        self.stored = stored_names(self.definition.body) | set(self.locals)
-        self.end = Node(self.definition)
-        self.entry = self.block(self.definition.body, self.end, None, None)
-        self.reachable()
-        self.types()
-        self.liveness()
+        super().__init__(owner, method.function, owner.cls.__name__)
         self.places()
         self.why_moving = self.moving()
         self.cuts = self.cut()
 
-    def refuse(self, node, why, instead):
-        refuse(self.where, node, why, instead)
-
-    # the graph
-
     def parameters(self):
         arguments = self.definition.args
-        annotations = self.method.function.__annotations__
+        annotations = self.function.__annotations__
         if len(arguments.args) < 2 or arguments.defaults or arguments.vararg:
             self.refuse(
                 self.definition,
@@ -209,163 +101,16 @@ class Thread:
                 f"write {self.index}: km.{spelling('u32')}",
             )
 
-    def add(self, statement, uses=(), defs=(), word=None, role=""):
-        node = Node(statement, set(uses) & self.stored, set(defs), word, role)
-        self.nodes.append(node)
-        return node
-
-    def loop_name(self, kind, node):
-        """A loop's own turn or end, a name of the thread the author did not write."""
-        name = f"{kind}@{node.lineno}"
-        self.locals[name] = Local(name, U32, node.lineno, annotated=True)
-        self.stored.add(name)
-        return name
-
-    def block(self, body, after, out, again):
-        """The first node of `body`, which goes on to `after`; `out` and `again` are
-        where a break and a continue go."""
-        for statement in reversed(body):
-            after = self.statement(statement, after, out, again)
-        return after
-
-    def statement(self, s, after, out, again):
-        if isinstance(s, ast.If):
-            self.no_word(s, s.test)
-            node = self.add(s, names(s.test, ast.Load))
-            node.next = [
-                self.block(s.body, after, out, again),
-                self.block(s.orelse, after, out, again),
-            ]
-            return node
-        if isinstance(s, ast.While):
-            return self.while_loop(s, after)
-        if isinstance(s, ast.For):
-            return self.for_loop(s, after)
-        if isinstance(s, ast.Return):
-            if s.value is not None:
-                self.refuse(
-                    s,
-                    "a thread has no caller to return a value to",
-                    f"give it to the state that keeps it, km.{spelling('word_emit')}"
-                    "(self.X[i], value), then return",
-                )
-            node = self.add(s)
-            node.next = [self.end]
-            return node
-        if isinstance(s, ast.Break | ast.Continue):
-            return out if isinstance(s, ast.Break) else again
-        if isinstance(s, ast.Pass) or (
-            isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant)
-        ):
-            return after
-        if isinstance(s, ast.Assign | ast.AnnAssign | ast.AugAssign | ast.Expr):
-            return self.simple(s, after)
-        self.refuse(
-            s,
-            "not a line of a thread",
-            "write an assignment, an if, a while, a for over a range, a call or one of "
-            "the five words",
-        )
-
-    def no_word(self, s, expression):
-        """Refuses a word inside an expression: it stands on a line of its own."""
-        for item in ast.walk(expression):
-            word = word_of(item)
-            if word is not None:
-                gives = word in ("wait", "ask")
-                self.refuse(
-                    s,
-                    f"km.{spelling(NAME_OF[word])} is inside a longer line, and the "
-                    "thread may stop there",
-                    "write it on a line of its own"
-                    + (f", value: T = {ast.unparse(item)}, then use value" * gives),
-                )
-
-    def while_loop(self, s, after):
-        if s.orelse:
-            self.refuse(s, "a loop with an else", "write the else's lines after it")
-        self.no_word(s, s.test)
-        node = self.add(s, names(s.test, ast.Load))
-        forever = isinstance(s.test, ast.Constant) and bool(s.test.value)
-        self.loops.append(None)
-        node.next = [self.block(s.body, node, after, node)]
-        self.loops.pop()
-        node.next += [] if forever else [after]
-        return node
-
-    def for_loop(self, s, after):
-        """A loop over a range: its turn is state of the thread; over anything else
-        (a stream), its position stays in the core."""
-        if s.orelse:
-            self.refuse(s, "a loop with an else", "write the else's lines after it")
-        self.no_word(s, s.iter)
-        ranged = (
-            isinstance(s.iter, ast.Call)
-            and isinstance(s.iter.func, ast.Name)
-            and s.iter.func.id == "range"
-        )
-        if not ranged:
-            head = self.add(s, names(s.iter, ast.Load), names(s.target, ast.Store))
-            self.loops.append(s.lineno)
-            head.next = [self.block(s.body, head, after, head), after]
-            self.loops.pop()
-            return head
-        if not isinstance(s.target, ast.Name) or not 1 <= len(s.iter.args) <= 2:
-            self.refuse(
-                s, "a loop counts one name over a range", "write for i in range(n)"
-            )
-        turn = s.target.id
-        if turn == "_":
-            turn = self.loop_name("turn", s)
-        elif turn in stored_names(s.body):
+    def returned(self, s):
+        if s.value is not None:
             self.refuse(
                 s,
-                f"the loop's {turn} is set again in its body, which Python's loop "
-                "does not notice",
-                "give the body's value another name",
+                "a thread has no caller to return a value to",
+                f"give it to the state that keeps it, km.{spelling('word_emit')}"
+                "(self.X[i], value), then return",
             )
-        first, end = [ast.Constant(0), *s.iter.args][-2:]
-        kept = isinstance(end, ast.Constant) or (
-            self_name(end) in self.owner.constants
-            or (isinstance(end, ast.Name) and end.id not in stored_names(s.body))
-        )
-        s.turn, s.first, s.last = turn, first, end  # for the lowering
-        s.end = None if kept else self.loop_name("end", s)
-        bound = names(end, ast.Load) if kept else {s.end}
-        head = self.add(s, {turn} | bound, role="head")
-        step = self.add(s, {turn}, {turn}, role="step")
-        step.next = [head]
-        self.loops.append(None)
-        head.next = [self.block(s.body, step, after, step), after]
-        self.loops.pop()
-        defs = {turn} if kept else {turn, s.end}
-        start = self.add(s, names(s.iter, ast.Load), defs, role="start")
-        start.next = [head]
-        return start
 
-    def simple(self, s, after):
-        """An assignment or a call, with at most one word, the whole right side."""
-        value = s.value
-        if value is None:
-            self.refuse(s, "a name without a value", "give it one on this line")
-        for item in ast.walk(s):
-            if isinstance(item, SCOPES):
-                self.refuse(
-                    s,
-                    "a function, a comprehension or := inside a line",
-                    "write a loop, or a method of the class and call it",
-                )
-        for name in names(s, ast.Store):
-            check_name(self.where, s, name)
-        word = word_of(value)
-        if word is None:
-            self.no_word(s, s)
-            uses = names(s, ast.Load)
-            if isinstance(s, ast.AugAssign):
-                uses |= names(s.target, ast.Store)
-            node = self.add(s, uses, names(s, ast.Store))
-            node.next = [after]
-            return node
+    def at_word(self, s, word, value, after):
         for argument in value.args:
             self.no_word(s, argument)
         found = self.word(s, word, value)
@@ -460,177 +205,11 @@ class Thread:
                 )
         return Word(kind, call, name, place.slice, call.args[1:])
 
-    def reachable(self):
-        """Keeps the nodes the start reaches, in the source's order."""
-        seen, stack = set(), [self.entry]
-        while stack:
-            node = stack.pop()
-            if id(node) not in seen:
-                seen.add(id(node))
-                stack += node.next
-        self.nodes = [n for n in reversed(self.nodes) if id(n) in seen]
-        self.nodes.sort(key=lambda node: node.line)
-
-    # the types
-
-    def types(self):
-        """Each name's type: its annotation, else what its first lines give."""
-        types = {name: local.type for name, local in self.locals.items()}
-        typing = Typing(self.owner, self.names, types)
-        pending = [n.statement for n in self.nodes if isinstance(n.statement, ASSIGNS)]
-        for statement in pending:
-            if isinstance(statement, ast.AnnAssign):
-                self.annotated(statement, types)
-        for _ in range(len(pending) + 1):
-            before = dict(types)
-            for statement in pending:
-                self.inferred(statement, types, typing)
-            if types == before:
-                break
-        for node in reversed(self.nodes):  # a tuple's names, a stream loop's
-            for name in node.defs - set(self.locals):
-                self.locals[name] = Local(name, None, node.line)
+    def answers(self):
         for node in self.nodes:  # `total += km.wait(...)`: the answer is as total is
             if isinstance(node.statement, ast.AugAssign) and node.word is not None:
                 target = self.locals.get(getattr(node.statement.target, "id", None))
                 self.locals[node.word.result].type = target.type
-        for statement in pending:
-            self.agreed(statement, types, typing)
-        self.typing = typing
-
-    def annotated(self, s, types):
-        name, kind = s.target.id if isinstance(s.target, ast.Name) else None, None
-        if name is None:
-            self.refuse(s, "a type is a name's", "write name: T = value")
-        try:
-            given = eval(  # the annotation, as Python would evaluate it in the module
-                compile(ast.Expression(s.annotation), self.file, "eval"), self.names
-            )
-            kind = type_of(given)
-        except NameError:
-            pass
-        if kind is None:
-            self.refuse(
-                s,
-                f"{ast.unparse(s.annotation)} is no type of a thread's value",
-                f"use km.{spelling('u32')}, km.{spelling('fp32')}, "
-                f"km.{spelling('words')}[n], km.{spelling('floats')}[n], "
-                f"km.{spelling('tile_values')}[n] or km.{spelling('held')}[T]",
-            )
-        local = self.locals.get(name)
-        if local is not None and local.type != kind:
-            self.refuse(
-                s,
-                f"{name} is {local.type.name} at line {local.line} and {kind.name} "
-                "here",
-                "use two names",
-            )
-        if local is None:
-            self.locals[name] = Local(name, kind, s.lineno, annotated=True)
-        types[name] = kind
-
-    def view(self, value):
-        """The place `value` is a view of: an element of a home or of copies, or a part
-        of one, taken as it is; else ''."""
-        node = value
-        while isinstance(node, ast.Subscript | ast.Attribute):
-            found = element(self.owner, node)
-            if found is not None:
-                everywhere = self.owner.placed[found[0]].kind == "everywhere"
-                return "" if everywhere else ast.unparse(value)
-            node = node.value
-        return ""
-
-    def inferred(self, s, types, typing):
-        """A name's type where its line tells it (an annotated one keeps its own)."""
-        for name, value in given(s):
-            if word_of(value):
-                continue
-            local = self.locals.get(name)
-            if local is None:
-                local = Local(name, None, s.lineno, place=self.view(value))
-                self.locals[name] = local
-            if not local.annotated:
-                local.type = types[name] = local.type or typing.of(value)
-        if isinstance(s, ast.For) and getattr(s, "turn", None):
-            if s.turn not in self.locals:
-                self.locals[s.turn] = Local(s.turn, U32, s.lineno, annotated=True)
-            types[s.turn] = U32
-
-    def agreed(self, s, types, typing):
-        """Refuses a name of two types, or a view in one line and a value in another."""
-        for name, value in given(s):
-            local = self.locals[name]
-            if local.annotated:
-                continue  # the lowering turns the value into the name's type
-            if word_of(value):
-                self.refuse(
-                    s,
-                    f"{name} is an answer, and this line does not say its type",
-                    f"write {name}: T = {ast.unparse(value)}",
-                )
-            kind, place = typing.of(value), self.view(value)
-            if bool(place) != bool(local.place):
-                seen, other = local.line, s.lineno
-                self.refuse(
-                    s,
-                    f"{name} is a view of {place or local.place} at line "
-                    f"{other if place else seen} and a value of its own at line "
-                    f"{seen if place else other}",
-                    f"write {name}: T = ... at its first line, which copies the "
-                    "value, or use two names",
-                )
-            if {kind, local.type} == {U32, F32}:
-                self.refuse(
-                    s,
-                    f"{name} is {local.type.name} at line {local.line} and "
-                    f"{kind.name} here",
-                    f"write {name}: km.{spelling('fp32')} = ... at line {local.line}",
-                )
-
-    # what is live
-
-    def liveness(self):
-        """What is live before and after each node, to a fixed point; a name read
-        before any line gives it a value is refused."""
-        moved = True
-        while moved:
-            moved = False
-            for node in reversed(self.nodes):
-                node.after = set().union(set(), *(n.before for n in node.next))
-                before = node.uses | (node.after - node.defs)
-                if before != node.before:
-                    node.before, moved = before, True
-        given = {argument.arg for argument in self.definition.args.args}
-        for name in sorted(self.entry.before - given):
-            self.unset(name)
-        for node in self.nodes:
-            if node.role != "head":
-                continue
-            turn = node.statement.turn
-            if turn in node.next[-1].before:
-                self.refuse(
-                    node.statement,
-                    f"the loop's {turn} is read after the loop, and ends with it",
-                    "keep the value you need in a name of its own, inside the loop",
-                )
-
-    def unset(self, name):
-        """Refuses the first line that may read `name` before a line sets it."""
-        seen, queue = set(), [self.entry]
-        while queue:
-            node = queue.pop(0)
-            if id(node) in seen:
-                continue
-            seen.add(id(node))
-            if name in node.uses:
-                self.refuse(
-                    node.statement,
-                    f"{name} may have no value here: a way through the lines above "
-                    "does not set it",
-                    f"give {name} a value before the if or the loop that sets it",
-                )
-            queue += [] if name in node.defs else node.next
 
     # where the thread stands
 
@@ -676,6 +255,15 @@ class Thread:
             return [s.iter] if node.role in ("", "start") else []
         return [s] if isinstance(s, SIMPLE) and not word_of(s.value) else []
 
+    @staticmethod
+    def set_in(expression):
+        """The arrays an element of which `expression` sets (`self.X[i][0] = 1`)."""
+        return [
+            item.value
+            for item in ast.walk(expression)
+            if isinstance(item, ast.Subscript) and isinstance(item.ctx, ast.Store)
+        ]
+
     def reads(self, node, expression):
         for item in ast.walk(expression):
             found = element(self.owner, item)
@@ -684,12 +272,10 @@ class Thread:
             name, index = found
             placed = self.owner.placed[name]
             text = ast.unparse(item)
-            if not isinstance(item.ctx, ast.Load) and placed.kind != "home":
-                self.refuse(
-                    node.statement,
-                    f"self.{name} is a km.{spelling(placed.kind)}: read only",
-                    f"declare it a km.{spelling('home')} to change it",
-                )
+            if placed.kind != "home" and (
+                not isinstance(item.ctx, ast.Load) or item in self.set_in(expression)
+            ):
+                self.read_only(node.statement, name)
             if placed.kind == "everywhere" or place_key(name, index) in node.here:
                 continue
             there = sorted(f"self.{n}[{i}]" for n, i in node.here)
@@ -849,32 +435,6 @@ class Thread:
                 return after.line
             queue += [] if name in after.defs else after.next
         return node.line
-
-
-SIMPLE = (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.Expr)
-ASSIGNS = (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.For)
-SCOPES = (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp,
-          ast.NamedExpr, ast.Yield, ast.YieldFrom, ast.Await)  # fmt: skip
-LEAVES = (ast.Return, ast.Break, ast.Continue)
-
-
-def given(s):
-    """[(name, the expression it gets)] of an assignment's names (`a, b = x, y` two)."""
-    found = []
-    for target in s.targets if isinstance(s, ast.Assign) else []:
-        if isinstance(target, ast.Name):
-            found.append((target.id, s.value))
-        elif (
-            isinstance(target, ast.Tuple)
-            and isinstance(s.value, ast.Tuple)
-            and len(target.elts) == len(s.value.elts)
-        ):
-            found += [
-                (each.id, value)
-                for each, value in zip(target.elts, s.value.elts)
-                if isinstance(each, ast.Name)
-            ]
-    return found
 
 
 def place_key(name, index):

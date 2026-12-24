@@ -5,6 +5,8 @@ source; calling one in Python raises ProgramError."""
 import inspect
 from dataclasses import dataclass
 
+import numpy as np
+
 from komorebi.dsl.front import front
 from komorebi.dsl.front.names import NAMES, spelling
 from komorebi.errors import ProgramError
@@ -33,6 +35,16 @@ class Array:
 
     element: Scalar
     count: int
+
+    def __call__(self, *values):
+        """A new array of the n values, or of one array's (what a helper called in
+        Python gets)."""
+        made = np.array(values[0] if len(values) == 1 < self.count else values)
+        if made.shape != (self.count,):
+            raise ProgramError(
+                f"{self.name}{values!r}: {self.count} values, or one array of them"
+            )
+        return made.astype(np.uint32 if self.element is U32 else np.float32)
 
     @property
     def name(self):

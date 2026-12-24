@@ -133,7 +133,8 @@ class Typing:
         if isinstance(node, ast.UnaryOp):
             return U32 if isinstance(node.op, ast.Not) else self.of(node.operand)
         if isinstance(node, ast.IfExp):
-            return self.joined(self.of(node.body), self.of(node.orelse))
+            ways = self.of(node.body), self.of(node.orelse)
+            return ways[0] if ways[0] == ways[1] else self.joined(*ways)
         if isinstance(node, ast.BinOp):
             if isinstance(node.op, ast.Div):
                 return F32
@@ -165,7 +166,7 @@ class Typing:
     def joined(left, right):
         """The type of an operation of two: a float with a word is a float."""
         if left == right:
-            return left
+            return None if isinstance(left, Array | Object) else left
         if isinstance(left, Tiles) or isinstance(right, Tiles):
             return left if isinstance(left, Tiles) else right
         if {left, right} == {U32, F32}:

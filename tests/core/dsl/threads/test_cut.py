@@ -162,12 +162,11 @@ class Stays(km.Program):
         km.go(self.a[i])
         row = self.a[i]
         value: km.u32 = km.ask(self.f[i], held.next(), 2)
-        value += km.ask(self.f[i], row, value)
         held.count = value
         self.a[i] = held.count + row
 
 
-def test_a_held_object_and_a_view_stay_over_an_answer():
+def test_a_held_object_stays_over_an_answer_and_not_over_a_go():
     with pytest.raises(km.ProgramError, match=r"held \(km.Held\[State\], 44 B"):
         cuts(Stays)  # and not over the go
     first, second, _ = cuts(Asks)
@@ -189,8 +188,39 @@ class Asks(km.Program):
         km.emit(self.a[i], held.count + value)
 
 
+class Carry(km.Program):
+    left: km.Home[km.u32, 64] = km.home(merge=km.add)
+    log: km.Home[km.u32, 64] = km.home(merge=km.store)
+
+    def f(self, x: km.u32) -> km.u32:
+        return x + 1
+
+    @km.thread
+    def t(self, i: km.u32):
+        km.go(self.left[i])
+        old = self.left[i]
+        self.left[i] = old - 1
+        answer: km.u32 = km.ask(self.f[i], old)
+        km.emit(self.log[i], old + answer)
+
+    @km.thread
+    def over_a_go(self, i: km.u32):
+        km.go(self.left[i])
+        old = self.left[i]
+        km.go(self.log[i])
+        self.log[i] = old
+
+
+def test_a_word_read_from_a_home_is_its_value():
+    _, asked, _ = cuts(Carry)
+    assert asked[2] == {"i": 4, "old": 4}
+    assert cut_class(Carry)["t"].locals["old"].place == ""
+    assert "view" not in Carry.report()
+    assert cuts(Carry, "over_a_go")[1][2] == {"i": 4, "old": 4}
+
+
 class Views(km.Program):
-    a: km.Home[km.u32, 8]
+    a: km.Home[km.Words[4], 8]
     b: km.Home[km.u32, 8]
 
     def f(self, x: km.u32) -> km.u32:
@@ -203,15 +233,40 @@ class Views(km.Program):
         row = self.a[at]
         at = 0
         value: km.u32 = km.ask(self.f[i], at)
-        self_value = row + value
+        row[1] += value
+        found = row[0] + value
         km.go(self.b[i])
-        self.b[i] = self_value
+        self.b[i] = found
 
 
-def test_a_view_stays_as_its_index():
+def test_a_view_stays_as_its_index_and_the_report_says_it_is_read_again():
     _, asked, gone = cuts(Views)
     assert asked[2] == {"i": 4, "row": 4}
-    assert gone[2] == {"i": 4, "self_value": 4}
+    assert gone[2] == {"i": 4, "found": 4}
+    ask = next(line for line in Views.report().splitlines() if " ask " in line)
+    assert "row 4 (a view: self.a[at] is read again after)" in ask
+
+
+class Swapped(km.Program):
+    a: km.Home[km.Words[4], 8]
+
+    def f(self, x: km.u32) -> km.u32:
+        return x
+
+    @km.thread
+    def t(self, i: km.u32):
+        km.go(self.a[i])
+        one, two = self.a[i], self.a[i]
+        one, two = two, one
+        mine, other = km.Words[2](1, 2), km.Words[2](3, 4)
+        mine, other = other, mine
+        value: km.u32 = km.ask(self.f[i], mine[0])
+        self.a[i][0] = one[0] + two[1] + mine[0] + other[1] + value
+
+
+def test_views_of_one_state_and_arrays_nobody_sets_may_change_names():
+    _, asked = cuts(Swapped)
+    assert asked[2] == {"i": 4, "one": 4, "two": 4, "mine": 8, "other": 8}
 
 
 class Tree(km.Program):

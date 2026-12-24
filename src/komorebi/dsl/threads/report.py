@@ -34,7 +34,11 @@ def row(cut):
     if word.kind in STOPS:
         verb = "travels" if word.kind == "go" else "stays"
         total = sum(local.bytes for local in cut.state)
-        parts = ", ".join(f"{local.said} {local.bytes:,}" for local in cut.state)
+        parts = ", ".join(
+            f"{local.said} {local.bytes:,}"
+            + f" (a view: {local.place} is read again after)" * bool(local.place)
+            for local in cut.state
+        )
     else:
         verb = "gives"
         total = sum(kind.bytes for kind in cut.gives if kind is not None)

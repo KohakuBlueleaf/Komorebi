@@ -80,9 +80,28 @@ until i changes or the thread goes on. A read anywhere else is refused.
 | `km.Held[T]` | an object of a class of annotated fields; it stays in the L1 of the core that made it |
 | `km.Tiles[n]` | n float32 tiles of a core's L1 |
 
-A name takes the type its first line gives it, or the one written: `row: km.u32 = ...`. An
-element of a home taken without a type, `row = self.keys[key]`, is a **view**: the place
-itself, not a copy.
+A name takes the type its first line gives it, or the one written: `row: km.fp32 = ...`.
+
+**A thread's lines mean what they mean in Python, or are refused.** An element that is a
+word or a float is a value: `old = self.left[i]` reads it there, and `old` keeps it
+whatever happens to the place. An element that is an array or tiles is, taken by a name, a
+**view**: `row = self.slots[slot]` is the place itself, and `row[1] += 1` changes it. With
+the type written, `row: km.Words[2] = self.slots[slot]`, it is copied. Two names of one
+array (`b = a`, or such a copy and its place) are allowed as long as no line sets an
+element of one while the other could show it; `b = km.Words[2](a)` makes a second array.
+
+While a thread stands at a `wait` or an `ask`, other threads of the core may change the
+place of a view, which is read again after it; the report says so on that line:
+
+```python
+row = self.slots[slot]
+worth: km.fp32 = km.ask(self.worth[slot], row)
+total = row[VALUE]  # as it is now, not as it was before the ask
+```
+
+```text
+  line 22   ask  self.worth[slot]  stays         8 B  i 4, row 4 (a view: self.slots[slot] is read again after)
+```
 
 ## The cut
 
@@ -110,7 +129,9 @@ Each refusal names the line, the cause and what to write instead.
 
 | Written | Said |
 |---|---|
-| a view read after a go | copy the value before going, `row: km.u32 = ...` |
+| a view read after a go | copy it before going, `row: km.Words[2] = ...` |
+| an element set in an array that has another name in Python | copy it, `row = km.Words[2](self.slots[slot])` |
+| a line of a home's array set while a typed copy of it is still read | the same |
 | a held object or tiles read after a go | finish with it first, or take out what is needed; or ask and stay |
 | more than 4,096 B over a go | keep the large value in a home and go to it |
 | a home read where the thread does not stand | write the `km.go` before the line |
