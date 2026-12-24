@@ -28,8 +28,8 @@ namespace km {
     constexpr uint32_t kMessagesCArgMessage = 0;  // compute: message bytes
     constexpr uint32_t kMessagesCArgMaxLive = 1;  // compute: max_live, the run's ranks'
                                                   // sends (quota: an equal share)
-    constexpr uint32_t kMessagesCArgCounters = 2;  // compute: K, as MessagesArgs::counters
-    constexpr uint32_t kMessagesCArgs = 3;
+    constexpr uint32_t kMessagesCArgCounters = 2;          // compute: K, as MessagesArgs::counters
+    constexpr uint32_t kMessagesCArgs = 5;  // the runtime's two others are unused
 
     // Buffers: packets reader -> compute, outgoing messages compute -> writer, bins.
     constexpr uint32_t kCbMessagesIn = 26;
@@ -216,7 +216,7 @@ namespace km {
         const uint32_t offset = islands_at(arguments.control).offset();  // flat - core
         const uint32_t run = command.sequence;
         volatile tt_l1_ptr uint32_t* messages = reader.control(KM_CONTROL_MESSAGES);
-        volatile tt_l1_ptr uint32_t* tail = messages + KM_MESSAGES_IN_TAIL / 4;
+        volatile tt_l1_ptr uint32_t* tail = messages + KM_MESSAGES_QUEUED / 4;
         volatile tt_l1_ptr uint32_t* head_word = messages + KM_MESSAGES_IN_HEAD / 4;
         volatile tt_l1_ptr uint32_t*
             compute_flags = (messages + (KM_MESSAGES_FLAGS + kMessagesFlagCompute) / 4);
@@ -309,14 +309,14 @@ namespace km {
                         16 * arguments.me
                 )
         );
-        // A core's tail, read from its counter tile into IN_TAIL (with a timeout).
+        // A core's tail, read from its counter tile into QUEUED (with a timeout).
         auto refresh = [&] {
             if (counter) {
                 return true;  // nobody sends to a counter tile: its tail stays its head
             }
             noc_async_read(
                 tail_line,
-                arguments.control + KM_CONTROL_MESSAGES + KM_MESSAGES_IN_TAIL,
+                arguments.control + KM_CONTROL_MESSAGES + KM_MESSAGES_QUEUED,
                 16
             );
             const bool ok = noc_timeout(reader, [] {
