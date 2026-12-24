@@ -213,9 +213,9 @@ at this fidelity.
 | conv3d 3 x 1 x 3, 32 to 64, 5 x 7 x 9 | 51.2 us | 15.3 us (5 x 2) | 10.9 us (10 x 2) |
 | conv3d 3 x 3 x 3, strides 1, 2, 1, 64 to 64, 8 x 15 x 16 | 698.0 us | 72.5 us (6 x 2) | 39.6 us (11 x 2) |
 | product 1024 x 1024 x 1024 | | 130.9 us (3 x 4) | 45.8 us (11 x 8) |
-| conv2d 3 x 3, 320 to 320, 64 x 64 | | 566.6 us (6 x 2) | 97.1 us (12 x 10) |
-| the same, stride 2 | | 569.6 us (3 x 4) | 69.1 us (11 x 10) |
-| conv2d 3 x 3, 512 to 512, 64 x 64 | | 1,081 us (3 x 4) | 135.7 us (12 x 8) |
+| conv2d 3 x 3, 320 to 320, 64 x 64 | | 551.2 us (6 x 2) | 97.1 us (12 x 10) |
+| the same, stride 2 | | 411.0 us (3 x 4) | 69.1 us (11 x 10) |
+| conv2d 3 x 3, 512 to 512, 64 x 64 | | 1,077 us (3 x 4) | 135.7 us (12 x 8) |
 
 The 1024 cubed product beside the hand-written grid of
 [grid_class.py](../../projects/dense/grid_class.py), in one hold of the card:

@@ -9,6 +9,13 @@
 // One copy in the kernel, wherever it is called: a core's kernel buffer is small.
 #define KM_ONCE __attribute__((noinline))
 
+// Where math.sqrt, exp and log note an error, which nobody reads. The C library's own
+// brings its whole state along, 1.7 KB, more than a compute CPU has.
+extern "C" __attribute__((weak)) int* __errno() {
+    static int noted;
+    return &noted;
+}
+
 namespace km {
 
     // km.Words[N], km.Floats[N].
