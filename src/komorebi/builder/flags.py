@@ -4,6 +4,7 @@ Host and Python-module builds take their flags from tt-metal's own targets (the 
 runtime's, else tt_metal's library and an example); images use the X280 runtime's files.
 """
 
+import functools
 import shlex
 import subprocess
 from pathlib import Path
@@ -48,20 +49,32 @@ _X280_TARGET = ["-mcpu=sifive-x280", "-march=rv64gc", "-mabi=lp64d"]
 def ninja_block(build_directory, header_prefix, missing=None):
     """The variables of the first build.ninja statement starting with header_prefix;
     `missing` is the error when there is none."""
+    text = ninja_text(build_directory)
+    at = text.find(f"\n{header_prefix}")
+    if at < 0:
+        said = f"no build statement starting with {header_prefix!r}"
+        raise BuildError(missing or said)
+    block, end = {}, text.find("\n", at + 1)
+    while end >= 0 and text.startswith("  ", end + 1):
+        start, end = end + 1, text.find("\n", end + 1)
+        key, _, value = text[start : end if end >= 0 else None].partition("=")
+        block[key.strip()] = value.strip()
+    return block
+
+
+def ninja_text(build_directory):
+    """build.ninja's text after a newline (a statement starts after one), read once
+    while its size and time stay: tt-metal's is 8 MB, asked several times a start."""
     path = Path(build_directory) / "build.ninja"
     if not path.is_file():
         raise BuildError(f"{path} not found: the tree is not built")
-    lines = path.read_text().splitlines()
-    for i, line in enumerate(lines):
-        if line.startswith(header_prefix):
-            block = {}
-            for var in lines[i + 1 :]:
-                if not var.startswith("  "):
-                    break
-                key, _, value = var.partition("=")
-                block[key.strip()] = value.strip()
-            return block
-    raise BuildError(missing or f"no build statement starting with {header_prefix!r}")
+    found = path.stat()
+    return _text(path, found.st_size, found.st_mtime_ns, found.st_ctime_ns)
+
+
+@functools.lru_cache(maxsize=1)
+def _text(path, *stamp):
+    return "\n" + path.read_text()
 
 
 def required(block, name, header_prefix):
@@ -87,11 +100,7 @@ def nanobind_flags(tree):
 def has_x280(tree):
     """True when `tree`'s build has the X280 runtime's library (its build.ninja names
     it); the host module is then built with the X280 dispatcher."""
-    path = Path(tree) / "build" / "build.ninja"
-    if not path.is_file():
-        raise BuildError(f"{path} not found: the tree is not built")
-    with path.open() as ninja:
-        return any(line.startswith(X280_LIBRARY) for line in ninja)
+    return f"\n{X280_LIBRARY}" in ninja_text(Path(tree) / "build")
 
 
 def without_pch(flags):

@@ -2,6 +2,7 @@
 DRAM tensors as a sorted list in each core's L1, after its control block; a page call
 past its tensor's last page is refused by name. Over islands the table's entry says."""
 
+import contextlib
 import gc
 import weakref
 
@@ -19,6 +20,18 @@ class Registry:
     def __init__(self):
         self._tensors = weakref.WeakValueDictionary()
         self._made = 0
+        self._collected = False  # inside collected(): live() collects no more
+
+    @contextlib.contextmanager
+    def collected(self):
+        """Collects once for a block that drops none of the session's tensors (a
+        load, which asks for the live ones several times)."""
+        gc.collect()
+        self._collected = True
+        try:
+            yield
+        finally:
+            self._collected = False
 
     def add(self, tensor):
         if tensor.in_dram:
@@ -35,7 +48,8 @@ class Registry:
         """The tensors still alive and not freed (a freed one has no address), after
         a collection: a tensor only a reference cycle holds is not counted, so a
         class's room and the load's list do not depend on when Python collects."""
-        gc.collect()
+        if not self._collected:
+            gc.collect()
         return [t for t in self._tensors.values() if not getattr(t, "freed", False)]
 
 
