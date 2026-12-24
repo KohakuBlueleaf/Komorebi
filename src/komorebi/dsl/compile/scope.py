@@ -74,6 +74,12 @@ def scoped(frame, kind, node, before):
         if getattr(frame.scope[name], "kind", None) in ("int", "word", "partition"):
             frame.scope.pop(name)
             frame.ended[name] = (kind, node.lineno)
+        elif (
+            getattr(frame.scope[name], "kind", None) == "page"
+            and frame.scope[name].mover == "compute"
+        ):  # a page a message loop fetched
+            frame.scope.pop(name)
+            frame.ended[name] = (kind, node.lineno)
         elif getattr(frame.scope[name], "kind", None) == "moved":
             frame.scope[name].ended = frame.scope[name].ended or (kind, node.lineno)
 

@@ -36,7 +36,8 @@ Komorebi is on PyPI (`pip install "komorebi-tt[runtime]"`), an early release for
   [Tensix runtime](reference/runtime.md), [ports, emit and reduce](reference/ports.md),
   [broadcast](reference/broadcast.md), [Movement](reference/movement.md),
   [dynamic handlers](reference/dynamic.md), the
-  [X280 threads](reference/threads.md), [overlays](reference/overlays.md),
+  [X280 threads](reference/threads.md),
+  [threads written straight](reference/thread-programs.md), [overlays](reference/overlays.md),
   [islands](reference/islands.md), [the chain](reference/chain.md) and the
   [tile formats](reference/formats.md).
 - **Examples**: twenty-six programs of the repository, each with its own page, from the

@@ -5,7 +5,7 @@ return), and the ends a held block or stream leaves after them."""
 import ast
 
 from komorebi.dsl.compile import expressions, scope, tile_lookup
-from komorebi.dsl.compile.casts import broadcasts, messages
+from komorebi.dsl.compile.casts import batches, broadcasts, messages
 from komorebi.dsl.compile.dst import dst_tiles
 from komorebi.dsl.compile.expressions import OPERATORS
 from komorebi.dsl.compile.handler import entry_tables
@@ -61,6 +61,8 @@ def assign(frame, node):
         return page_words.read_words(frame, node, node.targets[0], node.value)
     if len(node.targets) == 1 and expressions.word_name(frame, node.targets[0]):
         return expressions.set_field_word(frame, node, node.targets[0])
+    if len(node.targets) == 1 and expressions.array_named(frame, node.targets[0]):
+        return batches.set_array(frame, node, node.targets[0])
     if len(node.targets) == 1 and isinstance(node.targets[0], ast.Attribute):
         return expressions.set_word(
             frame, node, node.targets[0], expressions.integer(frame, node.value)
@@ -104,6 +106,8 @@ def assign(frame, node):
         return puts.bump_line(frame, node, name, value)
     if self_call(value, "direct_message"):
         return messages.direct_call(frame, node, name, value)
+    if self_call(value, "fetch"):
+        return messages.fetch_now(frame, node, name, value)
     if self_call(value, "send"):
         return messages.direct_call(frame, node, name, value, "send")
     call = expressions.construct(frame, value)
@@ -353,6 +357,8 @@ def call_statement(frame, node, call):
     for kind in ("send", "forward", "consume"):
         if self_call(call, kind):
             return messages.message_call(frame, node, call, kind)
+    if self_call(call, "fetch"):
+        return messages.fetch(frame, node, call)
     if self_call(call, "direct_message"):
         expressions.direct_unnamed(frame, node)
     construct = expressions.construct(frame, call)
@@ -450,6 +456,9 @@ def for_loop(frame, node):
     held_not_iterated(frame, node, iterator)
     if self_call(iterator, "arrive_messages"):
         return messages.arrive_loop(frame, node)
+    answered = batches.messages_of_batch(frame, node)
+    if answered is not None:
+        return batches.message_loop(frame, node, *answered)
     if (
         isinstance(iterator, ast.Name)
         and frame.scope.get(iterator.id, Value("")).kind == "arrived"

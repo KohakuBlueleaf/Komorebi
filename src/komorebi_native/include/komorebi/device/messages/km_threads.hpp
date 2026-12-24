@@ -1,0 +1,836 @@
+// Threads written straight (komorebi.dsl.threads), on pack: state in L1, a thread's own
+// in a message, units of quota. After km_messages.hpp (or a stand-in's Messages).
+#pragma once
+
+#include <stdint.h>
+
+// One copy in the kernel, wherever it is called: a core's kernel buffer is small.
+#define KM_ONCE __attribute__((noinline))
+
+namespace km {
+
+    // km.Words[N], km.Floats[N].
+    template <typename T, uint32_t N>
+    struct Values {
+        T at[N];
+
+        T& operator[](uint32_t index) {
+            return at[index];
+        }
+
+        const T& operator[](uint32_t index) const {
+            return at[index];
+        }
+    };
+
+    // The fault that ended a packet's work: the generated code's site, the value seen.
+    // Python would raise there; the thread is left where it is and the run given up.
+    struct ThreadFault {
+        void* back[5];
+        uint32_t site, seen;
+    };
+
+    inline ThreadFault thread_fault = {};
+
+    [[noreturn]] KM_ONCE inline void fault(uint32_t site, uint32_t seen) {
+        thread_fault.site = site;
+        thread_fault.seen = seen;
+        __builtin_longjmp(thread_fault.back, 1);
+    }
+
+    // Runs `body`; false when a fault left it.
+    template <typename Body>
+    KM_ONCE bool faultless(Body& body) {
+        if (__builtin_setjmp(thread_fault.back) != 0) {
+            return false;
+        }
+        body();
+        return true;
+    }
+
+    // Python's arithmetic where C++'s differs. An index of `count` elements.
+    inline uint32_t index(uint32_t at, uint32_t count, uint32_t site) {
+        if (at >= count) {
+            fault(site, at);
+        }
+        return at;
+    }
+
+    inline uint32_t divided(uint32_t a, uint32_t b, uint32_t site) {
+        if (b == 0) {
+            fault(site, a);
+        }
+        return a / b;
+    }
+
+    inline uint32_t remainder(uint32_t a, uint32_t b, uint32_t site) {
+        if (b == 0) {
+            fault(site, a);
+        }
+        return a % b;
+    }
+
+    inline uint32_t left(uint32_t a, uint32_t by) {
+        return by < 32 ? a << by : 0;
+    }
+
+    inline uint32_t right(uint32_t a, uint32_t by) {
+        return by < 32 ? a >> by : 0;
+    }
+
+    // int(x): toward zero, a negative one as its word mod 2^32.
+    inline uint32_t whole(float x) {
+        return (
+            x < 0.0f
+                ? static_cast<uint32_t>(static_cast<int32_t>(x))
+                : static_cast<uint32_t>(x)
+        );
+    }
+
+    inline float magnitude(float x) {
+        return x < 0.0f ? -x : x;
+    }
+
+    inline float floor_of(float x) {
+        if (!(magnitude(x) < 8388608.0f)) {  // 2^23: a whole number already
+            return x;
+        }
+        const float toward_zero = static_cast<float>(static_cast<int32_t>(x));
+        return toward_zero > x ? toward_zero - 1.0f : toward_zero;
+    }
+
+    inline float remainder(float a, float b) {
+        return a - floor_of(a / b) * b;
+    }
+
+    // min(a, b) and max(a, b): the first of two equals.
+    template <typename T>
+    inline T least(const T& a, const T& b) {
+        return b < a ? b : a;
+    }
+
+    template <typename T>
+    inline T most(const T& a, const T& b) {
+        return b > a ? b : a;
+    }
+
+    // A held object before its __init__: every field 0.
+    template <typename T>
+    inline void clear(T& object) {
+        uint32_t* words = reinterpret_cast<uint32_t*>(&object);
+        for (uint32_t word = 0; word < sizeof(T) / 4; word++) {
+            words[word] = 0;
+        }
+    }
+
+    // Where index i lives: its rank among `Ranks`, its place there.
+    template <uint32_t Count, uint32_t Ranks>
+    struct Block {
+        static constexpr uint32_t kPart = (Count + Ranks - 1) / Ranks;
+
+        static uint32_t owner(uint32_t index) {
+            return index / kPart;
+        }
+
+        static uint32_t place(uint32_t index) {
+            return index % kPart;
+        }
+    };
+
+    template <uint32_t Count, uint32_t Ranks>
+    struct Cyclic {
+        static uint32_t owner(uint32_t index) {
+            return index % Ranks;
+        }
+
+        static uint32_t place(uint32_t index) {
+            return index / Ranks;
+        }
+    };
+
+    // A list of ranks: a word an index in L1, its rank above kPlaceBits, its place
+    // below.
+    constexpr uint32_t kPlaceBits = 20;
+
+    struct Table {
+        const uint32_t* words;
+
+        uint32_t owner(uint32_t index) const {
+            return words[index] >> kPlaceBits;
+        }
+
+        uint32_t place(uint32_t index) const {
+            return words[index] & ((1u << kPlaceBits) - 1);
+        }
+    };
+
+    struct Whole {  // km.Everywhere
+
+        static uint32_t place(uint32_t index) {
+            return index;
+        }
+    };
+
+    // A state of the program: this core's part at `base`. `Group` ranks hold one copy
+    // of it, `Copies` such groups one after another (one: a home).
+    template <typename T, typename Place, uint32_t Group = 0, uint32_t Copies = 1>
+    struct State {
+        T* base;
+        Place rule;
+
+        // The rank with index `index`, of the copy rank `me` is among (or the last).
+        uint32_t owner(uint32_t index, uint32_t me) const {
+            if (Copies == 1) {
+                return rule.owner(index);
+            }
+            return least(me / Group, Copies - 1) * Group + rule.owner(index);
+        }
+
+        T& operator()(uint32_t index) const {
+            return base[rule.place(index)];
+        }
+    };
+
+    // How an emitted value meets the one it lands on.
+    template <typename T>
+    inline void merge_add(T& old, const T& value) {
+        old = old + value;
+    }
+
+    template <typename T>
+    inline void merge_min(T& old, const T& value) {
+        old = least(old, value);
+    }
+
+    template <typename T>
+    inline void merge_max(T& old, const T& value) {
+        old = most(old, value);
+    }
+
+    template <typename T>
+    inline void merge_store(T& old, const T& value) {
+        old = value;
+    }
+
+    template <typename T, uint32_t N>
+    inline void merge_add(Values<T, N>& old, const Values<T, N>& value) {
+        for (uint32_t k = 0; k < N; k++) {
+            merge_add(old[k], value[k]);
+        }
+    }
+
+    template <typename T, uint32_t N>
+    inline void merge_min(Values<T, N>& old, const Values<T, N>& value) {
+        for (uint32_t k = 0; k < N; k++) {
+            merge_min(old[k], value[k]);
+        }
+    }
+
+    template <typename T, uint32_t N>
+    inline void merge_max(Values<T, N>& old, const Values<T, N>& value) {
+        for (uint32_t k = 0; k < N; k++) {
+            merge_max(old[k], value[k]);
+        }
+    }
+
+    constexpr uint32_t kThreadMessageWords = 64;  // a message's most, 256 bytes
+    constexpr uint32_t kThreadMethods = 4;  // thread methods of a program, at most
+    // A rank's status words, which the host reads after the run.
+    constexpr uint32_t kThreadsEnded = 0;   // threads that ended on this rank
+    constexpr uint32_t kThreadsLeft = 1;    // threads of this rank that never started
+    constexpr uint32_t kThreadsUnread = 2;  // values sent to threads that never waited
+    constexpr uint32_t kThreadsBusy = 3;    // cycles pack's CPU worked on threads
+    constexpr uint32_t kThreadsCycles = 4;  // cycles of its run, begin to end
+    constexpr uint32_t kThreadsStatusWords = 8;
+
+    // A frame: a thread that waits on a core. Its head, the value it waited for, its
+    // state, its held objects.
+    constexpr uint32_t kFrameState = 0;
+    constexpr uint32_t kFrameEntry = 1;   // where the thread goes on
+    constexpr uint32_t kFrameThread = 2;  // its index
+    constexpr uint32_t kFrameHead = 4;
+    constexpr uint32_t kFrameFree = 0;
+    constexpr uint32_t kFrameHeld = 1;   // its thread runs
+    constexpr uint32_t kFrameWaits = 2;  // for an answer or a value
+    constexpr uint32_t kFrameReady = 3;  // the value is in it
+
+    // A slot of a rank's box, where a value sent and the thread that waits for it meet:
+    // the value's words, or the thread's rank and entry, then its frame.
+    constexpr uint32_t kBoxKind = 0;
+    constexpr uint32_t kBoxPair = 1;  // the two methods
+    constexpr uint32_t kBoxTo = 2;    // the two threads
+    constexpr uint32_t kBoxFrom = 3;
+    constexpr uint32_t kBoxHead = 4;
+    constexpr uint32_t kBoxValue = 1;
+    constexpr uint32_t kBoxWaits = 2;
+
+    // What the program's threads need of a rank's L1 and of the messages' handlers.
+    struct ThreadLayout {
+        uint32_t frames, frame_words;
+        uint32_t value_words;                  // of the longest answer or value
+        uint32_t held;                         // a frame's first word of held objects
+        uint32_t slots;                        // of the box
+        uint32_t token, box_value, box_waits;  // handlers
+        uint32_t box_site;                     // of a full box
+    };
+
+    struct ThreadMemory {
+        uint32_t *status, *frames, *box;
+    };
+
+    // What a rank wants units for, the first the most pressing.
+    constexpr uint32_t kWantSend = 0;   // a thread here waits to emit a value
+    constexpr uint32_t kWantStart = 1;  // threads wait to start or to go on
+    constexpr uint32_t kWantNone = 2;
+
+    // A rank's threads of one run. A message (a thread, a value, a token) takes a unit
+    // where it is sent and leaves it where it ends; a token goes round for more.
+    class Threads {
+    public:
+        Threads(
+            Messages& messages, const ThreadLayout& layout, const ThreadMemory& memory
+        ) :
+            messages_(messages), layout_(layout), memory_(memory) {
+            for (uint32_t word = 0; word < kThreadsStatusWords; word++) {
+                memory_.status[word] = 0;
+            }
+            for (uint32_t number = 0; number < layout_.frames; number++) {
+                frame(number)[kFrameState] = kFrameFree;
+            }
+        }
+
+        uint32_t rank() const {
+            return messages_.rank();
+        }
+
+        // The rank thread or question `index` of a method belongs to.
+        uint32_t home(uint32_t index) const {
+            return index % messages_.count();
+        }
+
+        // Words `word` on of the message to send, and of one that arrived. By words:
+        // the compiler takes a memcpy between these for one of bytes.
+        template <typename T>
+        void put(uint32_t word, const T& value) {
+            copy(out_ + word, reinterpret_cast<const Word*>(&value), sizeof(T) / 4);
+        }
+
+        template <typename T>
+        static void get(const volatile uint32_t* in, uint32_t word, T& value) {
+            copy(reinterpret_cast<Word*>(&value), in + word, sizeof(T) / 4);
+        }
+
+        template <typename T>
+        static void set(uint32_t* to, uint32_t word, const T& value) {
+            copy(to + word, reinterpret_cast<const Word*>(&value), sizeof(T) / 4);
+        }
+
+        // The thread, its state put, goes on at rank `to` as handler `entry`.
+        void go(uint32_t to, uint32_t entry) {
+            release();
+            pass(to, entry);
+        }
+
+        // Whether a value may be emitted now; if not, the thread puts its state and is
+        // sent to its own rank, `again`, to try once more when units are back.
+        bool unit() {
+            stalled_ = free() == 0;
+            return !stalled_;
+        }
+
+        void again(uint32_t entry) {
+            go(rank(), entry);
+            ask_units();
+        }
+
+        // A value for the merge `entry` of rank `to`, while the thread goes on.
+        void emit(uint32_t to, uint32_t entry) {
+            messages_.send_or_give_up(to, out_, entry);
+        }
+
+        // The thread, or a message, ends here.
+        void end() {
+            release();
+            leave();
+            memory_.status[kThreadsEnded]++;
+        }
+
+        // The thread ends with a value for the merge `entry` of rank `to`.
+        void last(uint32_t to, uint32_t entry) {
+            memory_.status[kThreadsEnded]++;
+            go(to, entry);
+        }
+
+        void leave() {
+            if (!fresh_) {
+                messages_.consume();
+            }
+            fresh_ = false;
+        }
+
+        // The thread's frame, taken if it has none: its state's words (`held()`: its
+        // held objects'). None free: the fault of `site`.
+        KM_ONCE uint32_t* hold(uint32_t site) {
+            for (uint32_t number = 0; frame_ == nullptr; number++) {
+                if (number == layout_.frames) {
+                    fault(site, layout_.frames);
+                }
+                if (frame(number)[kFrameState] == kFrameFree) {
+                    frame_ = frame(number);
+                    frame_[kFrameState] = kFrameHeld;
+                    held_++;
+                }
+            }
+            return frame_ + kFrameHead + layout_.value_words;
+        }
+
+        uint32_t* held() const {
+            return frame_ + layout_.held;
+        }
+
+        // Thread `thread`, its state in its frame, asks `method` at rank `to` (its
+        // values put, from word 3) and goes on as `entry` when the answer is here.
+        void ask(uint32_t to, uint32_t method, uint32_t entry, uint32_t thread) {
+            out_[1] = rank() | entry << 16;
+            out_[2] = park(kFrameWaits, entry, thread);
+            pass(to, method);
+        }
+
+        // The answer to the question `in`.
+        template <typename T>
+        void answer(const volatile uint32_t* in, const T& value) {
+            put(2, value);
+            reply(in[1], in[2]);
+        }
+
+        // Thread `thread` goes on as `entry` when units are back, its state in its
+        // frame.
+        void later(uint32_t entry, uint32_t thread) {
+            park(kFrameReady, entry, thread);
+            ready_++;
+            leave();
+        }
+
+        // The thread of frame `number` goes on.
+        void resume(uint32_t number) {
+            frame_ = frame(number);
+            frame_[kFrameState] = kFrameHeld;
+        }
+
+        // A value from thread `from` to thread `to`, at `to`'s home rank.
+        template <typename T>
+        KM_ONCE void deliver(
+            uint32_t pair, uint32_t to, uint32_t from, const T& value
+        ) {
+            const uint32_t words = sizeof(T) / 4;
+            const Word* in = reinterpret_cast<const Word*>(&value);
+            uint32_t* slot = met(kBoxWaits, pair, to, from);
+            if (slot == nullptr) {
+                copy(store(kBoxValue, pair, to, from), in, words);
+            } else if (!give(slot, in, words)) {
+                put(2, value);
+                out_[1] = slot[kBoxHead + 1];
+                emit(slot[kBoxHead] & 0xFFFF, slot[kBoxHead] >> 16);
+                remove(slot);
+            }
+        }
+
+        // The same of a value that came as a message: words 1 to 3, then the value.
+        void value(const volatile uint32_t* in) {
+            const uint32_t words = layout_.value_words;
+            uint32_t* slot = met(kBoxWaits, in[1], in[2], in[3]);
+            if (slot == nullptr) {
+                copy(store(kBoxValue, in[1], in[2], in[3]), in + 4, words);
+                leave();
+            } else if (give(slot, in + 4, words)) {
+                leave();
+            } else {
+                copy(out_ + 2, in + 4, words);
+                reply(slot[kBoxHead], slot[kBoxHead + 1]);
+                remove(slot);
+            }
+        }
+
+        // Whether the value thread `from` sent to `to` is on this rank: then it is
+        // taken.
+        template <typename T>
+        bool take(uint32_t pair, uint32_t to, uint32_t from, T& value) {
+            uint32_t* slot = (
+                home(to) == rank() ? met(kBoxValue, pair, to, from) : nullptr
+            );
+            if (slot != nullptr) {
+                get(slot, kBoxHead, value);
+                remove(slot);
+            }
+            return slot != nullptr;
+        }
+
+        // Thread `to`, its state in its frame, goes on as `entry` when that value is
+        // here.
+        KM_ONCE void wait(uint32_t pair, uint32_t to, uint32_t from, uint32_t entry) {
+            const uint32_t number = park(kFrameWaits, entry, to);
+            if (home(to) == rank()) {
+                uint32_t* words = store(kBoxWaits, pair, to, from);
+                words[0] = rank() | entry << 16;
+                words[1] = number;
+                leave();
+                return;
+            }
+            out_[1] = pair;
+            out_[2] = to;
+            out_[3] = from;
+            out_[4] = rank() | entry << 16;
+            out_[5] = number;
+            pass(home(to), layout_.box_waits);
+        }
+
+        // A thread that waits elsewhere, at its home rank.
+        void waits(const volatile uint32_t* in) {
+            uint32_t* slot = met(kBoxValue, in[1], in[2], in[3]);
+            if (slot == nullptr) {
+                copy(store(kBoxWaits, in[1], in[2], in[3]), in + 4, 2);
+                leave();
+            } else {
+                copy(out_ + 2, slot + kBoxHead, layout_.value_words);
+                reply(in[4], in[5]);
+                remove(slot);
+            }
+        }
+
+        // `count` threads of method `method` (0 on): thread i starts on rank i mod the
+        // ranks, while the rank has `units` units free and, `framed`, a frame.
+        void begin(uint32_t method, uint32_t count, uint32_t units, bool framed) {
+            Starts& starts = starts_[method];
+            starts.next = rank();
+            starts.count = count;
+            starts.framed = framed;
+            units_ = most(units_, units);
+        }
+
+        // Goes on with the threads whose value came, then starts new ones.
+        template <typename Start, typename Resume>
+        void more(Start start, Resume resume_at) {
+            for (bool moved = true; moved && free() >= units_;) {
+                moved = false;
+                for (uint32_t n = 0; ready_ != 0 && n < layout_.frames; n++) {
+                    if (free() < units_) {
+                        break;
+                    }
+                    if (frame(n)[kFrameState] == kFrameReady) {
+                        ready_--;
+                        resume(n);
+                        fresh_ = moved = true;
+                        resume_at(frame_[kFrameEntry], frame_ + kFrameHead);
+                    }
+                }
+                for (uint32_t method = 0; method < kThreadMethods; method++) {
+                    Starts& starts = starts_[method];
+                    while (may_start(starts) && free() >= units_) {
+                        const uint32_t index = starts.next;
+                        const uint32_t ranks = messages_.count();
+                        starts.next = (
+                            starts.count - index > ranks ? index + ranks : starts.count
+                        );
+                        fresh_ = moved = true;
+                        start(method, index);
+                    }
+                }
+            }
+            if (want() != kWantNone) {
+                ask_units();
+            }
+        }
+
+        // A token at a rank it passes. The most pressing want, then the lowest rank,
+        // gets all the units the others have free: one of them can always go on.
+        void token(const volatile uint32_t* in) {
+            const uint32_t owner = in[1];
+            uint32_t units = in[2];
+            if (owner == rank()) {
+                asked_ = false;
+                for (units++; units != 0; units--) {  // its own unit too
+                    messages_.consume();
+                }
+                return;
+            }
+            const uint32_t wanted = in[3], mine = want();
+            if (units == 0) {
+                if (mine == kWantNone) {
+                    units = (free() + 1) / 2;
+                } else if (wanted < mine || (wanted == mine && owner < rank())) {
+                    units = free();
+                }
+                messages_.take(units);
+            }
+            out_[1] = owner;
+            out_[2] = units;
+            out_[3] = wanted;
+            messages_.forward(units != 0 ? owner : after(), out_, layout_.token);
+        }
+
+        void close(uint32_t busy, uint32_t cycles) {
+            for (const Starts& starts : starts_) {
+                memory_.status[kThreadsLeft] += starts.next < starts.count;
+            }
+            for (uint32_t n = 0; n < boxed_; n++) {
+                memory_.status[kThreadsUnread] += slot_at(n)[kBoxKind] == kBoxValue;
+            }
+            memory_.status[kThreadsBusy] = busy;
+            memory_.status[kThreadsCycles] = cycles;
+        }
+
+    private:
+        using Word __attribute__((may_alias)) = uint32_t;
+
+        struct Starts {
+            uint32_t next = 0, count = 0;
+            bool framed = false;
+        };
+
+        template <typename To, typename From>
+        static void copy(To* to, const From* from, uint32_t words) {
+            for (uint32_t k = 0; k < words; k++) {
+                to[k] = from[k];
+            }
+        }
+
+        uint32_t after() const {
+            return rank() + 1 < messages_.count() ? rank() + 1 : 0;
+        }
+
+        // The message to send goes with the thread's own unit.
+        void pass(uint32_t to, uint32_t entry) {
+            if (fresh_) {
+                fresh_ = false;
+                messages_.send_or_give_up(to, out_, entry);
+            } else {
+                messages_.forward(to, out_, entry);
+            }
+        }
+
+        // The value put goes to the thread at `where` (its rank, its entry above).
+        void reply(uint32_t where, uint32_t number) {
+            out_[1] = number;
+            messages_.forward(where & 0xFFFF, out_, where >> 16);
+        }
+
+        uint32_t* frame(uint32_t number) const {
+            return memory_.frames + number * layout_.frame_words;
+        }
+
+        void release() {
+            if (frame_ != nullptr) {
+                frame_[kFrameState] = kFrameFree;
+                frame_ = nullptr;
+                held_--;
+            }
+        }
+
+        // The thread leaves its frame in `state`; the frame's number.
+        uint32_t park(uint32_t state, uint32_t entry, uint32_t thread) {
+            frame_[kFrameState] = state;
+            frame_[kFrameEntry] = entry;
+            frame_[kFrameThread] = thread;
+            const uint32_t number = (frame_ - memory_.frames) / layout_.frame_words;
+            frame_ = nullptr;
+            return number;
+        }
+
+        uint32_t* slot_at(uint32_t number) const {
+            return (
+                memory_.box +
+                number * (kBoxHead + most<uint32_t>(layout_.value_words, 2))
+            );
+        }
+
+        // The oldest slot of a kind for two threads, or none.
+        KM_ONCE uint32_t* met(
+            uint32_t kind, uint32_t pair, uint32_t to, uint32_t from
+        ) const {
+            for (uint32_t n = 0; n < boxed_; n++) {
+                uint32_t* slot = slot_at(n);
+                if (
+                    slot[kBoxTo] == to && slot[kBoxFrom] == from &&
+                    slot[kBoxPair] == pair && slot[kBoxKind] == kind
+                ) {
+                    return slot;
+                }
+            }
+            return nullptr;
+        }
+
+        // A new slot's words after its head.
+        KM_ONCE uint32_t* store(
+            uint32_t kind, uint32_t pair, uint32_t to, uint32_t from
+        ) {
+            if (boxed_ == layout_.slots) {
+                fault(layout_.box_site, boxed_);
+            }
+            uint32_t* slot = slot_at(boxed_++);
+            slot[kBoxKind] = kind;
+            slot[kBoxPair] = pair;
+            slot[kBoxTo] = to;
+            slot[kBoxFrom] = from;
+            return slot + kBoxHead;
+        }
+
+        // Takes a slot out, the later ones moved up: they stay in their order.
+        KM_ONCE void remove(uint32_t* slot) {
+            boxed_--;
+            const uint32_t* end = slot_at(boxed_);
+            const uint32_t words = slot_at(1) - slot_at(0);
+            for (; slot != end; slot++) {
+                *slot = slot[words];
+            }
+        }
+
+        // The value to the thread that waits in `slot`, when its frame is on this rank.
+        template <typename From>
+        bool give(uint32_t* slot, const From* value, uint32_t words) {
+            if ((slot[kBoxHead] & 0xFFFF) != rank()) {
+                return false;
+            }
+            uint32_t* waiting = frame(slot[kBoxHead + 1]);
+            copy(waiting + kFrameHead, value, words);
+            waiting[kFrameState] = kFrameReady;
+            ready_++;
+            remove(slot);
+            return true;
+        }
+
+        bool may_start(const Starts& starts) const {
+            return (
+                starts.next < starts.count && (!starts.framed || held_ < layout_.frames)
+            );
+        }
+
+        // Units free: the quota less a started thread's own and the token's.
+        uint32_t free() const {
+            const uint32_t kept = fresh_ + !asked_;
+            return messages_.quota() > kept ? messages_.quota() - kept : 0;
+        }
+
+        uint32_t want() const {
+            if (stalled_) {
+                return kWantSend;
+            }
+            bool waiting = ready_ != 0;
+            for (const Starts& starts : starts_) {
+                waiting = waiting || may_start(starts);
+            }
+            return waiting ? kWantStart : kWantNone;
+        }
+
+        KM_ONCE void ask_units() {
+            if (asked_ || messages_.count() == 1) {
+                return;
+            }
+            asked_ = true;
+            out_[1] = rank();
+            out_[2] = 0;
+            out_[3] = want();
+            messages_.send_or_give_up(after(), out_, layout_.token);
+        }
+
+        Messages& messages_;
+        const ThreadLayout& layout_;
+        ThreadMemory memory_;
+        uint32_t* frame_ = nullptr;  // the running thread's
+        uint32_t held_ = 0;          // frames not free
+        uint32_t ready_ = 0;         // frames whose value came
+        uint32_t boxed_ = 0;         // slots of the box in use
+        bool fresh_ = false;    // the thread in hand started here: no unit taken yet
+        bool asked_ = false;    // the token is on its way
+        bool stalled_ = false;  // a thread goes round this rank for want of a unit
+        uint32_t units_ = 1;    // a thread needs to go on
+        Starts starts_[kThreadMethods];
+        uint32_t out_[kThreadMessageWords] = {};
+    };
+
+    // A run of the threads of `Program` (the generated struct) as one dynamic run, on
+    // pack: `messages` its side of it.
+    template <typename Program>
+    class ThreadsRun {
+    public:
+        // `args` the RUN command's words: how many threads, their arguments, and in the
+        // last one the methods that start, a bit each.
+        ThreadsRun(
+            Messages& messages, const ThreadMemory& memory, const uint32_t* args
+        ) :
+            messages_(messages),
+            threads_(messages, Program::kLayout, memory),
+            args_(args) {
+        }
+
+        // Starts what may start now; the rest after a packet.
+        void begin() {
+            for (uint32_t method = 0; method < Program::kMethods; method++) {
+                if (args_[Program::kStarts] >> method & 1u) {
+                    threads_.begin(
+                        method,
+                        args_[0],
+                        Program::kUnits[method],
+                        Program::kFramed[method]
+                    );
+                }
+            }
+            work([&] {
+                more();
+            });
+        }
+
+        void packet(const Packet& packet) {
+            work([&] {
+                for (uint32_t index = 0; index < packet.count; index++) {
+                    const volatile uint32_t* in = packet[index];
+                    const uint32_t entry = messages_.handler();
+                    if (entry == Program::kLayout.token) {
+                        threads_.token(in);
+                    } else if (entry == Program::kLayout.box_value) {
+                        threads_.value(in);
+                    } else if (entry == Program::kLayout.box_waits) {
+                        threads_.waits(in);
+                    } else {
+                        Program::enter(threads_, entry, in, args_);
+                    }
+                }
+                more();
+            });
+        }
+
+        void close() {
+            threads_.close(busy_, wall() - began_);
+        }
+
+    private:
+        KM_ONCE void more() {
+            threads_.more(
+                [&](uint32_t method, uint32_t index) {
+                    Program::start(threads_, method, index, args_);
+                },
+                [&](uint32_t entry, const volatile uint32_t* value) {
+                    Program::resume(threads_, entry, value, args_);
+                }
+            );
+        }
+
+        template <typename Body>
+        void work(Body body) {
+            const uint32_t started = wall();
+            if (!failed_ && !faultless(body)) {
+                failed_ = true;
+                messages_.give_up(
+                    kWhereMessagesFault, thread_fault.site, thread_fault.seen
+                );
+            }
+            busy_ += wall() - started;
+        }
+
+        Messages& messages_;
+        Threads threads_;
+        const uint32_t* args_;
+        uint32_t busy_ = 0, began_ = wall();
+        bool failed_ = false;
+    };
+
+}  // namespace km

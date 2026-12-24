@@ -560,6 +560,8 @@ def movement_includes(compiled):
         lines.append('#include "komorebi/device/overlays/km_overlay.hpp"')
     if compiled.regions:
         lines.append('#include "komorebi/device/tensors/km_region.hpp"')
+    if compiled.dynamic:
+        lines.append('#include "komorebi/device/messages/km_message_movers.hpp"')
     return lines + compiled.body_includes["movement"]
 
 
@@ -572,6 +574,10 @@ def compute_includes(compiled):
         lines.append('#include "api/compute/reconfig_data_format.h"')
     if compiled.overlays:
         lines.append('#include "komorebi/device/overlays/km_overlay.hpp"')
+    if compiled.dynamic:
+        lines.append('#include "komorebi/device/messages/km_messages.hpp"')
+    if compiled.batch is not None:
+        lines.append('#include "komorebi/device/messages/km_batch.hpp"')
     return lines + compiled.body_includes["compute"]
 
 
@@ -668,10 +674,33 @@ def movement_source(compiled):
     lines += ["void kernel_main() {", *(INDENT + a for a in tensor_aliases(compiled))]
     lines += [f"{INDENT}km::Movement movement;"]
     lines += kernel_bodies(compiled, "start", "movement")
+    if compiled.dynamic:
+        lines += MESSAGES_OPEN
     lines += [f"{INDENT}movement.run([&](const km_command_t& command) {{"]
+    if compiled.dynamic:
+        lines += MESSAGES_RUN
     lines += cases(compiled, compiled.movement, "return true;", 2, "movement")
     lines += [f"{INDENT}}});", *kernel_bodies(compiled, "end", "movement"), "}"]
     return "\n".join(lines) + "\n"
+
+
+# The movers of a class's message loop beside its other handlers' lines.
+MESSAGES_OPEN = [
+    "#if defined(COMPILE_FOR_BRISC)",
+    f"{INDENT}const bool km_filled = km::messages_open(movement);  // before READY",
+    "#endif",
+    f"{INDENT}const uint32_t km_dynamic = movement.arg(0);",
+]
+MESSAGES_RUN = [
+    f"{INDENT * 2}if (KM_IS_DYNAMIC(km_dynamic, km::handler(command))) {{",
+    "#if defined(COMPILE_FOR_BRISC)",
+    f"{INDENT * 3}km::messages_take(movement, command, km_filled);",
+    f"{INDENT * 3}return true;",
+    "#else",
+    f"{INDENT * 3}return km::messages_give(movement, command);",
+    "#endif",
+    f"{INDENT * 2}}}",
+]
 
 
 def kernel_bodies(compiled, at, kernel):

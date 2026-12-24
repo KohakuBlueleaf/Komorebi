@@ -8,6 +8,9 @@
 #elif defined(KM_DELIVER)
 #include "komorebi/device/messages/km_deliver.hpp"
 #endif
+#if defined(KM_MESSAGES_FETCH)
+#include "komorebi/device/messages/km_fetch.hpp"
+#endif
 #include "komorebi/device/messages/km_messages.hpp"
 #include "komorebi/device/km_worker.hpp"
 
@@ -17,6 +20,9 @@ void kernel_main() {
     const bool filled = km::messages_zero_fill(
         reader
     );  // before READY: nobody sends yet
+#if defined(KM_MESSAGES_FETCH)
+    km::FetchReads::clear();
+#endif
 #if defined(KM_LINKS)
     const km::LinkArgs link = km::link_args(reader);
     // each link core (its connection is opened after this)
@@ -26,7 +32,11 @@ void kernel_main() {
 #endif
     reader.run([&](const km_command_t& command) {
         if (KM_IS_DYNAMIC(messages_handlers, km::handler(command))) {
+#if defined(KM_MESSAGES_FETCH)
+            km::messages_reader(reader, command, filled, km::FetchReads());
+#else
             km::messages_reader(reader, command, filled);
+#endif
         }
     });
 }

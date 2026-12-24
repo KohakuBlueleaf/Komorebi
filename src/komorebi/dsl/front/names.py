@@ -158,9 +158,22 @@ NAMES = {
     # messages (a dynamic handler: compute alone, the runtime's movers)
     "message": Name(
         "Message",
-        "class Visit(km.Message): a message's named words (int annotations)",
+        "class Visit(km.Message): a message's named words (int annotations) and arrays",
         "message",
     ),
+    "values": Name(
+        "Values", "x: km.Values[km.fp32, 8]: values in a message's words", None
+    ),
+    "body": Name(
+        "Body", "x: km.Body[km.bf16, 512]: values in a message's body", "body"
+    ),
+    "batch": Name(
+        "batch",
+        "for batch in self.arrive(batch=32): a packet's messages together; "
+        "batch.count, self.x.write(batch.array), for row, message in enumerate(batch)",
+        None,
+    ),
+    "batch_count": Name("count", "batch.count: the messages of a batch", None),
     "arrive_messages": Name(
         "arrive",
         "for message in self.arrive(): each message this core is given; the loop's "
@@ -185,6 +198,52 @@ NAMES = {
         "went = self.direct(rank, message): the message into its slot at rank, a "
         "declared pair; 0 (nothing sent) while the slot is busy",
         "direct",
+    ),
+    # threads (komorebi.dsl.threads): work written straight, cut where it meets a core
+    "thread": Name(
+        "thread",
+        "@km.thread: a method that is one piece of work, its first parameter its own "
+        "index",
+        "thread",
+    ),
+    "word_go": Name("go", "km.go(self.X[i]): on where X[i] lives", None),
+    "word_emit": Name(
+        "emit", "km.emit(self.X[i], v): v to X[i]'s owner, merged by X's rule", "emit"
+    ),
+    "word_send": Name("send", "km.send(self.t[j], v): v to thread j of t", "send"),
+    "word_wait": Name("wait", "v = km.wait(self.t[j]): what thread j sent me", None),
+    "word_ask": Name("ask", "v = km.ask(self.f[i], x): f's answer for x", "ask"),
+    "home": Name(
+        "Home", "km.Home[T, n]: state with one owner an index, read there", None
+    ),
+    "copies": Name(
+        "Copies", "km.Copies[T, n]: read-only state, an index on several cores", None
+    ),
+    "everywhere": Name(
+        "Everywhere", "km.Everywhere[T, n]: read-only state on every core", None
+    ),
+    "home_options": Name(
+        "home", "x: km.Home[...] = km.home(merge=km.add): how an emit meets it", None
+    ),
+    "held": Name("Held", "km.Held[T]: an object that stays in one core's L1", None),
+    "words": Name("Words", "km.Words[n]: n words, a value of a thread", None),
+    "floats": Name("Floats", "km.Floats[n]: n floats, a value of a thread", None),
+    "tile_values": Name("Tiles", "km.Tiles[n]: n float32 tiles of a core's L1", None),
+    "batch_questions": Name(
+        "batch", "@km.batch(32): an asked method given a packet's questions", None
+    ),
+    "place_block": Name("block", "place={'x': km.block}: runs of indices a rank", None),
+    "place_cyclic": Name("cyclic", "place={'x': km.cyclic}: i mod the ranks", None),
+    "merge_add": Name("add", "merge=km.add: an emitted value is added", None),
+    "merge_min": Name("min", "merge=km.min: the smaller is kept", None),
+    "merge_max": Name("max", "merge=km.max: the larger is kept", None),
+    "merge_store": Name("store", "merge=km.store: the last one is kept", None),
+    "fetch": Name(
+        "fetch",
+        "self.fetch(t.pages(i, 1), message, to=Class.handler): the message, on to "
+        "handler here once the pages are in L1 (`for message, page in self.arrive()`); "
+        "page = self.fetch(t.pages(i, 1)): waited for",
+        None,
     ),
     # a page's words as a table (every CPU of the handler)
     "entry": Name(

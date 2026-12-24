@@ -30,7 +30,7 @@ from komorebi.dsl.first_use import (
     reserve_of,
 )
 from komorebi.dsl.front import front
-from komorebi.dsl.front.front import FIDELITIES, MESSAGE_WORDS, STARTUP_ORDERS, Startup
+from komorebi.dsl.front.front import FIDELITIES, STARTUP_ORDERS, Startup
 from komorebi.dsl.front.names import spelling
 from komorebi.dsl.front.nodes import prune, render
 from komorebi.dsl.program_sources import (  # noqa: F401 (kept importable from here)
@@ -451,7 +451,7 @@ def make_at(
             "compute": built.folder / "compute.cpp",
             "writer": built.folder / "movement.cpp",
         }
-    if compiled.dynamic:
+    if compiled.dynamic and not own_kernels(compiled):
         reader, writer = runtime_kernels()
         kernels = {
             "reader": reader,
@@ -473,6 +473,7 @@ def make_at(
         guard=guard,
         port_handlers=self.port_handlers,  # the init would set it back to none
     )
+    self.message_needs = message_needs(compiled)
     self.built = built
     self.log = log
     self.shared_indices = shared.shared_indices(compiled)  # set at a handler's entry
@@ -814,7 +815,7 @@ CROSSING = {
 
 def move_direction(move):
     """A move's direction: "read" or "write"."""
-    reads = ("read stream", "fill", "broadcast's read", "word read")
+    reads = ("read stream", "fill", "broadcast's read", "word read", "fetch")
     return "read" if move.how in reads else "write"
 
 
@@ -1379,7 +1380,7 @@ def write(cls, compiled, l1, make, form="kernel", key=None, thread=None):
     if form == "runtime":
         files["movement.cpp"] = runtime_movement_source(compiled)
         files["compute.cpp"] = runtime_compute_source(compiled)
-    if compiled.dynamic:  # compute alone: the runtime's movers carry the messages
+    if compiled.dynamic and not own_kernels(compiled):  # compute's lines alone
         del files["movement.cpp"]
         files["compute.cpp"] = dynamic_source(compiled)
     walk_refused(compiled, files, form)
@@ -1454,7 +1455,7 @@ def header(compiled):
             )
     lines += chain_header(compiled)
     if compiled.messages:
-        lines += ["", f"constexpr uint32_t kMessageWords = {MESSAGE_WORDS};"]
+        lines += ["", f"constexpr uint32_t kMessageWords = {line_words(compiled)};"]
     for cls, words in compiled.messages.items():
         lines += [f"// {cls}: a message's words (word 0 the runtime's mark)."]
         for word, index in words.items():
@@ -1572,6 +1573,39 @@ def dynamic_source(compiled):
         "}",
     ]
     return "\n".join(lines) + "\n"
+
+
+def own_kernels(compiled):
+    """Whether a class with a message loop has kernels of its own on every CPU: it has
+    handlers beside the loop, or tile work in it; else its loop is compute's alone and
+    the movers are the runtime's."""
+    loops = {compiled.dynamic, *compiled.folded}
+    return compiled.batch is not None or bool(set(compiled.handlers) - loops)
+
+
+def line_words(compiled):
+    """The words of the class's messages: the most of its km.Message classes."""
+    return max(cls.line_words for cls in compiled.message_classes.values())
+
+
+def message_needs(compiled):
+    """What the class's lines ask of `.dynamic(...)`: the options it has when they are
+    not given, and the least a given one may be."""
+    needs = {}
+    if compiled.messages:
+        needs["message_bytes"] = 4 * line_words(compiled)
+    bodies = max((c.body_bytes for c in compiled.message_classes.values()), default=0)
+    if bodies:
+        needs["body_bytes"] = bodies
+        if compiled.batch is not None:
+            needs["body_packet"] = compiled.batch[1]
+    if compiled.fetch_bytes:
+        needs |= {"fetch_pages": FETCH_PAGES, "fetch_bytes": compiled.fetch_bytes}
+    return needs
+
+
+# The L1 slots of a class's fetches when `.dynamic(fetch_pages=)` does not say.
+FETCH_PAGES = 8
 
 
 def runtime_kernels():

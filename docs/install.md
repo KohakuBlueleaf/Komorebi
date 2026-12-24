@@ -309,7 +309,8 @@ See [development](development.md#checks) for the full list.
 with what was written and with the other read. It prints a line with the wrong words of
 each read, the words the two reads differ in and the seconds, then a line for each DRAM
 bank with wrong words (page p lies in bank p % banks) and the wrong bits' counts. It
-exits 1 on any wrong word, saying to reset the card again and check again.
+exits 1 on any wrong word, saying how to reset this card (a Galaxy's chips only together)
+and to check again.
 
 ```
 kmr dram-check --card 0                    # 256 MiB
