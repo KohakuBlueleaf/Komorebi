@@ -48,20 +48,29 @@ def block_made(words, turn, data, made, staged):
     """Turn `turn` of a core, by its words: the block's tiles, from the tensor's."""
     plane = words[2] // (FACE * 2)  # in rows of a face, bfloat16
     first_read, reads, first_copy, copies = words[4 + RANKS + 4 * turn :][:4]
+    copies = np.reshape(words[first_copy : first_copy + 2 * copies], (-1, 2))
+    done = 0
     block = np.full((made * 4 * FACE, FACE), np.nan, np.float32)
     rows = np.full((max(staged, 1) * 4 * FACE, FACE), np.nan, np.float32)
-    for page, to in np.reshape(words[first_read : first_read + 2 * reads], (-1, 2)):
+    reads = np.reshape(words[first_read : first_read + 3 * reads], (-1, 3))
+    for page, to, ready in reads:
         if to & STAGED:
             to &= ~STAGED
             for face in range(4):
                 at = (to >> 16) * plane + (to & 0xFFFF) * ROWS
                 at += (face & 1) * plane + (face >> 1) * FACE
                 rows[at : at + FACE] = data[page][face * FACE : (face + 1) * FACE]
+            copied(block, rows, plane, copies[done:ready])
+            done = max(done, ready)
         else:
             block[to * 4 * FACE : (to + 1) * 4 * FACE] = data[page]
-    for where, source in np.reshape(
-        words[first_copy : first_copy + 2 * copies], (-1, 2)
-    ):
+    copied(block, rows, plane, copies[done:])
+    return block.reshape(made, 4 * FACE, FACE)
+
+
+def copied(block, rows, plane, copies):
+    """The copies made with the rows that are there (NaN: not yet)."""
+    for where, source in copies:
         to, count = where & 0xFFFF, where >> 16 & 31
         step = (source >> 20) - (4096 if source >> 31 else 0)
         for row in range(count):
@@ -69,4 +78,3 @@ def block_made(words, turn, data, made, staged):
                 at = (source & 0xFFFFF) + row * step + half * plane
                 value = 0.0 if where & ZEROS else rows[at]
                 block[to + row + half * FACE] = value
-    return block.reshape(made, 4 * FACE, FACE)
