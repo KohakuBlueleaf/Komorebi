@@ -99,6 +99,9 @@
 1 tests/hardware/host/session_cases.py load-busy
 1 tests/hardware/host/session_cases.py queued-split
 1 examples/16_two_programs/two_programs.py --phase live --cores 10 --switches 20
+1 examples/35_threads/lookup.py --ranks 12
+1 examples/35_threads/handlers.py
+1 examples/35_threads/selfplay.py --ranks 12 --frames 4 --check 8
 2 examples/01_mapcollect/as_class/islands_class.py --beside
 2 examples/02_merge_tree/islands.py --rounds 20
 2 examples/03_broadcast/islands.py

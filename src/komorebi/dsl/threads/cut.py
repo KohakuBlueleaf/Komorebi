@@ -73,6 +73,9 @@ class Thread(Function):
             for argument in self.definition.args.args[2:]
             if argument.arg not in set_here
         }  # the arguments every thread and every core has alike
+        self.parks = any(n.word and n.word.kind in ("wait", "ask") for n in self.nodes)
+        self.index_stays = self.index not in set_here
+        self.sends_in_order()
         self.why_moving = self.moving()
         self.cuts = self.cut()
 
@@ -346,6 +349,28 @@ class Thread(Function):
             ):
                 return static
 
+    def sends_in_order(self):
+        """Refuses a thread that sends, goes and sends again: the second value may be
+        there first. And one that waits when its index names another value."""
+        words = [node for node in self.nodes if node.word is not None]
+        for node in words:
+            if node.word.kind == "wait" and not self.index_stays:
+                self.refuse(
+                    node.statement,
+                    f"the thread is known by {self.index}, which another line sets",
+                    f"leave {self.index} as it is, and count in another name",
+                )
+        for go in (node for node in words if node.word.kind == "go"):
+            before = [n for n in words if n.word.kind == "send" and go in ways_on(n)]
+            after = [n for n in ways_on(go) if n.word and n.word.kind == "send"]
+            if before and after:
+                self.refuse(
+                    after[0].statement,
+                    f"the value sent at line {before[0].line}, before "
+                    f"{ast.unparse(go.word.call)}, may arrive after this one",
+                    "send both from one core, or ask for them",
+                )
+
     # the cuts
 
     def cut(self):
@@ -383,7 +408,9 @@ class Thread(Function):
 
     def kept(self, node, live):
         """The Locals of the names `live` at `node`'s word, but the arguments every core
-        has; each needs its type."""
+        has; each needs its type. A thread that waits is known by its index."""
+        if self.parks and self.index_stays:
+            live = live | {self.index}
         state = sorted(
             (self.locals[name] for name in live - self.same),
             key=lambda each: (each.line, each.name),
@@ -446,6 +473,17 @@ class Thread(Function):
                 return after.line
             queue += [] if name in after.defs else after.next
         return node.line
+
+
+def ways_on(node):
+    """Every node the thread may come to after `node`."""
+    seen, queue = set(), list(node.next)
+    while queue:
+        after = queue.pop()
+        if after not in seen:
+            seen.add(after)
+            queue += after.next
+    return seen
 
 
 def place_key(name, index):

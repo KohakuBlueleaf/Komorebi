@@ -187,6 +187,11 @@ class Function:
     def refuse(self, node, why, instead):
         refuse(self.where, node, why, instead)
 
+    def element(self, node):
+        """(state, index) of an element of the program's state; None in a held object's
+        method, whose self is the object."""
+        return element(self.owner, node) if self.me is None else None
+
     # the graph
 
     def arguments(self):
@@ -460,7 +465,7 @@ class Function:
         float, a part of an element and an element of everywhere are values."""
         if isinstance(value, ast.Name) and value.id in self.locals:
             return self.locals[value.id].place, self.locals[value.id].home
-        found = element(self.owner, value)
+        found = self.element(value)
         if (
             found is None
             or self.owner.placed[found[0]].kind == "everywhere"
@@ -552,7 +557,7 @@ class Function:
         many = isinstance(s, ast.Assign) and len(s.targets) > 1
         if not isinstance(kind, Array | Object | Tiles) or (local.place and not many):
             return
-        found = element(self.owner, value)
+        found = self.element(value)
         source = self.locals.get(value.id) if isinstance(value, ast.Name) else None
         if isinstance(kind, Object):
             if many or not isinstance(value, ast.Call):
@@ -631,7 +636,7 @@ class Function:
             return
         changing = {self.locals[n].home for n in poked(node.statement) & self.stored}
         for item in ast.walk(node.statement):
-            found = element(self.owner, item)
+            found = self.element(item)
             if found is None:
                 continue
             if isinstance(item.ctx, ast.Store) or any(

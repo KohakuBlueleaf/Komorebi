@@ -227,3 +227,162 @@ def test_where_python_would_raise_the_run_does(tmp_path, thread, n, error, said)
     with pytest.raises(error) as raised:
         on_ranks(tmp_path, Faults, thread, count, n, ranks=1)
     assert said in str(raised.value) and "test_ranks.py, line " in str(raised.value)
+
+
+class Counter:
+    seen: km.Words[5]
+    count: km.u32
+    sum: km.fp32
+
+    def __init__(self, start: km.u32):
+        self.count = start
+
+    def note(self, value: km.u32) -> km.u32:
+        self.seen[self.count % 5] = value
+        self.count += 1
+        return self.seen[(self.count + 2) % 5]
+
+    def add(self, value: km.fp32):
+        self.sum += value
+
+
+class Asks(km.Program):
+    left: km.Home[km.u32, N] = km.home(merge=km.add)
+    log: km.Home[km.u32, N] = km.home(merge=km.store)
+    sums: km.Home[km.fp32, N]
+    scale: km.Everywhere[km.fp32, 7]
+
+    def think(self, x: km.u32) -> km.u32:
+        return x * 3 + 1
+
+    def weigh(self, pair: km.Words[2], by: km.fp32) -> km.fp32:
+        return pair[0] * self.scale[pair[1] % 7] + by
+
+    @km.thread
+    def take(self, i: km.u32):
+        km.go(self.left[i])
+        old = self.left[i]
+        self.left[i] = old - 1
+        answer: km.u32 = km.ask(self.think[i + 5], old)
+        km.emit(self.log[i], old + answer)
+
+    @km.thread
+    def holds(self, i: km.u32, turns: km.u32):
+        held: km.Held[Counter] = Counter(i)
+        last = 0
+        for turn in range(turns):
+            seen = held.note(turn * i)
+            worth: km.fp32 = km.ask(
+                self.weigh[i + turn * 7], km.Words[2](seen % 100, turn), 0.5
+            )
+            held.add(worth)
+            km.emit(self.left[(i + turn) % N], held.count)
+            last += km.ask(self.think[turn], last % 50)
+        km.emit(self.log[i], last)
+        km.emit(self.sums[i], held.sum)
+
+
+SCALE_TABLE = np.arange(7) * 0.25
+
+
+def test_the_word_read_before_an_ask_is_the_one_used_after(tmp_path):
+    same(
+        tmp_path, Asks, "take", N, runs=EVERY, left=np.arange(N) + 7, scale=SCALE_TABLE
+    )
+
+
+def test_a_thread_keeps_its_object_while_others_answer(tmp_path):
+    """One frame, or many: the same values, whoever waits meanwhile."""
+    runs = (
+        {"ranks": 1},
+        {"ranks": 3, "frames": 1, "quota": 4},
+        {"ranks": 3, "frames": 8, "quota": 5, "seed": 4},
+        {"ranks": 11, "frames": 3, "quota": 4, "seed": 5},
+    )
+    same(tmp_path, Asks, "holds", N, 9, runs=runs, scale=SCALE_TABLE)
+
+
+class Meets(km.Program):
+    out: km.Home[km.u32, N * 4] = km.home(merge=km.add)
+    total: km.Home[km.fp32, 1]
+
+    @km.thread
+    def gives(self, i: km.u32, n: km.u32):
+        km.send(self.takes[(i + 3) % n], i * 7)
+        km.send(self.takes[(i + 3) % n], i + 1)
+        km.emit(self.out[i], 1)
+
+    @km.thread
+    def takes(self, i: km.u32, n: km.u32):
+        first: km.u32 = km.wait(self.gives[(i + n - 3) % n])
+        km.go(self.out[n - 1 - i])
+        self.out[n - 1 - i] += first
+        second: km.u32 = km.wait(self.gives[(i + n - 3) % n])
+        km.emit(self.out[i], first * second)
+
+    @km.thread
+    def adds(self, j: km.u32, n: km.u32):
+        part: km.fp32 = j * 0.5
+        step = 1
+        while step < n:
+            if j & step:
+                km.send(self.adds[j - step], part)
+                return
+            if j + step < n:
+                part += km.wait(self.adds[j + step])
+            step *= 2
+        km.emit(self.total[0], part)
+
+
+def test_values_sent_meet_the_threads_that_wait(tmp_path):
+    runs = (
+        {"ranks": 1, "frames": N * 4, "slots": 200},
+        {"ranks": 3, "quota": 4, "frames": N * 2, "slots": 99},
+        {"ranks": 7, "seed": 3, "frames": 14},
+        {"ranks": 40, "seed": 8, "quota": 4, "frames": 3},
+    )
+    same(tmp_path, Meets, ["gives", "takes"], N * 4, N * 4, runs=runs)
+
+
+def test_a_tree_of_threads_adds_up(tmp_path):
+    runs = ({"ranks": 1, "frames": 60}, {"ranks": 9, "frames": 6, "quota": 4})
+    same(tmp_path, Meets, "adds", 53, 53, runs=runs)
+
+
+class Quiet(km.Program):
+    out: km.Home[km.u32, N]
+
+    @km.thread
+    def takes(self, i: km.u32, n: km.u32):
+        got: km.u32 = km.wait(self.gives[i])
+        km.emit(self.out[i], got)
+
+    @km.thread
+    def gives(self, i: km.u32, n: km.u32):
+        if i != n:
+            km.send(self.takes[i], i)
+
+
+def test_a_quiet_end_names_who_waits_for_what(tmp_path):
+    with pytest.raises(km.ProgramError) as quiet:
+        on_ranks(tmp_path, Quiet, ["takes", "gives"], 9, 4, ranks=2)
+    line = "takes, line {}, `km.wait(self.gives[i])`"
+    assert "1 of 18 threads have not ended; 1 wait for a value" in str(quiet.value)
+    assert "thread 4 of takes, line " in str(quiet.value)
+    assert line.partition("{}")[2] in str(quiet.value)
+
+
+def test_a_quiet_end_for_want_of_frames_says_how_many(tmp_path):
+    """Every thread of the tree but the leaves waits: one frame a rank is too few."""
+    with pytest.raises(km.ProgramError, match="frames=1, and 27 is enough for all"):
+        on_ranks(tmp_path, Meets, "adds", 53, 53, ranks=2, frames=1)
+
+
+def test_a_value_nobody_waits_for_is_told(tmp_path):
+    with pytest.raises(km.ProgramError, match="9 value.s. were sent to threads that"):
+        on_ranks(tmp_path, Quiet, "gives", 9, 20, ranks=2)
+
+
+def test_a_full_box_says_what_to_give(tmp_path):
+    with pytest.raises(km.ProgramError, match="with more, slots="):
+        on_ranks(tmp_path, Quiet, "gives", 9, 20, ranks=2, slots=3)

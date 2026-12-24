@@ -135,8 +135,9 @@ with km.Session() as session:
     totals = program.totals.read()
 ```
 
-`run` starts threads 0 to count - 1, returns when every one has ended, and raises if one
-has not. A state is an attribute: `read()` and `write(array)` between two runs, shaped
+`run` starts threads 0 to count - 1 of a thread method, or of each of a list of them
+(`program.run([Net.gives, Net.takes], 96)`), and returns when every one has ended. After
+it `program.busy` is the share of the run each core worked on threads. A state is an attribute: `read()` and `write(array)` between two runs, shaped
 as its count and then its array's elements.
 
 | Keyword of the make | What it is |
@@ -147,12 +148,30 @@ as its count and then its array's elements.
 | `place` | `{"totals": km.cyclic}`: where each index lives |
 | `copies` | `{"table": 4}`: how many groups of cores each hold a `km.Copies` whole |
 | `live` | the messages alive at once over all cores (default 16384) |
+| `frames` | the threads that may stand at a `wait` or an `ask` on one core at once (default 8) |
+| `slots` | the values sent that may wait on one core for their threads, and threads for theirs (default 64) |
 | `deadline` | seconds a run may take |
 
 A moving thread runs on its core's pack CPU, compiled from its lines: a `go` to a core's
 own index costs a test, one to another core a message of 64 to 256 bytes. Thread i starts
-on rank i mod the ranks, as soon as that rank may send. Threads that wait, ask, send or
-work on tiles have a report but are not lowered yet.
+on rank i mod the ranks, as soon as that rank may send. `km.ask(self.f[i], x)` runs f on
+rank i mod the ranks. Threads that work on tiles or ask a `km.batch` method have a report
+but are not lowered yet.
+
+A thread at a `wait` or an `ask` keeps its state in a **frame** of its core's L1, with its
+held objects, which are never copied; its core goes on with other threads. A thread that
+waits, asks or holds an object starts when a frame is free. More frames fill a core's
+time ([self-play](../../examples/35_threads/README.md#measured): 42 % busy with one game
+a core, 84 % with eight) and cost L1.
+
+A value sent and the `wait` for it meet on the receiver's rank, whichever is there first;
+values of one thread to another arrive in the order they were sent. When every core is
+quiet and a thread has not ended, `run` raises and says who waits for what:
+
+```text
+ProgramError: Net: the cores are quiet, and 1 of 18 threads have not ended; 1 wait for a
+value nobody gave: thread 4 of takes, line 357, `km.wait(self.gives[i])`
+```
 
 What Python would raise ends the run with the same error at the same line, from the
 core: an index out of range is an `IndexError`, a word divided by zero a
@@ -178,6 +197,7 @@ Each refusal names the line, the cause and what to write instead.
 | a line of a home's array set while a typed copy of it is still read | the same |
 | a held object or tiles read after a go | finish with it first, or take out what is needed; or ask and stay |
 | more than 252 B over a go | keep the large value in a home and go to it |
+| a `send`, a `go`, then a `send` | send both from one core, or ask: the second may arrive first |
 | a word made negative, `-x` or `x + -1` | `0 - x` for its wrapped value, `x - 1`, or a float |
 | a float given to a word | `int(...)`, or make the word a `km.fp32` |
 | `a or b` taken for a value | `a if a != 0 else b` |

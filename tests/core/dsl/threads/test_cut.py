@@ -1,11 +1,16 @@
 """The cut of a thread: what is live over each stop, through loops, branches and names
 set again; which threads are pinned (no card)."""
 
+import importlib
+from pathlib import Path
+
 import pytest
 from cut_fixture import cuts, line_of
 
 import komorebi as km
 from komorebi.dsl.threads.cut import cut_class
+
+EXAMPLES = Path(__file__).resolve().parents[4] / "examples" / "35_threads"
 
 
 class State:
@@ -329,3 +334,26 @@ def test_a_thread_its_data_lead_is_moving(cls, why):
         else why
     )
     assert why in cut_class(cls)["t"].why_moving
+
+
+@pytest.mark.parametrize(
+    "example, kinds",
+    [
+        ("lookup", ["moving"]),
+        ("handlers", ["moving"]),
+        ("selfplay", ["moving"]),
+        ("path", ["moving"]),
+        ("tile", ["moving", "moving"]),
+        ("product", ["pinned"]),
+    ],
+)
+def test_the_examples_are_cut(example, kinds, monkeypatch):
+    monkeypatch.syspath_prepend(str(EXAMPLES))
+    module = importlib.import_module(example)
+    program = next(
+        each
+        for each in vars(module).values()
+        if isinstance(each, type) and issubclass(each, km.Program)
+    )
+    heads = [line for line in program.report().splitlines() if line[0] != " "]
+    assert [head.split("): ")[1].split()[0].strip(",") for head in heads] == kinds

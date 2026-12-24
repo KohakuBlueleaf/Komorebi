@@ -387,6 +387,30 @@ class Power(Lines):
         km.emit(self.keys[0], key**2)  # here
 
 
+class SendsAcross(Lines):
+    @km.thread
+    def t(self, key: km.u32):
+        km.send(self.t[key + 1], 1)
+        km.go(self.keys[key])
+        km.send(self.t[key + 1], 2)  # here
+
+
+class IndexSet(Lines):
+    @km.thread
+    def t(self, key: km.u32):
+        key += 1
+        found: km.u32 = km.wait(self.t[key])  # here
+        km.emit(self.keys[0], found)
+
+
+class TwoKinds(Lines):
+    @km.thread
+    def t(self, key: km.u32):
+        km.send(self.t[key + 1], 0.5)
+        found: km.u32 = km.wait(self.t[key - 1])  # here
+        km.emit(self.keys[0], found)
+
+
 REFUSED = [
     (
         ViewAfterGo,
@@ -426,6 +450,9 @@ REFUSED = [
     (TurnSet, "the loop's i is set again in its body", "another name"),
     (Returns, "a thread has no caller", "km.emit(self.X[i], value)"),
     (StreamHeld, "is inside the loop of line", "loop over a range"),
+    (SendsAcross, "may arrive after this one", "send both from one core"),
+    (IndexSet, "the thread is known by key", "count in another name"),
+    (TwoKinds, "gives t a km.fp32 at line", "use one type"),
     (NoIndex, "first parameter is its own index", "i: km.u32"),
     (Negative, "is no 32-bit word", "x - 1 for x + -1"),
     (Signed, "a word has no sign", "write 0 - x"),

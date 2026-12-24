@@ -10,6 +10,10 @@
 namespace km {
     constexpr uint32_t kWhereMessagesFault = 101;
 
+    inline uint32_t wall() {
+        return 0;
+    }
+
     struct Message {
         uint32_t handler;
         uint32_t words[64];
@@ -112,7 +116,7 @@ static uint32_t next(FILE* file) {
 // it.
 int main(int, char** argv) {
     FILE* in = std::fopen(argv[1], "rb");
-    const uint32_t ranks = next(in), quota = next(in), method = next(in);
+    const uint32_t ranks = next(in), quota = next(in);
     km::Messages::kWords = next(in);
     std::mt19937 random(next(in));
     std::vector<uint32_t> args(next(in));
@@ -128,7 +132,14 @@ int main(int, char** argv) {
     }
     std::fclose(in);
     km::queues.resize(ranks);
-    std::vector<uint32_t> status(4 * ranks);
+    using Layout = km_program::Program;
+    const uint32_t frame_words = Layout::kLayout.frames * Layout::kLayout.frame_words;
+    const uint32_t slot_words = (
+        km::kBoxHead + km::most<uint32_t>(Layout::kLayout.value_words, 2)
+    );
+    std::vector<uint32_t> status(km::kThreadsStatusWords * ranks),
+        frames((frame_words + 1) * ranks);
+    std::vector<uint32_t> box((Layout::kLayout.slots * slot_words + 1) * ranks);
     std::deque<km::Messages> messages;
     std::deque<km::ThreadsRun<km_program::Program>> runs;
     const auto bind = [&](uint32_t rank) {
@@ -142,7 +153,12 @@ int main(int, char** argv) {
     };
     for (uint32_t rank = 0; rank < ranks; rank++) {
         messages.emplace_back(rank, quota);
-        runs.emplace_back(messages.back(), &status[4 * rank], method, args.data());
+        const km::ThreadMemory memory = {
+            &status[km::kThreadsStatusWords * rank],
+            &frames[rank * (frames.size() / ranks)],
+            &box[rank * (box.size() / ranks)]
+        };
+        runs.emplace_back(messages.back(), memory, args.data());
     }
     for (uint32_t rank = 0; rank < ranks; rank++) {
         bind(rank);
@@ -180,6 +196,7 @@ int main(int, char** argv) {
     for (const std::vector<uint32_t>& row : rows) {
         std::fwrite(row.data(), 4, row.size(), out);
     }
+    std::fwrite(frames.data(), 4, frames.size(), out);
     std::fclose(out);
     std::printf("sent %llu\n", static_cast<unsigned long long>(km::sent));
     return 0;
