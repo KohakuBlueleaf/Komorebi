@@ -57,9 +57,12 @@ namespace km {
     constexpr uint32_t kCbMessagesIn = 26;
     constexpr uint32_t kCbMessagesOut = 27;
     constexpr uint32_t kCbMessagesFetch = 28;
-    constexpr uint32_t kMessagesPacket = 32;  // messages of a packet, at most
-    constexpr uint32_t kMessagesLooks = 8;    // looks for a message a look for the end
-    constexpr uint32_t kMessagesPackets = 2;  // packets compute has, at most
+    constexpr uint32_t kMessagesPacket = 32;      // messages of a packet, at most
+    constexpr uint32_t kMessagesPackets = 2;      // packets compute has, at most
+    constexpr uint32_t kMessagesOutPages = 128;   // outgoing messages, at most
+    constexpr uint32_t kMessagesOutBytes = 8192;  // of them, but 64 messages at least
+    constexpr uint32_t kMessagesLooks = 8;  // looks for a message a look for the end
+    constexpr uint32_t kMessagesOutNone = 0xFF;  // no page of them
     constexpr uint32_t kMessagesPageMessages = 32;  // messages of a DRAM page of a queue
     // A packet: its header (word 0 the count), the L1 address of each message, then
     // room for those that do not lie in L1 already (a DRAM read lands 64-byte aligned).
@@ -971,10 +974,10 @@ namespace km {
             );
         };
         bool idle_shown = false, busy = true, armed = false, queue_turn = false;
-        uint32_t open = 0;  // messages in the packet at the page, not compute's yet
-        uint32_t looks = 0;
+        uint32_t open = 0;   // messages in the packet at the page, not compute's yet
+        uint32_t looks = 0;  // in a row, that found no message
         uint32_t key[2] = {0, 0};
-        uint64_t since = 0, waiting_from = 0, held_from = 0;
+        uint64_t quiet_from = 0, waiting_from = 0, held_from = 0;
 
         // One 16-byte store of {run, state, sent, consumed} at the submitter.
         auto status = [&](uint32_t state, uint32_t sent, uint32_t consumed) {
@@ -1094,8 +1097,11 @@ namespace km {
                 break;
             }
             if (!waiting()) {
+                if (looks == 0) {
+                    quiet_from = wall64();
+                }
                 if (++looks % kMessagesLooks != 0) {
-                    continue;  // a message is looked for more often than the end
+                    continue;
                 }
                 slots.settle(reader);
                 if (open != 0) {
@@ -1113,6 +1119,7 @@ namespace km {
                 uint32_t first_sample[2];
                 if (!busy || !sample(first_sample)) {
                     armed = false;
+                    looks = 0;  // it is quiet from the next look on, at the earliest
                     continue;
                 }
                 const uint32_t sent = messages[KM_MESSAGES_SENT / 4];
@@ -1136,10 +1143,9 @@ namespace km {
                     armed = true;
                     key[0] = first_sample[0];
                     key[1] = first_sample[1];
-                    since = wall64();
                     continue;
                 }
-                if (wall64() - since < messages_arguments.idle) {
+                if (wall64() - quiet_from < messages_arguments.idle) {
                     continue;
                 }
 #if defined(KM_MESSAGES_FETCH)
@@ -1158,6 +1164,7 @@ namespace km {
             }
             busy = true;
             armed = false;
+            looks = 0;
             if (idle_shown) {  // busy has landed before the first message is taken
                 if (!status(KM_MESSAGES_BUSY, 0, 0)) {
                     where = kWhereMessagesLine;
@@ -1295,7 +1302,8 @@ namespace km {
                 }
                 continue;
             }
-            // The slots and the queue take turns while both have messages.
+            // The slots first, then the queue fills the packet up; the queue alone
+            // every other time, so neither keeps the other waiting.
             queue_turn = *queued != head && !queue_turn;
             if (!queue_turn) {
                 Given& now = given[pushed % kMessagesPackets];
@@ -1304,6 +1312,11 @@ namespace km {
                 );
                 now.count += taken;
                 open += taken;
+            }
+            if (
+                *queued == head || open == packet ||
+                (!KM_MFULL() && open != 0 && pushed == left)  // compute has none
+            ) {
                 if (!KM_MFULL() && open != 0 && !push(page, open)) {
                     break;
                 }
@@ -1355,6 +1368,9 @@ namespace km {
                 } else if (now - waiting_from > wait) {
                     where = kWhereMessagesGap;
                     break;
+                }
+                if (!KM_MFULL() && open != 0 && !push(page, open)) {
+                    break;  // the slots' messages do not wait for it
                 }
                 continue;
             }
@@ -1466,6 +1482,95 @@ namespace km {
         }
     };
 
+    // The outgoing pages a writer has seen and not taken, oldest first, those for one
+    // receiver linked: in this CPU's own memory, so none is looked at twice in L1.
+    class OutLines {
+    public:
+        // From page `first` on, of `pages` pages that go round.
+        OutLines(uint32_t first, uint32_t pages) :
+            first_(first), end_(first), pages_(pages) {
+            for (uint8_t& last : last_) {
+                last = kMessagesOutNone;
+            }
+        }
+
+        uint32_t count() const {
+            return count_;
+        }
+
+        bool empty() const {
+            return count_ == 0;
+        }
+
+        uint32_t first() const {
+            return first_;
+        }
+
+        // The page the next add() is for.
+        uint32_t end() const {
+            return end_;
+        }
+
+        // The page at end(), for `receiver` (KM_CORES_MAX or above: linked to none).
+        void add(uint32_t receiver) {
+            const uint32_t page = end_;
+            receiver_[page] = receiver < KM_CORES_MAX ? receiver : kMessagesOutNone;
+            next_[page] = kMessagesOutNone;
+            gone_[page] = false;
+            if (receiver < KM_CORES_MAX) {
+                if (last_[receiver] != kMessagesOutNone) {
+                    next_[last_[receiver]] = page;
+                }
+                last_[receiver] = page;
+            }
+            end_ = after(end_);
+            count_++;
+        }
+
+        // Takes the first page; returns the next one for its receiver, or
+        // kMessagesOutNone.
+        uint32_t take() {
+            const uint32_t page = first_;
+            first_ = after(first_);
+            count_--;
+            return unlink(page);
+        }
+
+        // Takes page `page`, a take()'s answer, before its turn; returns as take().
+        uint32_t take_ahead(uint32_t page) {
+            gone_[page] = true;
+            return unlink(page);
+        }
+
+        // Leaves the first page behind if it was taken before its turn.
+        bool skip() {
+            if (count_ == 0 || !gone_[first_]) {
+                return false;
+            }
+            first_ = after(first_);
+            count_--;
+            return true;
+        }
+
+    private:
+        uint32_t after(uint32_t page) const {
+            return page + 1 < pages_ ? page + 1 : 0;
+        }
+
+        uint32_t unlink(uint32_t page) {
+            const uint32_t receiver = receiver_[page];
+            if (receiver != kMessagesOutNone && last_[receiver] == page) {
+                last_[receiver] = kMessagesOutNone;
+            }
+            return next_[page];
+        }
+
+        uint32_t first_, end_, pages_, count_ = 0;
+        uint8_t last_[KM_CORES_MAX];  // a receiver: its newest page
+        uint8_t receiver_[kMessagesOutPages], next_[kMessagesOutPages];
+        bool gone_[kMessagesOutPages];
+    };
+
     // Generic writer: each message into its receiver's next free slot; without one into
     // that core's queue in DRAM; another island's to `away`. True: ended.
     template <typename WriterType, typename Away = LocalOnly>
@@ -1521,6 +1626,13 @@ namespace km {
         const uint64_t wait = static_cast<uint64_t>(arguments.wait_limit) << 10;
         uint64_t moved = wall64();  // when a group last landed, or none was out
         const uint32_t out_end = get_local_cb_interface(kCbMessagesOut).fifo_limit;
+        const uint32_t out_base = (
+            out_end - get_local_cb_interface(kCbMessagesOut).fifo_size
+        );
+        const uint32_t out_pages = (out_end - out_base) / message_bytes;
+        auto out_page = [&](uint32_t place) {
+            return out_base + place * message_bytes;
+        };
         // `pages` outgoing pages back to compute; the buffer's pointer goes round only
         // from its very end.
         auto free_pages = [&](uint32_t pages) {
@@ -1564,12 +1676,12 @@ namespace km {
             }
             return true;
         };
-        // `lines` outgoing pages from `source` on into `destination`'s queue, the last
-        // one with its body: one add on a counter tile reserves their positions.
+        // The outgoing pages `places` into `destination`'s queue, the first with its
+        // body: one add on a counter tile reserves their positions.
         uint32_t ready = 0;  // counter tiles seen READY for this run, a bit each
         auto queue_lines = [&](
             uint32_t destination,
-            uint32_t source,
+            const uint8_t* places,
             uint32_t lines,
             uint32_t body,
             uint32_t body_bytes
@@ -1646,28 +1758,31 @@ namespace km {
                 noc_async_write(
                     body,
                     body_addresses.get_noc_addr(messages_body_page(
-                        destination, first_position + lines - 1, messages_arguments.cap
+                        destination, first_position, messages_arguments.cap
                     )),
                     messages_body_lines(body_bytes)
                 );
             }
             for (uint32_t line = 0; line < lines; line++) {
-                *message_mark_half(
-                    source + line * message_bytes
-                ) = (line == 0 ? 0 : marks(line));
+                *message_mark_half(out_page(places[line])) = line == 0 ? 0
+                                                                       : marks(line);
             }
             invalidate_l1_cache();  // a fence: the NoC reads the stored words
-            for (uint32_t line = 0; line < lines;) {
+            for (uint32_t line = 0; line < lines;) {  // neighbours in one write
                 const uint32_t at = (first_position + line) & mask;
-                uint32_t chunk = kMessagesPageMessages - at % kMessagesPageMessages;
-                chunk = chunk < lines - line ? chunk : lines - line;
+                uint32_t most = kMessagesPageMessages - at % kMessagesPageMessages;
+                most = most < lines - line ? most : lines - line;
+                uint32_t chunk = 1;
+                while (chunk < most && places[line + chunk] == places[line] + chunk) {
+                    chunk++;
+                }
                 noc_async_write(
-                    source + line * message_bytes, queue_noc(at), chunk * message_bytes
+                    out_page(places[line]), queue_noc(at), chunk * message_bytes
                 );
                 line += chunk;
             }
             slots.commit(
-                source,
+                out_page(places[0]),
                 queue_noc(first_position & mask),
                 marks(0),
                 x280 ? 0 : messages_bell(writer, destination),
@@ -1753,20 +1868,45 @@ namespace km {
                 : static_cast<uint64_t>(arguments.idle_limit) << 10
         );
         uint64_t quiet_from = wall64();
+        OutLines waiting(
+            (get_read_ptr(kCbMessagesOut) - out_base) / message_bytes, out_pages
+        );
+        uint32_t quiet_taken = 0;
+        uint32_t turns = 0;  // lines to take before the next look at what has landed
         for (uint32_t loop = 0; where == 0 && !ended; loop++) {
             invalidate_l1_cache();
-            if (writer.stop()) {
-                where = kWhereMessagesStopped;
-                break;
-            }
-            settle();
-            if (!slots.open()) {  // the oldest group lands first
-                if (wall64() - moved > wait) {
-                    where = kWhereMessagesFlush;
+            if (turns == 0 || waiting.empty() || !slots.open()) {
+                turns = 0;
+                if (writer.stop()) {
+                    where = kWhereMessagesStopped;
+                    break;
                 }
-                continue;
+                settle();
+                if (!slots.open()) {  // the oldest group lands first
+                    if (wall64() - moved > wait) {
+                        where = kWhereMessagesFlush;
+                    }
+                    continue;
+                }
+                const uint16_t there = (
+                    *get_cb_tiles_received_ptr(kCbMessagesOut) -
+                    *get_cb_tiles_acked_ptr(kCbMessagesOut)
+                );
+                while (slots.pages() + waiting.count() < there) {
+                    const uint32_t word = l1(out_page(waiting.end()))[0];
+                    waiting.add(
+                        (word & kMessagesOutDirect) != 0
+                            ? KM_CORES_MAX
+                            : (word & kMessagesOutDestination) - offset
+                    );
+                }
+                turns = kSlotsGroupLines;
             }
-            if (!cb_pages_available_at_front(kCbMessagesOut, slots.pages() + 1)) {
+            while (waiting.skip()) {  // it went with an earlier one's queue lines
+                slots.page();
+                taken++;
+            }
+            if (waiting.empty()) {
                 KM_MSTAMP(if (empty_from == 0) { empty_from = wall() | 1; });
                 slots.close();  // nothing more to wait for
                 const uint32_t next_flag = (
@@ -1778,6 +1918,10 @@ namespace km {
                     flag = next_flag;
                     writer_flags[1] = next_flag;
                 }
+                if (quiet_taken != taken) {
+                    quiet_taken = taken;
+                    quiet_from = wall64();
+                }
                 if ((loop & 15) == 15) {
                     if (wall64() - moved > wait) {
                         where = kWhereMessagesFlush;
@@ -1787,17 +1931,13 @@ namespace km {
                 }
                 continue;
             }
-            quiet_from = wall64();
+            turns--;
             KM_MSTAMP(if (empty_from != 0) {
                 messages_stamp(stamps, kStampOutEmpty, wall() - empty_from);
                 empty_from = 0;
             });
-            uint32_t source = (
-                get_read_ptr(kCbMessagesOut) + slots.pages() * message_bytes
-            );
-            source -= (
-                source >= out_end ? get_local_cb_interface(kCbMessagesOut).fifo_size : 0
-            );
+            const uint32_t place = waiting.first();
+            const uint32_t source = out_page(place);
             const uint32_t outgoing = l1(source)[0];
             if (outgoing == kMessagesEnd) {
                 ended = settle_all();
@@ -1806,6 +1946,8 @@ namespace km {
                 }
                 break;
             }
+            uint8_t places[kMessagesPacket] = {static_cast<uint8_t>(place)};
+            uint32_t behind = waiting.take();  // the next line for the same rank
             taken++;
             flag = taken;
             writer_flags[1] = taken;
@@ -1878,21 +2020,16 @@ namespace km {
                 slots.line(writer, destination, source);
                 continue;
             }
-            // The lines behind it for the same rank go with it, one reservation.
+            // Every waiting line for the same rank goes with it, one reservation.
             uint32_t lines = 1;
             while (
-                messages_arguments.body_bytes == 0 && lines < kMessagesPacket &&
-                source + lines * message_bytes < out_end &&
-                cb_pages_available_at_front(
-                    kCbMessagesOut, slots.pages() + lines + 1
-                ) &&
-                ((l1(source + lines * message_bytes)[0] ^ outgoing) & kMessagesOutTo) ==
-                    0
+                messages_arguments.body_bytes == 0 && behind != kMessagesOutNone &&
+                lines < kMessagesPacket
             ) {
-                lines++;
+                places[lines++] = behind;
+                behind = waiting.take_ahead(behind);
             }
-            taken += lines - 1;
-            if (!queue_lines(destination, source, lines, body, body_bytes)) {
+            if (!queue_lines(destination, places, lines, body, body_bytes)) {
                 break;
             }
         }

@@ -46,6 +46,7 @@ def test_a_hand_overlay_and_the_refusals(tmp_path):
 class Recipe:
     target: str
     elf: object
+    compiler: tuple = ("g++",)
 
     def provided(self):
         return ""

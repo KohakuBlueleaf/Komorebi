@@ -520,6 +520,37 @@ def compiled_with(program, thread, parts, where, programs=()):
         )
         return
     tensix.refuse_x280_image(tree, f"make of {where}")  # before any X280 build
+    sources = thread.source_paths()
+    errors = []
+
+    def checked():
+        """The C compiled alone, so that its errors are said with the header's names;
+        after any, no image is built."""
+        errors.extend(syntax_errors(thread, tree, programs))
+        return not errors
+
+    image = native.thread_image(thread, tree, programs, check=checked)
+    if errors and not programs and others_named(errors, parts):
+        program.log(
+            f"  thread on cluster {thread.cluster}: names {others_named(errors, parts)}"
+            ", not of this program: built at a load of several programs"
+        )
+        return
+    if errors:
+        header = made_name(parts)
+        lines = [f"  {line}" for line in errors[:12]] + hints(errors, parts, thread)
+        raise ProgramError(
+            f"{where}: the thread's C does not build with {header}:\n"
+            + "\n".join(lines)
+        )
+    program.log(
+        f"  thread on cluster {thread.cluster}: {', '.join(s.name for s in sources)} "
+        f"built with {made_name(parts)} ({image.stat().st_size} B)"
+    )
+
+
+def syntax_errors(thread, tree, programs):
+    """The compiler's error lines of the thread's sources, each checked alone."""
     includes = [native.kmx_directory(), *native.includes(), *map(Path, thread.includes)]
     defines = [f"{k}={v}" for k, v in sorted(thread.all_defines(programs).items())]
     sources = thread.source_paths()
@@ -534,24 +565,7 @@ def compiled_with(program, thread, parts, where, programs=()):
             if done.returncode:
                 said = done.stderr.splitlines()
                 errors += [line for line in said if ": error:" in line] or said[-3:]
-    if errors and not programs and others_named(errors, parts):
-        program.log(
-            f"  thread on cluster {thread.cluster}: names {others_named(errors, parts)}"
-            ", not of this program: built at a load of several programs"
-        )
-        return
-    if errors:
-        header = made_name(parts)
-        lines = [f"  {line}" for line in errors[:12]] + hints(errors, parts, thread)
-        raise ProgramError(
-            f"{where}: the thread's C does not build with {header}:\n"
-            + "\n".join(lines)
-        )
-    image = native.thread_image(thread, tree, programs)
-    program.log(
-        f"  thread on cluster {thread.cluster}: {', '.join(s.name for s in sources)} "
-        f"built with {made_name(parts)} ({image.stat().st_size} B)"
-    )
+    return errors
 
 
 def others_named(errors, parts):

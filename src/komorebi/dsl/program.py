@@ -3,6 +3,7 @@
 the sizes printed, and the made object is a Program of those files.
 """
 
+import contextlib
 import hashlib
 import re
 from dataclasses import dataclass
@@ -11,6 +12,7 @@ from types import MappingProxyType
 
 from komorebi import _env, abi, formats
 from komorebi.chain import calls as kc
+from komorebi.device import extents
 from komorebi.dsl import compiler, first_use, padding
 from komorebi.dsl.chain import chain_calls
 from komorebi.dsl.compile import shared
@@ -242,12 +244,14 @@ def make(
     that fits the indices and the L1 (komorebi.dsl.compile.shared)."""
     given = {k: v for k, v in locals().items() if k not in ("self", "tensors")}
     self.tried_compiled, self.third_way = None, None
-    shared.attempted(
-        type(self).__name__,
-        lambda step: make_at(self, step, **given, **tensors),
-        lambda: self.third_way,
-        lambda: self.tried_compiled,
-    )
+    # with a session the L1 table is asked for twice, each time of the live tensors
+    with contextlib.nullcontext() if session is None else extents.collected():
+        shared.attempted(
+            type(self).__name__,
+            lambda step: make_at(self, step, **given, **tensors),
+            lambda: self.third_way,
+            lambda: self.tried_compiled,
+        )
 
 
 def make_at(

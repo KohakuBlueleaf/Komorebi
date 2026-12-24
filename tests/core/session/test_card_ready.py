@@ -60,7 +60,7 @@ def test_a_live_card_reads_ready(driver):
         "19.13.1.0",
         "800",
     )
-    assert state["heartbeat"] == ("100", "103") and driver.waits == [0.3]
+    assert state["heartbeat"] == ("100", "103") and driver.waits == [0.01]  # moved
     assert state["entry"] and state["node_exists"] and state["missing"] == []
     assert state["holder"] is None and process.card_problems(state) == []
 
@@ -87,7 +87,7 @@ def test_a_missing_file_is_reported_missing_never_guessed(driver):
 def test_a_missing_card_and_a_missing_node(driver):
     driver.live.append(fake_card(driver.root, 0, node=False))
     states = process.card_states([0, 3])
-    assert driver.waits == [0.3]  # one wait for every card
+    assert driver.waits == [0.01]  # one wait for every card
     assert process.card_problems(states[0]) == [
         f"its device node {driver.root / 'dev' / '0'} is missing"
     ]
@@ -117,7 +117,7 @@ def test_the_preflight_refuses_a_card_not_ready_and_waits_once_a_card(driver):
     driver.live.append(fake_card(driver.root, 1))
     process.card_ready([1])
     process.card_ready([1])  # found ready once: no second wait
-    assert len(driver.waits) == 2
+    assert len(driver.waits) == 30 + 1  # the frozen card's whole wait, then one
 
 
 def test_the_preflight_passes_the_stand_in_card(driver, monkeypatch):

@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from komorebi import abi
-from komorebi.device import chips, kernel_buffer, mock, native, remembered
+from komorebi.device import chips, extents, kernel_buffer, mock, native, remembered
 from komorebi.errors import (
     KernelSizeError,
     KomorebiError,
@@ -284,7 +284,8 @@ class LoadMixin:
         table: the load's own L1 is counted by its own rows."""
         self._taken = self.l1_taken()
         try:
-            return self._load(program, *args, **options)
+            with extents.collected():
+                return self._load(program, *args, **options)
         finally:
             self._taken = None
 
