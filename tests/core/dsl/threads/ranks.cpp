@@ -1,5 +1,6 @@
-// The ranks of a dynamic run on the host: km::Messages as km_threads.hpp uses it, a
-// queue a rank, ranks served in a random order; the generated threads.hpp on it.
+// The ranks of a dynamic run on the host: km::Messages as km_threads.hpp uses it, the
+// messages of a rank handed over in any order; the generated threads.hpp on it.
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -19,7 +20,7 @@ namespace km {
         uint32_t words[64];
     };
 
-    std::vector<std::deque<Message>> queues;
+    std::vector<std::vector<Message>> queues;
     uint64_t sent = 0;
 
     struct Packet {
@@ -139,7 +140,8 @@ int main(int, char** argv) {
     );
     std::vector<uint32_t> status(km::kThreadsStatusWords * ranks),
         frames((frame_words + 1) * ranks);
-    std::vector<uint32_t> box((Layout::kLayout.slots * slot_words + 1) * ranks);
+    std::vector<uint32_t> turns(ranks * ranks),
+        box((Layout::kLayout.slots * slot_words + 1) * ranks);
     std::deque<km::Messages> messages;
     std::deque<km::ThreadsRun<km_program::Program>> runs;
     const auto bind = [&](uint32_t rank) {
@@ -156,7 +158,8 @@ int main(int, char** argv) {
         const km::ThreadMemory memory = {
             &status[km::kThreadsStatusWords * rank],
             &frames[rank * (frames.size() / ranks)],
-            &box[rank * (box.size() / ranks)]
+            &box[rank * (box.size() / ranks)],
+            &turns[rank * ranks]
         };
         runs.emplace_back(messages.back(), memory, args.data());
     }
@@ -175,11 +178,12 @@ int main(int, char** argv) {
             break;
         }
         const uint32_t rank = busy[random() % busy.size()];
-        std::deque<km::Message>& queue = km::queues[rank];
+        std::vector<km::Message>& queue = km::queues[rank];
         const uint32_t most = queue.size() < 32 ? queue.size() : 32;
         const uint32_t count = 1 + random() % most;
-        const std::vector<km::Message> taken(queue.begin(), queue.begin() + count);
-        queue.erase(queue.begin(), queue.begin() + count);
+        std::shuffle(queue.begin(), queue.end(), random);  // any may overtake any
+        const std::vector<km::Message> taken(queue.end() - count, queue.end());
+        queue.erase(queue.end() - count, queue.end());
         bind(rank);
         runs[rank].packet({count, taken.data(), &messages[rank].handler_});
     }

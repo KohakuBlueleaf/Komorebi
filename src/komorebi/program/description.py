@@ -631,10 +631,13 @@ def direct_layout(receivers, senders, slot_bytes):
 
 @functools.cache
 def messages_header():
-    """The constants and the argument order of km_messages.hpp beside the package."""
-    path = _env.include_directory() / "komorebi/device/messages/km_messages.hpp"
+    """The constants of km_messages.hpp and km_slots.hpp beside the package, and the
+    order of the messages' arguments."""
+    folder = _env.include_directory() / "komorebi/device/messages"
+    path = folder / "km_messages.hpp"
     fields = abi.struct_fields(path, "MessagesArgs")
-    return abi.constants(path, sizes={"MessagesArgs": 4 * len(fields)}), fields
+    constants = abi.constants(path, sizes={"MessagesArgs": 4 * len(fields)})
+    return constants | abi.constants(folder / "km_slots.hpp"), fields
 
 
 def message_word(position, queue_messages, handler, program=0):
@@ -653,14 +656,13 @@ def message_word(position, queue_messages, handler, program=0):
 @dataclass(frozen=True)
 class Dynamic:
     """Dynamic `handlers` (default `handler`; `parts`: bodies as parts), their messages,
-    bodies, queues, quota, bins, quiet end, counter tiles, X280 ranks, direct pairs and
+    bodies, queues, quota, quiet end, counter tiles, X280 ranks, direct pairs and
     fetches: each option in docs/reference/dynamic.md, "The host side"."""
 
     handler: int
     message_bytes: int = 64
     max_live: int = 1 << 16
     queue_messages: int = 1 << 16
-    bins: int = 16
     idle_cycles: int = 20000
     counters: int = 2
     handlers: tuple = ()
@@ -670,7 +672,6 @@ class Dynamic:
     x280_cluster: int = 1
     direct: object = ()
     stamps: bool = False
-    flush_age: int = 500
     hold_links: bool = False
     body_packet: int = 4
     fetch_pages: int = 0
@@ -708,17 +709,11 @@ class Dynamic:
             raise ValueError(
                 f"queue_messages {queue_size}: a power of two from {page} to 2**31"
             )
-        if not 1 <= self.bins <= constants["kMessagesBinsMax"]:
-            raise ValueError(
-                f"bins {self.bins}: not in 1..{constants['kMessagesBinsMax']}"
-            )
         most = abi.headers()["KM_COUNTERS_MAX"]
         if not 1 <= self.counters <= most:
             raise ValueError(f"counters {self.counters}: not in 1..{most}")
         if self.max_live < 1 or self.idle_cycles < 1:
             raise ValueError("max_live and idle_cycles must be at least 1")
-        if not 0 <= self.flush_age < 1 << 31:
-            raise ValueError(f"flush_age {self.flush_age}: cycles, 0 to 2**31 - 1")
         if (
             self.body_bytes % 64
             or not 0 <= self.body_bytes <= constants["kMessagesBodyMax"]
@@ -749,32 +744,39 @@ class Dynamic:
             )
 
     def buffers(self):
-        """Runtime buffers of a dynamic handler: packets, outgoing messages, bins."""
+        """Runtime buffers of a dynamic handler: packets, outgoing messages, and the
+        pages it fetches."""
         constants, _ = messages_header()
         packet = constants["kMessagesPacket"]
         bodies = self.body_packet  # a packet's bodies, after its lines
+        fetched = [
+            Buffer(constants["kCbMessagesFetch"], "uint32", self.fetch_area(), 1)
+        ]
         return [
             Buffer(
                 constants["kCbMessagesIn"],
                 "uint32",
-                constants["kMessagesHeader"]
+                constants["kMessagesLines"]
                 + packet * self.message_bytes
                 + bodies * self.body_bytes,
-                2,
+                constants["kMessagesPackets"],
             ),
             Buffer(
                 constants["kCbMessagesOut"], "uint32", self.message_bytes, 2 * packet
             ),
-            Buffer(
-                constants["kCbMessagesBins"],
-                "uint32",
-                self.bins * packet * self.message_bytes + self.fetch_area(),
-                1,
-            ),
+            *(fetched if self.fetch_pages else []),
         ]
 
+    def slots_bytes(self, cores):
+        """L1 bytes of the slots each of `cores` cores has for the others' messages, and
+        of their counts (km_slots.hpp)."""
+        h, _ = messages_header()
+        long = self.message_bytes > h["kSlotsLong"]
+        deep = h["kSlotsDeepLong"] if long else h["kSlotsDeep"]
+        return h["kSlotsLines"] + cores * deep * self.message_bytes
+
     def fetch_area(self):
-        """L1 bytes of a core's fetches, after its bins: their lines and records, then
+        """L1 bytes of a core's fetches: their lines and records, then
         a slot of `fetch_bytes` each and the waiting form's; 0 with none."""
         if not self.fetch_pages:
             return 0
@@ -889,11 +891,9 @@ class Dynamic:
         if self.body_packet != messages_header()[0]["kMessagesBodyPacket"]:
             options += [("KM_MESSAGES_BODY_PACKET", str(self.body_packet))]
         if self.fetch_pages:
-            packet = messages_header()[0]["kMessagesPacket"]
             options += [
                 ("KM_MESSAGES_FETCH", str(self.fetch_pages)),
                 ("KM_MESSAGES_FETCH_BYTES", str(self.fetch_bytes)),
-                ("KM_MESSAGES_FETCH_AT", str(self.bins * packet * self.message_bytes)),
             ]
         if not self.parts:
             return options
@@ -922,9 +922,10 @@ class Dynamic:
         counters = self.counters << 48 if self.x280_ranks else 0  # their counts
         return self.word() | ranks << 32 | int(deliver) << 40 | counters
 
-    def args(self, queue, lines, body=0, x280=None, direct=0, stamps=0):
+    def args(self, queue, lines, slots, body=0, x280=None, direct=0, stamps=0):
         """Reader and writer words of km::MessagesArgs (they precede the program's);
-        `body`: bodies' DRAM address; `x280`: the X280 ranks' words by field name;
+        `slots`: L1 address of the cores' slots; `body`: bodies' DRAM address; `x280`:
+        the X280 ranks' words by field name;
         `direct`, `stamps`: the direct area's and the stamps' L1 addresses."""
         _, fields = messages_header()
         values = {
@@ -934,14 +935,13 @@ class Dynamic:
             "message_bytes": self.message_bytes,
             "lines": lines,
             "idle": self.idle_cycles,
-            "bins": self.bins,
+            "slots": slots,
             "counters": self.counters,
             "body": body,
             "body_bytes": self.body_bytes,
             "x280": self.x280_ranks,
             "direct": direct,
             "stamps": stamps,
-            "age": self.flush_age,
         }
         values |= x280 or {}
         return [int(values.get(field, 0)) & abi.M32 for field in fields]

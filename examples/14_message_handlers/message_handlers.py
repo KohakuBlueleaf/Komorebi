@@ -163,7 +163,6 @@ def check(args, count, rows, event, states, timed_out):
     microseconds = (
         round(event.microseconds, 1) if event and event.kind == "done" else None
     )
-    heads = [state["dynamic"]["head"] for state in states[:workers]]
     gave = {
         state["core"]: state["dynamic"]["gave_up"]
         for state in states
@@ -186,8 +185,7 @@ def check(args, count, rows, event, states, timed_out):
             round(handled / microseconds * 1e6) if microseconds else None
         ),
         "queue_messages": args.queue_messages,
-        "head_max": max(heads),
-        "laps_max": max(heads) // args.queue_messages,
+        "queued": sum(state["dynamic"]["queued"] for state in states[:workers]),
         "messages_gave": gave,
         "timed_out": timed_out,
     }

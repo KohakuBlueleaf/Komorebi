@@ -65,7 +65,7 @@ namespace kmsim {
     uint64_t noc_dram(uint32_t addr);
     void noc_read(uint64_t src, uint32_t dst, uint32_t bytes);
     void noc_write(uint32_t src, uint64_t dst, uint32_t bytes);
-    void noc_inc(uint64_t dst, uint32_t value);
+    void noc_inc(uint64_t dst, uint32_t value, bool posted);
     void noc_read_barrier();
     void noc_write_barrier();
     void noc_writes_flushed();
@@ -73,6 +73,8 @@ namespace kmsim {
     void noc_fetch_add(uint64_t dst, uint32_t value, uint32_t ret_addr);
     bool noc_atomics_done();
     bool noc_writes_done();
+    void noc_write_trid(uint32_t id);        // of the writes that follow
+    bool noc_trid_writes_done(uint32_t id);  // every write of that id has landed
 
     // Compute: mailboxes between the three threads, the destination registers and the
     // tile moves of the unpacker, the math engine and the packer.

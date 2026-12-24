@@ -62,7 +62,6 @@ def parse():
     )
     parser.add_argument("--max-live", type=int, default=1 << 14)
     parser.add_argument("--queue-messages", type=int, default=1 << 14)
-    parser.add_argument("--bins", type=int, default=16)
     parser.add_argument("--idle-cycles", type=int, default=20000)
     parser.add_argument("--counters", type=int, default=2)
     parser.add_argument(
@@ -273,7 +272,6 @@ def forward_program(args, address):
         "forward",
         max_live=args.max_live,
         queue_messages=args.queue_messages,
-        bins=args.bins,
         idle_cycles=args.idle_cycles,
         counters=args.counters,
         hold_links=args.hold_links,

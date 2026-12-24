@@ -64,7 +64,6 @@ def parse():
     )
     parser.add_argument("--max-live", type=int, default=1 << 14)
     parser.add_argument("--queue-messages", type=int, default=1 << 14)
-    parser.add_argument("--bins", type=int, default=16)
     parser.add_argument("--idle-cycles", type=int, default=20000)
     parser.add_argument(
         "--counters", type=int, default=2, help="counter tiles of the group"
@@ -78,7 +77,6 @@ def options(args):
     return {
         "max_live": args.max_live,
         "queue_messages": args.queue_messages,
-        "bins": args.bins,
         "idle_cycles": args.idle_cycles,
         "counters": args.counters,
     }
