@@ -16,9 +16,9 @@ travels or stays there and its bytes.
 | [product.py](product.py) | a matrix product split over K | one a rank, their shares added up a tree |
 | [tree.py](tree.py) | product.py beside a handler with `km.reduce(form="tree")` | the same |
 | [tile.py](tile.py) | a renderer's tile in five steps | its planes stay, one wait for its shadow |
-| [path.py](path.py) | plain path tracing in a grid of cells | one a path, one loop over its bounces |
+| [path.py](path.py) with [path_reference.py](path_reference.py) | plain path tracing in a grid of cells | one a path, one loop over its bounces |
 
-`path.py` prints its report; the others run on the cards. The
+The
 [reference page](../../docs/reference/thread-programs.md) has the language.
 
 ```
@@ -35,6 +35,8 @@ python product.py --threads 1 12 118
 python tree.py --ranks 1 12 118 --inner 118
 python tile.py --ranks 1 12 64
 python tile.py --ranks 2 12 64 --apart   # the shadows on cores of their own
+python path.py --repeat 3 --png path.png # 128 x 128, 16 paths a pixel, checked
+python path.py --group 1                 # the whole scene on every core
 ```
 
 ## Measured
@@ -97,6 +99,64 @@ questions a second, 30.6 together. With weights whose sums need no rounding all 
 answers are exact; with random ones the error against float64 is 1.3 % of the answers'
 root mean square, most of it bfp8_b's own rounding of the weights (at HiFi4 it is 1.1 %,
 and 3.56 million a second).
+
+### Path tracing
+
+`path.py`: matte balls in a grid of 16 x 16 x 16 cells, some of them glowing, under a
+sky. A thread is a path: it goes to the cell its ray is in, meets the ball there or walks
+to the next cell, scatters, up to 8 times, and gives its light to the film. How many
+cores hold one copy of the scene together is the make's (`--group`), not the thread's.
+
+```text
+Paths.path (path.py:141): moving (km.go at line 152); 2 stops, 3 segments
+  line 152  go   self.cells[cell]  travels      64 B  pixel 4, random 4, origin 12, way 12, carried 12, light 12, the loop's turn (line 148) 4, cell 4
+  line 161  go   self.cells[cell]  travels      68 B  pixel 4, random 4, origin 12, way 12, carried 12, light 12, the loop's turn (line 148) 4, cell 4, far 4
+  line 169  emit self.film[pixel]  gives        12 B  km.Floats[3]
+```
+
+One card, 2026-12-25, 262,144 paths of 31.6 cells, the median of 3 runs of
+`python path.py --group G --repeat 3`:
+
+| Cores a copy | Cores | ms | million paths a second | million cells a second | cores busy |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 118 | 119.5 | 2.19 | 69.2 | 97 % |
+| 2 | 118 | 151.4 | 1.73 | 54.7 | 78 % |
+| 4 | 116 | 189.2 | 1.39 | 43.7 | 66 % |
+| 8 | 112 | 205.1 | 1.28 | 40.3 | 65 % |
+| 16 | 112 | 256.1 | 1.02 | 32.3 | 57 % |
+| 118 | 118 | 732.8 | 0.36 | 11.3 | 20 % |
+
+**Right** is judged against the same algorithm in numpy with the same random words, in
+fp64. A ray that passes within rounding of an edge goes another way, so some paths end
+elsewhere in any fp32 (by more than 1/256, a step of an 8-bit picture):
+
+| | The card | Bound | Where the bound is from |
+|---|---:|---:|---|
+| paths that end elsewhere, of 16,384 | 509 | 592 | numpy's own fp32 has 467; 4 standard errors of the two counts' difference |
+| the picture's error (rms) | 0.0072 | 0.0251 | such a path is at worst another path of its pixel: noise x sqrt(2 x their share) |
+| the mean light's error, in its standard errors | 0.6 | 4 | |
+
+The noise of the picture itself is 0.0933. One path a pixel gives the same film bit for
+bit on every number of cores and every `--group`.
+
+Where a path's time goes, in us of a core (its wall time x cores / paths):
+
+| Cores a copy | 1 | 8 | 118 |
+|---|---:|---:|---:|
+| the thread's own lines (one core alone) | 51.4 | 51.4 | 51.4 |
+| messages, on the thread's CPU | 0.7 | 5.8 | 12.9 |
+| idle | 1.7 | 30.4 | 265.6 |
+| together | 53.8 | 87.6 | 329.9 |
+| goes that leave their core, a path | 0 | 7.5 | 18.4 |
+
+The idle cores wait for one of each copy: every path begins in the eye's cell, and the
+core that holds it is busy 99 to 100 % of the run. Six cores more than whole groups make it worse
+(118 with 14 copies of 8: 329.9 ms), since they all go to the last copy.
+
+The thread's lines run on pack's CPU, which does float arithmetic in software: 58 cycles
+an addition, 102 a product, 216 a division, 507 a square root. By the operations a path
+makes, 45 of its 51 us are float: 14 the divisions that find the next cell, 12 the rest of
+that, 8 the balls, 10 the scattering.
 
 ### Threads that send and wait for tiles
 
