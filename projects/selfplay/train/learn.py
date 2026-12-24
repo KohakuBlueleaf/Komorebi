@@ -42,6 +42,17 @@ class Network(torch.nn.Module):
         ]
 
 
+def load(path, device):
+    """A saved network on a device."""
+    layers = model.load(path)
+    network = Network([len(b) for _, b in layers[:-1]]).to(device)
+    with torch.no_grad():
+        for at, (w, b) in zip(network.layers, layers):
+            at.weight.copy_(torch.from_numpy(w.T))
+            at.bias.copy_(torch.from_numpy(b))
+    return network
+
+
 def planes(words):
     """Boards (n, halves, int32 on a device) as zeros and ones, 32 a half."""
     shifts = torch.arange(32, device=words.device)

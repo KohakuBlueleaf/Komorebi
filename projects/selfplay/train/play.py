@@ -76,13 +76,18 @@ def match(evaluators, pairs, games, simulations, threads=THREADS, seed=1, plies=
 
 def endgames(evaluate, positions, best, moves, simulations, threads=THREADS):
     """On solved positions: how often the search's move keeps the result of best play,
-    where another move does not, and how often the network's value has its sign."""
+    where another move does not; how often the network's value has its sign; and how
+    often it puts a won position above a lost one (AUC)."""
     players = np.zeros((len(positions), 2))
     turns, _ = play([evaluate], positions, players, simulations, threads, most_plies=1)
     legal = moves != 127
     can_lose = (legal & (np.sign(moves) < np.sign(best)[:, None])).any(1)
     chosen = np.sign(moves[np.arange(len(positions)), turns["move"]]) == np.sign(best)
-    value = np.where(evaluate(positions)[0] >> 15, -1, 1)
+    value = (evaluate(positions)[0].astype(np.uint32) << 16).view(np.float32)
     decided = best != 0
-    signs = value[decided] == np.sign(best[decided])
-    return float(chosen[can_lose].mean()), float(signs.mean())
+    above = value[best > 0][:, None] - value[best < 0]
+    return {
+        "moves": float(chosen[can_lose].mean()),
+        "signs": float((np.sign(value) == np.sign(best))[decided].mean()),
+        "auc": float((np.sign(above) + 1).mean() / 2),
+    }

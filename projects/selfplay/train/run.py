@@ -77,7 +77,7 @@ def main():
             args.threads,
             seed=generation,
         )
-        good, sign = play.endgames(new, *solved, args.simulations, args.threads)
+        ends = play.endgames(new, *solved, args.simulations, args.threads)
         row = {
             "generation": generation,
             "minutes": (time.time() - began) / 60,
@@ -88,8 +88,7 @@ def main():
             "kept": score >= CLEAR,
             "score_first": score_first,
             "score_alpha_beta": score_alpha_beta,
-            "endgame_moves": good,
-            "endgame_signs": sign,
+            "endgames": ends,
             "seconds": [played - start, trained - played, time.time() - trained],
         }
         if score >= CLEAR:
