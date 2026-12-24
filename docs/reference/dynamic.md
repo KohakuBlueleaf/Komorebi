@@ -102,7 +102,7 @@ program.dynamic(
 "value", "report", ...)`, up to four, by name or number; up to 16 with `parts=`, see
 [Handlers as overlays](#handlers-as-overlays)), and adds the runtime's three buffers to
 the program (circular buffers 26 to 28: incoming packets, outgoing messages,
-open bins). All of a program's dynamic handlers share the options and the queues. The
+fetched pages). All of a program's dynamic handlers share the options and the queues. The
 options are those of `komorebi.program.Dynamic`:
 
 | Option | Default | Meaning |
@@ -110,11 +110,10 @@ options are those of `komorebi.program.Dynamic`:
 | `message_bytes` | 64 | size of a message: 64, 128, 192 or 256 |
 | `max_live` | 65536 | the most messages alive at once in the whole group |
 | `queue_messages` | 65536 | each core's queue in DRAM, a power of two |
-| `bins` | 16 | open bins per writer, one destination each |
-| `flush_age` | 500 | cycles: a bin whose first message is this old is sent while no line comes (0: only when full, needed, or compute waits) |
 | `idle_cycles` | 20000 | how long a core must stay idle before its line says so |
 | `counters` | 2 | counter tiles, 1 to 4: the last cores of each run's group |
 | `body_packet` | 4 | in a program with bodies, the most messages of a packet, 1 to 32: two packets' bodies lie in L1 (`2 * body_packet * body_bytes`) |
+| `full_packets` | False | True: while compute works, its next packet stays open and is handed over when it is full, or when compute has none; for handlers that work on a packet together (a class with `batch=` sets it) |
 | `fetch_pages` | 0 | L1 slots for the pages handlers ask for ([A page from DRAM](#a-page-from-dram)), 1 to 32; 0: none, and the kernels have no code for them |
 | `fetch_bytes` | 4096 | the bytes of a slot: a multiple of 64 to 16384 |
 | `hold_links` | False | across islands: False, a message to another island's rank is a delivery by the link service (any group, the links shared with pages); True, between two cards only, a RUN of every rank holds the links and the message service carries its messages, pages across waiting meanwhile (example 05's 10^6 forwards: 307.4 ms against 1,531.5 ms by deliveries; [islands](islands.md#the-run)) |

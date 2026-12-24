@@ -1,6 +1,6 @@
 """Builds the runtime harness and runs its scenarios, by hand: python run.py [--tree
-DIR] [--rows] [--tsan] [names...]; --build-only [--pinned] prints a program's path
-(reused while the sources are unchanged). Exits non-zero if a scenario fails.
+DIR] [--rows] [--full] [--tsan] [names...]; --build-only [--pinned] prints a program's
+path (reused while the sources are unchanged). Exits non-zero if a scenario fails.
 """
 
 import argparse
@@ -16,16 +16,26 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
-# Builds: one-level tree, row leaders, thread sanitizer; pinned: the tests' quick build.
+# Builds: one-level tree, row leaders, packets kept open until full, thread sanitizer;
+# pinned: the tests' quick build.
 FORMS = {
     "one": ["-O1", "-g"],
     "rows": ["-O1", "-g", "-DKM_ROW_LEADERS=3", "-DKMSIM_TREE_ROW=3"],
+    "full": ["-O1", "-g", "-DKM_MESSAGES_FULL=1"],
     "tsan": ["-O1", "-g", "-fsanitize=thread"],
     "pinned": ["-O0"],
 }
 HARNESS = ["sim", "stub_calls", "dispatcher", "messages_dispatch", "checks", "pinned"]
 SIM_FAMILY = ["sim", "stub_calls", "dispatcher", "messages_dispatch"]
-ROWS = ["smoke", "exit_partial_group", "completion_every_group"]
+SOME = {  # the scenarios of a build that is not every one's
+    "rows": ["smoke", "exit_partial_group", "completion_every_group"],
+    "full": [
+        "messages_smoke",
+        "messages_random",
+        "messages_one_core",
+        "messages_quota",
+    ],
+}
 PARTS = ("unpack", "math", "pack")
 
 
@@ -189,6 +199,7 @@ def main():
     )
     ap.add_argument("--out", type=Path, default=ROOT / "build" / "runtime_harness")
     ap.add_argument("--rows", action="store_true", help="also the row-leader tree")
+    ap.add_argument("--full", action="store_true", help="also with full packets")
     ap.add_argument("--tsan", action="store_true", help="also under thread sanitizer")
     ap.add_argument("--build-only", action="store_true")
     ap.add_argument("--pinned", action="store_true", help="the tests' quick build")
@@ -200,11 +211,11 @@ def main():
         [build(a.out, a.tree), "list"], capture_output=True, text=True, check=True
     ).stdout.split()
     failed = 0
-    for form in ["one", *(["rows"] if a.rows else []), *(["tsan"] if a.tsan else [])]:
+    for form in ["one", *(each for each in ("rows", "full", "tsan") if vars(a)[each])]:
         t0 = time.perf_counter()
         program = build(a.out, a.tree, form)
         print(f"{form}: built in {time.perf_counter() - t0:.1f} s")
-        for name in a.names or (ROWS if form == "rows" else every):
+        for name in a.names or SOME.get(form, every):
             t0 = time.perf_counter()
             got = run(program, name, form)
             failed += not got["ok"]
