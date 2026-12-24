@@ -166,8 +166,8 @@ def uniform_search(position, simulations):
     return move, visits.value
 
 
-def stand_in(seed, simulations):
-    """The record of search/stand_in.hpp's game (128 words)."""
-    out = np.empty(128, np.uint32)
-    library().stand_in_game(seed, simulations, _at(out))
+def stand_in_games(games, simulations, threads=16):
+    """The records of search/stand_in.hpp's games from seeds 1, 3, ..., (games, 128)."""
+    out = np.empty((games, 128), np.uint32)
+    library().stand_in_games(games, threads, simulations, _at(out))
     return out

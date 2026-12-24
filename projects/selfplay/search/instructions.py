@@ -43,7 +43,7 @@ def count(simulations):
     for line in done.stdout.splitlines():
         name, value = line.split()
         sums.setdefault(name, []).append(int(value))
-    record = native.stand_in(1, simulations)[:4].tolist()
+    record = native.stand_in_games(1, simulations)[0, :4].tolist()
     exact = sums.pop("record") == record
     return {"exact": exact, **{k: v if k in PARTS else v[0] for k, v in sums.items()}}
 

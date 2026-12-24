@@ -25,8 +25,8 @@ class OneGame(km.Program):
     tree: km.L1[km.u32, 1, TREE_WORDS] = km.own(push=None, raw=True)
 
     @km.handler
-    def play(self, records: km.Tensor, seed: int, simulations: int):
-        game = seed + 2 * self.rank
+    def play(self, records: km.Tensor, simulations: int):
+        game = 2 * self.rank + 1
         out = km.Stream(records.pages(self.rank, 1), write=True)
         km.cxx(
             """
@@ -50,19 +50,16 @@ class OneGame(km.Program):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--simulations", type=int, default=128)
-    parser.add_argument("--seed", type=int, default=1)
     args = parser.parse_args()
     with km.Session() as session:
         cores = session.grid[0] * session.grid[1]
         records = session.empty((cores, RECORD_WORDS), "uint32")
         run = session.load(OneGame(records=records))
-        words = (records, args.seed, args.simulations)
+        words = (records, args.simulations)
         event = run.wait(run.submit(OneGame.play, (0, cores), args=words), timeout=60.0)
         (got,) = session.read(records)
         got = np.asarray(got).view(np.uint32).reshape(cores, RECORD_WORDS)
-    expected = np.stack(
-        [native.stand_in(args.seed + 2 * i, args.simulations) for i in range(cores)]
-    )
+    expected = native.stand_in_games(cores, args.simulations)
     row = {
         "cores": cores,
         "microseconds": event.microseconds,

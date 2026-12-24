@@ -4,6 +4,7 @@ implementation, the search on solved endgames, the network's layout and rounding
 import numpy as np
 import pytest
 
+from projects.selfplay import othello
 from projects.selfplay.net import model
 from projects.selfplay.reference import plain
 from projects.selfplay.train import native, play
@@ -140,3 +141,9 @@ def test_rounding_to_the_cards_formats():
     assert model.bits(np.float32([1, -2])).tolist() == [0x3F80, 0xC000]
     row = np.float32([1.0, 1 / 64, 1 / 128, 0] + [0.5] * 12)
     assert model.to_bfp8_b(row)[:4].tolist() == [1, 1 / 64, 0, 0]
+
+
+def test_the_thread_program_plays_the_hosts_games():
+    wanted = othello.expected(2, 16)
+    with np.errstate(over="ignore"):  # words wrap at 2^32
+        assert [othello.played(np.uint32(g), 16) for g in range(2)] == wanted.tolist()

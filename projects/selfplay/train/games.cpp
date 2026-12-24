@@ -304,9 +304,12 @@ int uniform_search(const uint32_t* position, uint32_t simulations, int32_t* visi
     return choose(*tree, false);
 }
 
-// The game of stand_in.hpp.
-void stand_in_game(uint32_t seed, uint32_t simulations, uint32_t* record) {
-    auto tree = std::make_unique<Tree>();
-    play_stand_in(*tree, seed, simulations, record);
+// The games of stand_in.hpp from seeds 1, 3, 5, ..., kRecordWords words a game.
+void stand_in_games(int games, int threads, uint32_t simulations, uint32_t* records) {
+#pragma omp parallel for schedule(dynamic, 1) num_threads(threads)
+    for (int i = 0; i < games; ++i) {
+        auto tree = std::make_unique<Tree>();
+        play_stand_in(*tree, 2 * i + 1, simulations, records + kRecordWords * i);
+    }
 }
 }
