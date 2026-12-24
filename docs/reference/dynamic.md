@@ -471,9 +471,10 @@ nothing else to do; it may be called while seeding. A program whose handlers are
 [parts](#handlers-as-overlays) has `fetch` alone (the reader may be waiting for compute
 to take a part, so compute may not wait for the reader).
 
-A fetch reads pages this island holds: a tensor on one card, a copy, or the part here.
-A page another island holds gives the run up by name; a message can go to a rank there
-and ask for it. A fetched page is read by the CPUs' loads. A body that hands it to the
+A fetch reads pages this island holds: a tensor on one card, a copy, or the part here
+(on two cards, 232 ranks walking a table held as a copy on each were exact). A page
+another island holds gives the run up by name; a message can go to a rank there and ask
+for it. A fetched page is read by the CPUs' loads. A body that hands it to the
 unpacker waits for the unpacker before `done(packet)`, as before any L1 is given back.
 
 A class writes it as `self.fetch(...)`

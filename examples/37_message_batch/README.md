@@ -39,7 +39,7 @@ handed over:
 
 | Questions in the batch | 1 | 2 | 4 | 8 | 16 | 32 |
 |---|---|---|---|---|---|---|
-| µs | 3.20 | 3.58 | 4.44 | 6.00 | 9.30 | 15.74 |
+| µs | 3.20 | 3.57 | 4.46 | 6.01 | 9.31 | 15.75 |
 | µs a question | 3.20 | 1.79 | 1.11 | 0.75 | 0.58 | 0.49 |
 
 About 2.8 µs is the tile work, the same for any count; each question adds 0.40 µs, its
@@ -50,11 +50,11 @@ questions each asking rank has out:
 
 | Ranks with the network | 1 out | 8 out | 32 out |
 |---|---|---|---|
-| 1 | 775 | 779 | 779 |
-| 4 | 2,992 | 2,992 | 2,986 |
-| 16 | 5,234 | 10,268 | 10,184 |
+| 1 | 774 | 779 | 779 |
+| 4 | 2,990 | 2,992 | 2,985 |
+| 16 | 5,252 | 10,315 | 10,175 |
 
 A rank with full batches answers 0.78 million a second, one batch in 41 µs, of which the
-evaluation is 15.7. The rest is the messages: each answer goes to another rank, and
+evaluation is 15.75. The rest is the messages: each answer goes to another rank, and
 each such line is a reservation, a write and a commit of the rank's writer
 ([what a queued hop costs](../../docs/reference/dynamic.md#what-a-queued-hop-costs)).

@@ -219,8 +219,8 @@ namespace km {
     constexpr uint32_t kFetchPagesMost = 64;     // pages of one request
     constexpr uint32_t kFetchSlotsMost = 32;     // KM_MESSAGES_FETCH
     constexpr uint32_t kFetchBytesMost = 16384;  // KM_MESSAGES_FETCH_BYTES
-    constexpr uint32_t kMessagesPages = 3;  // header word: slot 0 (0: none); word 1
-                                            // then is the messages' address
+    // Header word: slot 0's address, 0: no pages; word 1 is then the messages' address.
+    constexpr uint32_t kMessagesPages = 3;
     // Why a fetch gave up: kWhereMessagesFetch's word seen, its position a page.
     constexpr uint32_t kFetchSize = 1;   // its bytes: not 64s, or more than a slot
     constexpr uint32_t kFetchRange = 2;  // past its tensor's end
@@ -533,11 +533,12 @@ namespace km {
 #else
 #define KM_MSTAMP(statement)
 #endif
-    // The reader's own reads have landed (a program that fetches: those of transaction
-    // id kFetchOwnId, its fetches still on the way).
+    // The reader's own reads have landed. A program that fetches has others on the way:
+    // its last command has left its buffer and id kFetchOwnId has nothing outstanding.
 #if defined(KM_MESSAGES_FETCH)
-#define KM_MREADS_LANDED() \
-    ncrisc_noc_read_with_transaction_id_flushed(noc_index, km::kFetchOwnId)
+#define KM_MREADS_LANDED()                         \
+    (noc_cmd_buf_ready(noc_index, read_cmd_buf) && \
+     ncrisc_noc_read_with_transaction_id_flushed(noc_index, km::kFetchOwnId))
 #else
 #define KM_MREADS_LANDED() ncrisc_noc_reads_flushed(noc_index)
 #endif

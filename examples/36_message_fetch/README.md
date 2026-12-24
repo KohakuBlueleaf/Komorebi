@@ -48,21 +48,21 @@ readers that do nothing else, the best of 1, 4 and 14 in flight.
 
 | Threads a rank | 4 KiB pages | 1 KiB | 64 B |
 |---|---|---|---|
-| 1 | 81.8 M a second, 335 GB/s | 98.8 M | 101.4 M |
-| 4 | 86.5 M, 354 GB/s | 269.5 M | 281.8 M |
-| 16 | 88.8 M, 364 GB/s | 343.7 M | 383.7 M |
-| 34 | 94.5 M, 387 GB/s | | |
+| 1 | 82.0 M a second, 336 GB/s | 98.5 M | 100.8 M |
+| 4 | 86.4 M, 354 GB/s | 270.2 M | 282.5 M |
+| 16 | 88.8 M, 364 GB/s | 343.9 M | 383.6 M |
+| 34 | 94.4 M, 387 GB/s | | |
 | 1, `fetch_now` | 82.8 M, 339 GB/s | | |
 | readers alone | 104.3 M, 427 GB/s | 368.8 M | 513.9 M |
 
 So the loop reads 4 KiB pages at 85 % of what the DRAM gives random reads with 16
-threads a rank, and 91 % with 34. The class form gives 79.2, 86.0, 88.0 and 93.4 M at 1,
+threads a rank, and 91 % with 34. The class form gives 78.7, 86.1, 87.9 and 93.6 M at 1,
 4, 16 and 34 threads.
 
 | Case | Result |
 |---|---|
-| 1 rank (`--count 3`), 200 pages a thread | 1 thread 254 µs, 1.3 µs a page; 16 threads 1,225 µs, 0.38 µs a page |
-| 16 threads, a move every 4 pages (`--steps 200 --moves 4`) | exact; 73 M pages a second |
+| 1 rank (`--count 3`), 200 pages a thread | 1 thread 255 µs, 1.3 µs a page; 16 threads 1,225 µs, 0.38 µs a page |
+| 16 threads, a move every 4 pages (`--steps 400 --moves 4`) | exact; 73 M pages a second |
 | 34 threads, a move after every page (`--steps 400 --moves 1`) | exact; 62 M pages a second |
-| 16 threads, 1 slot (`--steps 400 --slots 1`) | exact; 63 M pages a second |
+| 16 threads, 1 slot (`--steps 400 --slots 1`) | exact; 83 M pages a second: one slot is about a thread alone |
 | pages past the table's end (`--past-end`) | the run given up: `fetch (page 37056: past its tensor's last page)` |
