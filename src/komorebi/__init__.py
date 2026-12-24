@@ -9,6 +9,7 @@ import importlib
 from komorebi import _env
 from komorebi.dsl.classes import Program
 from komorebi.dsl.front import front as _front
+from komorebi.dsl.threads import front as _threads
 from komorebi.errors import (
     CardBusy,
     CardNotReady,
@@ -86,10 +87,11 @@ __all__ = [
     "WaitTimeout",
 ]
 
-# A program written as a class: km.handler, km.L1, km.Stream, ...
-# (komorebi.dsl.front.names).
-globals().update(_front.exports())
-__all__ += sorted(_front.exports())
+# A program written as a class: km.handler, km.L1, km.Stream, ... and its threads:
+# km.thread, km.go, km.Home, ... (komorebi.dsl.front.names).
+for _exports in (_front.exports(), _threads.exports()):
+    globals().update(_exports)
+    __all__ += sorted(_exports)
 
 
 def __getattr__(name):

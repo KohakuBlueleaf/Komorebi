@@ -1,0 +1,242 @@
+"""A class with threads as the compiler reads it: its state, threads, helpers and
+constants, and the type of an expression of a thread's lines."""
+
+import ast
+import inspect
+
+from komorebi.dsl.compile.expressions import OPERATORS
+from komorebi.dsl.front import front
+from komorebi.dsl.front.names import spelling
+from komorebi.dsl.threads.front import (
+    F32,
+    U32,
+    Array,
+    BatchMethod,
+    HomeOptions,
+    Object,
+    Placed,
+    ThreadMethod,
+    Tiles,
+    fields_of,
+    type_of,
+)
+from komorebi.errors import ProgramError
+
+MATH = {"sqrt": "sqrtf", "floor": "floorf", "exp": "expf", "log": "logf",
+        "sin": "sinf", "cos": "cosf"}  # fmt: skip
+COMPARED = (ast.Compare, ast.BoolOp)
+
+
+class Owner:
+    """The class: `placed` its state by name, `threads`, `helpers` (plain methods),
+    `batches`, `constants` (values by name: the defaults, or a made program's)."""
+
+    def __init__(self, cls, constants=None):
+        self.cls = cls
+        self.placed, self.threads, self.helpers, self.batches = {}, {}, {}, {}
+        self.merges, self.tile_functions = {}, {}
+        for klass in reversed(cls.__mro__):
+            for name, annotation in inspect.get_annotations(klass).items():
+                if isinstance(annotation, Placed):
+                    self.placed[name] = annotation
+            for name, value in vars(klass).items():
+                if isinstance(value, ThreadMethod):
+                    self.threads[name] = value
+                elif isinstance(value, BatchMethod):
+                    self.batches[name] = value
+                elif isinstance(value, front.TileFunction):
+                    self.tile_functions[name] = value
+                elif isinstance(value, HomeOptions):
+                    self.merges[name] = value.merge
+                elif inspect.isfunction(value) and not name.startswith("__"):
+                    self.helpers[name] = value
+        self.constants = dict(constants or {})
+        for name, declared in front.constants_of(cls).items():
+            if name not in self.constants and declared.default is not None:
+                self.constants[name] = declared.default
+        for name in self.merges:
+            if name not in self.placed or self.placed[name].kind != "home":
+                raise ProgramError(
+                    f"{cls.__name__}.{name}: km.{spelling('home_options')}(merge=) is "
+                    f"a km.{spelling('home')}'s; declare "
+                    f"{name}: km.{spelling('home')}[T, n]"
+                )
+
+    def count(self, name):
+        """How many indices state `name` has (None: a constant not given yet)."""
+        count = self.placed[name].count
+        if isinstance(count, front.Constant):
+            return self.constants.get(count.name)
+        return count
+
+    def state(self, node):
+        """The state `node` names (`self.X`), or None."""
+        name = self_name(node)
+        return name if name in self.placed else None
+
+
+def self_name(node):
+    """X of `self.X`, or None."""
+    if (
+        isinstance(node, ast.Attribute)
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "self"
+    ):
+        return node.attr
+    return None
+
+
+def km_name(node):
+    """X of `km.X`, or None."""
+    if (
+        isinstance(node, ast.Attribute)
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "km"
+    ):
+        return node.attr
+    return None
+
+
+def element(owner, node):
+    """(state, index expression) of `self.X[i]`, X a state of the class; else None."""
+    if isinstance(node, ast.Subscript):
+        name = owner.state(node.value)
+        if name is not None:
+            return name, node.slice
+    return None
+
+
+def returned(function):
+    """The type a function's `->` annotation gives, or None."""
+    return type_of(inspect.get_annotations(function).get("return"))
+
+
+class Typing:
+    """The types of a function's expressions: `names` its module's, `types` its own
+    names' so far (None: not known)."""
+
+    def __init__(self, owner, names, types):
+        self.owner, self.names, self.types = owner, names, types
+
+    def of(self, node):
+        """The type of expression `node`, None when its lines do not tell."""
+        if isinstance(node, ast.Constant):
+            if isinstance(node.value, int):  # a bool is one
+                return U32
+            return F32 if isinstance(node.value, float) else None
+        if isinstance(node, ast.Name):
+            if node.id in self.types:
+                return self.types[node.id]
+            return self.plain(self.names.get(node.id))
+        if isinstance(node, COMPARED):
+            return U32
+        if isinstance(node, ast.UnaryOp):
+            return U32 if isinstance(node.op, ast.Not) else self.of(node.operand)
+        if isinstance(node, ast.IfExp):
+            return self.joined(self.of(node.body), self.of(node.orelse))
+        if isinstance(node, ast.BinOp):
+            if isinstance(node.op, ast.Div):
+                return F32
+            if type(node.op) not in OPERATORS:
+                return None
+            return self.joined(self.of(node.left), self.of(node.right))
+        if isinstance(node, ast.Subscript):
+            found = element(self.owner, node)
+            if found is not None:
+                return self.owner.placed[found[0]].type
+            base = self.of(node.value)
+            if isinstance(base, Tiles):
+                return Tiles(1)
+            return base.element if isinstance(base, Array) else None
+        if isinstance(node, ast.Attribute):
+            return self.attribute(node)
+        if isinstance(node, ast.Call):
+            return self.call(node)
+        return None
+
+    @staticmethod
+    def plain(value):
+        """A module's int or float."""
+        if isinstance(value, bool | int):
+            return U32
+        return F32 if isinstance(value, float) else None
+
+    @staticmethod
+    def joined(left, right):
+        """The type of an operation of two: a float with a word is a float."""
+        if left == right:
+            return left
+        if isinstance(left, Tiles) or isinstance(right, Tiles):
+            return left if isinstance(left, Tiles) else right
+        if {left, right} == {U32, F32}:
+            return F32
+        return None
+
+    def attribute(self, node):
+        name = self_name(node)
+        if name is not None:
+            return self.plain(self.owner.constants.get(name))
+        base = self.of(node.value)
+        if isinstance(base, Object):
+            return fields_of(base.cls).get(node.attr)
+        return None
+
+    def array(self, node):
+        """The type `km.Words[n]` or `km.Floats[n]` names, or None."""
+        for kind, made in (("words", U32), ("floats", F32)):
+            if km_name(node.value) == spelling(kind):
+                count = self.whole(node.slice)
+                return None if count is None else Array(made, count)
+        return None
+
+    def whole(self, node):
+        """An int the build knows: a literal, a module's or the class's constant."""
+        if isinstance(node, ast.Name):
+            found = self.names.get(node.id)
+        elif isinstance(node, ast.Constant):
+            found = node.value
+        else:
+            found = self.owner.constants.get(self_name(node))
+        return found if isinstance(found, int) else None
+
+    def call(self, node):
+        function = node.func
+        if isinstance(function, ast.Name):
+            if function.id in ("min", "max") and node.args:
+                kinds = [self.of(arg) for arg in node.args]
+                return self.joined(kinds[0], kinds[-1])
+            if function.id == "int":
+                return U32
+            if function.id == "float":
+                return F32
+            named = self.names.get(function.id)
+            if isinstance(named, front.TileFunction):
+                return self.of(node.args[0]) if node.args else None
+            if inspect.isclass(named) and inspect.get_annotations(named):
+                return Object(named)
+            return returned(named) if inspect.isfunction(named) else None
+        if isinstance(function, ast.Subscript):  # km.Words[2](a, b)
+            return self.array(function)
+        name = self_name(function)
+        if name in self.owner.tile_functions:
+            return self.of(node.args[0]) if node.args else None
+        if name is not None:
+            helper = self.owner.helpers.get(name)
+            return returned(helper) if helper is not None else None
+        if ast.unparse(function) == f"km.{spelling('tile')}.{spelling('zeros')}":
+            size = node.args[1] if len(node.args) > 1 else ast.Constant(1)
+            count = self.whole(size)
+            return None if count is None else Tiles(count)
+        if isinstance(function, ast.Attribute):
+            named = ast.unparse(function.value)
+            module = self.names.get(named)
+            if named == "math" and function.attr in MATH:
+                return F32
+            if inspect.ismodule(module):
+                found = getattr(module, function.attr, None)
+                return returned(found) if inspect.isfunction(found) else None
+            base = self.of(function.value)
+            if isinstance(base, Object):
+                method = getattr(base.cls, function.attr, None)
+                return returned(method) if inspect.isfunction(method) else None
+        return None

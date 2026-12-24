@@ -113,6 +113,7 @@ nav:
       - reference/movement.md
       - reference/dynamic.md
       - reference/threads.md
+      - reference/thread-programs.md
       - reference/overlays.md
       - reference/islands.md
       - reference/wormhole.md
