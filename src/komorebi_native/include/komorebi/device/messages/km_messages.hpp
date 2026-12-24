@@ -57,9 +57,9 @@ namespace km {
     constexpr uint32_t kCbMessagesIn = 26;
     constexpr uint32_t kCbMessagesOut = 27;
     constexpr uint32_t kCbMessagesFetch = 28;
-    constexpr uint32_t kMessagesPacket = 32;     // messages of a packet, at most
-    constexpr uint32_t kMessagesPackets = 2;     // packets compute has, at most
-    constexpr uint32_t kMessagesOutPages = 128;  // outgoing messages, at most
+    constexpr uint32_t kMessagesPacket = 32;      // messages of a packet, at most
+    constexpr uint32_t kMessagesPackets = 2;      // packets compute has, at most
+    constexpr uint32_t kMessagesOutPages = 128;   // outgoing messages, at most
     constexpr uint32_t kMessagesOutBytes = 8192;  // of them, but 64 messages at least
     constexpr uint32_t kMessagesLooks = 8;  // looks for a message a look for the end
     constexpr uint32_t kMessagesOutNone = 0xFF;  // no page of them
@@ -974,7 +974,7 @@ namespace km {
             );
         };
         bool idle_shown = false, busy = true, armed = false, queue_turn = false;
-        uint32_t open = 0;  // messages in the packet at the page, not compute's yet
+        uint32_t open = 0;   // messages in the packet at the page, not compute's yet
         uint32_t looks = 0;  // in a row, that found no message
         uint32_t key[2] = {0, 0};
         uint64_t quiet_from = 0, waiting_from = 0, held_from = 0;
