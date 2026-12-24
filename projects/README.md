@@ -35,4 +35,5 @@ rather than staying in the project.
   layer through it beside the hand-written thread, and what a call costs each way.
 - [selfplay](selfplay/README.md): Othello learned by playing itself: a thread a game, its
   search tree in its core's L1, whose leaves are questions to the cores that hold the
-  network; a page to play against it; the training loop, on the host today.
+  network; a page to play against it; the loop in which the card plays and a
+  GPU learns.
