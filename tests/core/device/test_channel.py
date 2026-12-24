@@ -115,6 +115,7 @@ def test_an_l1_tensors_pages_go_to_the_ranks_that_hold_them():
         [(2, 0), (0, 1), (1, 1), (2, 1)],
         [(2, 0, 2, 0), (0, 1, 2, 1)],
     )
+    assert [ch.l1_stride(page) for page in (1808, 2048)] == [1856, 2048]  # lines
     l1 = transfer(4, address=0x80000, chunk=0)  # one page a rank, apart from the slot
     assert ch.fits(l1, 4, L1, 8) and not ch.fits(l1, 3, L1, 8)
     assert not ch.fits(l1._replace(address=0x40000 - PAGE + 16), 4, L1, 8)

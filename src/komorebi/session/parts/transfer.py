@@ -91,12 +91,9 @@ class TransferMixin:
             pages_out = (
                 np.empty((count, tensor.page_bytes), np.uint8) if out is None else out
             )
-            page = tensor.aligned_page_bytes
-            for done, step in channel_module.rounds(count, page, self._region):
+            for done, step in self._rounds(tensor, count):
                 raw = self._push(tensor, start + done, step, way)
-                pages_out[done : done + step] = raw.reshape(step, page)[
-                    :, : tensor.page_bytes
-                ]
+                pages_out[done : done + step] = raw[:, : tensor.page_bytes]
             rows.append(pages_out)
         return rows
 
@@ -148,8 +145,8 @@ class TransferMixin:
                 (pages,) = self.read(tensor, first=first, pages=min(per, total - first))
                 yield first, pages
             return
-        for done, step in channel_module.rounds(total, aligned, self._region):
-            raw = self._push(tensor, done, step, way).reshape(step, aligned)
+        for done, step in self._rounds(tensor, total):
+            raw = self._push(tensor, done, step, way)
             for at in range(0, step, per):
                 yield done + at, raw[at : at + per, : tensor.page_bytes].copy()
 
@@ -182,9 +179,8 @@ class TransferMixin:
                 raise ChannelError(self._write_refused(tensor))
             tensor.buffer.write(pages.reshape(-1))
             return
-        aligned = tensor.aligned_page_bytes
-        for done, step in channel_module.rounds(count, aligned, self._region):
-            rows = self.channel[: step * aligned].reshape(step, aligned)
+        for done, step in self._rounds(tensor, count):
+            rows = self._region_rows(tensor, step)
             rows[:, : tensor.page_bytes] = pages[done : done + step]
             self._transfer(tensor, start + done, step, way, False)
 
@@ -271,7 +267,7 @@ class TransferMixin:
             if self._mock_mapped():  # the card would launch the transfer kernel
                 self._built_before += self._transfer_kernel_built()
             return None
-        if max(tensor.aligned_page_bytes for tensor in tensors) > self._region.data:
+        if max(self._stride(tensor) for tensor in tensors) > self._region.data:
             return None
         largest = max(
             (tensor.aligned_page_bytes for tensor in tensors if tensor.in_dram),
@@ -299,12 +295,27 @@ class TransferMixin:
         )
         return "launch" if total >= LAUNCH_MIN_BYTES else None
 
+    @staticmethod
+    def _stride(tensor):
+        """The bytes from one page of a tensor to the next in the region."""
+        page = tensor.aligned_page_bytes
+        return page if tensor.in_dram else channel_module.l1_stride(page)
+
+    def _rounds(self, tensor, pages):
+        """The transfer's rounds, each as many pages as the region's data holds."""
+        return channel_module.rounds(pages, self._stride(tensor), self._region)
+
+    def _region_rows(self, tensor, pages):
+        """A view of a round's `pages` pages in the region, [pages, aligned bytes]."""
+        rows = self.channel[: pages * self._stride(tensor)].reshape(pages, -1)
+        return rows[:, : tensor.aligned_page_bytes]
+
     def _push(self, tensor, first, pages, way):
         """Pages first .. first + pages - 1 (one round: they fit the region's data)
-        pushed into the region; a view of their bytes, valid until the next transfer.
-        """
+        pushed into the region; a view of their bytes, [pages, aligned bytes], valid
+        until the next transfer."""
         self._transfer(tensor, first, pages, way, True)
-        return self.channel[: pages * tensor.aligned_page_bytes]
+        return self._region_rows(tensor, pages)
 
     def _l1_ranks(self, tensor, first, pages):
         """channel.l1_ranks of an L1 tensor's pages in the live run."""
@@ -375,7 +386,7 @@ class TransferMixin:
             self._launch_transfer(transfer, pages, push, words, want, timeout, tensor)
             self.transfer_cycles = channel_module.cycles(words)
             return
-        run = self.run
+        run, stride = self.run, channel_module.l1_stride(page)
         handler = h["KM_HANDLER_PUSH" if push else "KM_HANDLER_PULL"]
         here = self.island[0].first(self.island[1]) if self.island else 0
         held = self._l1_ranks(tensor, first, pages)
@@ -383,7 +394,7 @@ class TransferMixin:
         self.transfer_cycles = 0
         for at, count, rank, field in held:
             transfer = channel_module.Transfer(
-                tensor.address, page, at, count, (at - first) * page, region.words,
+                tensor.address, page, at, count, (at - first) * stride, region.words,
                 region.bytes, secrets.randbits(32), run.backend.transfer.address,
                 h["KM_TRANSFER_L1"],
             )  # fmt: skip
