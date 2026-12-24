@@ -236,11 +236,13 @@ namespace km {
     constexpr uint32_t kThreadMessageWords = 64;  // a message's most, 256 bytes
     constexpr uint32_t kThreadMethods = 4;  // thread methods of a program, at most
     // A rank's status words, which the host reads after the run.
-    constexpr uint32_t kThreadsEnded = 0;   // threads that ended on this rank
-    constexpr uint32_t kThreadsLeft = 1;    // threads of this rank that never started
-    constexpr uint32_t kThreadsUnread = 2;  // values sent to threads that never waited
-    constexpr uint32_t kThreadsBusy = 3;    // cycles pack's CPU worked on threads
-    constexpr uint32_t kThreadsCycles = 4;  // cycles of its run, begin to end
+    constexpr uint32_t kThreadsEnded = 0;    // threads that ended on this rank
+    constexpr uint32_t kThreadsLeft = 1;     // threads of this rank that never started
+    constexpr uint32_t kThreadsUnread = 2;   // values sent to threads that never waited
+    constexpr uint32_t kThreadsBusy = 3;     // cycles pack's CPU worked on threads
+    constexpr uint32_t kThreadsCycles = 4;   // cycles of its run, begin to end
+    constexpr uint32_t kThreadsBatches = 5;  // batches of questions this rank answered
+    constexpr uint32_t kThreadsQuestions = 6;  // the questions in them
     constexpr uint32_t kThreadsStatusWords = 8;
 
     // A frame: a thread that waits on a core. Its head, the value it waited for, its
@@ -264,6 +266,16 @@ namespace km {
     constexpr uint32_t kBoxValue = 1;
     constexpr uint32_t kBoxWaits = 2;
 
+    // The ranks a method's threads run on or its questions go to: index i to rank
+    // first + i mod count.
+    struct Span {
+        uint32_t first, count;
+
+        uint32_t home(uint32_t index) const {
+            return first + index % count;
+        }
+    };
+
     // What the program's threads need of a rank's L1 and of the messages' handlers.
     struct ThreadLayout {
         uint32_t frames, frame_words;
@@ -272,6 +284,7 @@ namespace km {
         uint32_t slots;                        // of the box
         uint32_t token, box_value, box_waits;  // handlers
         uint32_t box_site;                     // of a full box
+        Span spans[kThreadMethods];            // where each method's threads run
     };
 
     struct ThreadMemory {
@@ -286,6 +299,9 @@ namespace km {
     // A rank's threads of one run. A message (a thread, a value, a token) takes a unit
     // where it is sent and leaves it where it ends; a token goes round for more.
     class Threads {
+        // Some rank can always send: each keeps a unit for its token, and the token of
+        // the lowest rank that waits to send takes every free unit it passes.
+
     public:
         Threads(
             Messages& messages, const ThreadLayout& layout, const ThreadMemory& memory
@@ -303,9 +319,9 @@ namespace km {
             return messages_.rank();
         }
 
-        // The rank thread or question `index` of a method belongs to.
-        uint32_t home(uint32_t index) const {
-            return index % messages_.count();
+        // The rank thread `index` of method `method` starts on, and has its values at.
+        uint32_t home(uint32_t method, uint32_t index) const {
+            return layout_.spans[method].home(index);
         }
 
         // Words `word` on of the message to send, and of one that arrived. By words:
@@ -403,6 +419,17 @@ namespace km {
             reply(in[1], in[2]);
         }
 
+        // The same of a question of a batch, its answer of `words` words from word 3.
+        void answered(const uint32_t* question, uint32_t words) {
+            copy(out_ + 2, question + 3, words);
+            reply(question[1], question[2]);
+        }
+
+        void batched(uint32_t questions) {
+            memory_.status[kThreadsBatches]++;
+            memory_.status[kThreadsQuestions] += questions;
+        }
+
         // Thread `thread` goes on as `entry` when units are back, its state in its
         // frame.
         void later(uint32_t entry, uint32_t thread) {
@@ -456,7 +483,7 @@ namespace km {
         template <typename T>
         bool take(uint32_t pair, uint32_t to, uint32_t from, T& value) {
             uint32_t* slot = (
-                home(to) == rank() ? met(kBoxValue, pair, to, from) : nullptr
+                home(pair >> 8, to) == rank() ? met(kBoxValue, pair, to, from) : nullptr
             );
             if (slot != nullptr) {
                 get(slot, kBoxHead, value);
@@ -469,7 +496,7 @@ namespace km {
         // here.
         KM_ONCE void wait(uint32_t pair, uint32_t to, uint32_t from, uint32_t entry) {
             const uint32_t number = park(kFrameWaits, entry, to);
-            if (home(to) == rank()) {
+            if (home(pair >> 8, to) == rank()) {
                 uint32_t* words = store(kBoxWaits, pair, to, from);
                 words[0] = rank() | entry << 16;
                 words[1] = number;
@@ -481,7 +508,7 @@ namespace km {
             out_[3] = from;
             out_[4] = rank() | entry << 16;
             out_[5] = number;
-            pass(home(to), layout_.box_waits);
+            pass(home(pair >> 8, to), layout_.box_waits);
         }
 
         // A thread that waits elsewhere, at its home rank.
@@ -497,12 +524,13 @@ namespace km {
             }
         }
 
-        // `count` threads of method `method` (0 on): thread i starts on rank i mod the
-        // ranks, while the rank has `units` units free and, `framed`, a frame.
+        // `count` threads of method `method` (0 on): thread i starts on its home rank,
+        // while that has `units` units free and, `framed`, a frame.
         void begin(uint32_t method, uint32_t count, uint32_t units, bool framed) {
             Starts& starts = starts_[method];
-            starts.next = rank();
-            starts.count = count;
+            const uint32_t at = rank() - layout_.spans[method].first;
+            starts.next = at;
+            starts.count = at < layout_.spans[method].count ? count : 0;
             starts.framed = framed;
             units_ = most(units_, units);
         }
@@ -527,7 +555,7 @@ namespace km {
                     Starts& starts = starts_[method];
                     while (may_start(starts) && free() >= units_) {
                         const uint32_t index = starts.next;
-                        const uint32_t ranks = messages_.count();
+                        const uint32_t ranks = layout_.spans[method].count;
                         starts.next = (
                             starts.count - index > ranks ? index + ranks : starts.count
                         );
@@ -784,6 +812,9 @@ namespace km {
                 for (uint32_t index = 0; index < packet.count; index++) {
                     const volatile uint32_t* in = packet[index];
                     const uint32_t entry = messages_.handler();
+                    if (entry == Program::kBatch) {
+                        continue;  // answered with the packet's others, after this
+                    }
                     if (entry == Program::kLayout.token) {
                         threads_.token(in);
                     } else if (entry == Program::kLayout.box_value) {
@@ -796,6 +827,21 @@ namespace km {
                 }
                 more();
             });
+        }
+
+        // A batch of `questions` begins; answer its question `question`, its answer's
+        // `words` words from word 3 on; it ends.
+        void batch(uint32_t questions) {
+            batch_began_ = wall();
+            threads_.batched(questions);
+        }
+
+        void answered(const uint32_t* question, uint32_t words) {
+            threads_.answered(question, words);
+        }
+
+        void batch_end() {
+            busy_ += wall() - batch_began_;
         }
 
         void close() {
@@ -829,7 +875,7 @@ namespace km {
         Messages& messages_;
         Threads threads_;
         const uint32_t* args_;
-        uint32_t busy_ = 0, began_ = wall();
+        uint32_t busy_ = 0, began_ = wall(), batch_began_ = 0;
         bool failed_ = false;
     };
 

@@ -13,6 +13,7 @@ from komorebi.dsl.threads.front import (
     Array,
     BatchMethod,
     HomeOptions,
+    Matrix,
     Object,
     Placed,
     ThreadMethod,
@@ -34,12 +35,16 @@ class Owner:
     def __init__(self, cls, constants=None):
         self.cls = cls
         self.placed, self.threads, self.helpers, self.batches = {}, {}, {}, {}
+        self.matrices = {}
         self.merges, self.tile_functions = {}, {}
         for klass in reversed(cls.__mro__):
             for name, annotation in inspect.get_annotations(klass).items():
                 if isinstance(annotation, Placed):
-                    self.placed[name] = annotation
+                    matrix = isinstance(annotation.type, Matrix)
+                    (self.matrices if matrix else self.placed)[name] = annotation
             for name, value in vars(klass).items():
+                for known in (self.threads, self.helpers, self.batches):
+                    known.pop(name, None)  # a parent's of that name: the class's own
                 if isinstance(value, ThreadMethod):
                     self.threads[name] = value
                 elif isinstance(value, BatchMethod):

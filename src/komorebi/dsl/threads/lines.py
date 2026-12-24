@@ -551,10 +551,12 @@ class Lines:
             self.changes = True
 
     def made_array(self, node):
-        """km.Words[n](...): n values, or a copy of one array's."""
+        """km.Words[n](...): n values, a copy of one array's, or none: zeros."""
         kind = self.f.typing.of(node)
         if not isinstance(kind, Array):
             self.refuse(node, f"{ast.unparse(node.func)} makes no array", "km.Words[n]")
+        if not node.args:
+            return Value(f"{kind.cxx}{{}}", kind)
         if len(node.args) == 1 and kind.count > 1:
             value = self.value(node.args[0])
             if value.kind == kind:
@@ -563,7 +565,7 @@ class Lines:
             self.refuse(
                 node,
                 f"{kind.name} has {kind.count} elements, {len(node.args)} given",
-                "give a value for each, or one array to copy",
+                "give a value for each, one array to copy, or nothing for zeros",
             )
         parts = ", ".join(
             self.fit(self.scalar(self.value(arg), arg), kind.element, arg, "an element")

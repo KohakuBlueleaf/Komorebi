@@ -8,12 +8,13 @@ from pathlib import Path
 import numpy as np
 
 from komorebi.device import mock
+from komorebi.dsl import program as made
 from komorebi.dsl.files import builds, put, text_key
 from komorebi.dsl.front.names import spelling
 from komorebi.dsl.program import constants_given, runtime_kernels
 from komorebi.dsl.threads.cut import cut_owner
 from komorebi.dsl.threads.front import F32
-from komorebi.dsl.threads.moving import COMPUTE, STARTS_WORD, Moving, lowers
+from komorebi.dsl.threads.moving import STARTS_WORD, Moving, compute_source, lowers
 from komorebi.dsl.threads.owner import Owner
 from komorebi.dsl.threads.placement import placements
 from komorebi.dsl.threads.report import report
@@ -21,16 +22,17 @@ from komorebi.errors import MessagesGaveUp, ProgramError
 from komorebi.program import description
 
 # A program's own names, which no state takes.
-TAKEN = {"report", "run", "busy", *dir(description.Program)}
+TAKEN = {"report", "run", "busy", "batch", *dir(description.Program)}
 TAKEN |= {
     step.argval
     for step in dis.get_instructions(description.Program.__init__)
     if step.opname == "STORE_ATTR"
 }
-ENDED, LEFT, UNREAD, BUSY, CYCLES = range(5)  # km_threads.hpp kThreads*
+# km_threads.hpp kThreads*
+ENDED, LEFT, UNREAD, BUSY, CYCLES, BATCHES, QUESTIONS = range(7)
 STATUS_WORDS = 8
 WAITS, FRAME_ENTRY, FRAME_THREAD = 2, 1, 2  # km_threads.hpp kFrame*
-UNITS = 4  # messages a core may have alive, at least: a thread's, its values', a token
+UNITS = 8  # messages a core may have alive, at least: at 4 a value waits for a token
 COUNTERS = 2  # tiles that count messages, after the ranks
 
 
@@ -40,7 +42,7 @@ def prepare(cls):
     owner = Owner(cls)
     if not owner.threads:
         return
-    for name in owner.placed:
+    for name in (*owner.placed, *owner.matrices):
         if name in TAKEN:
             raise ProgramError(
                 f"{cls.__name__}.{name}: program.{name} is the program's own; give the "
@@ -65,8 +67,8 @@ class State:
             words = np.tile(placement.table(), (cores, 1))
             self.table = session.tensor(words, "uint32", shard_grid=grid)
 
-    def addresses(self):
-        return [each.address for each in (self.tensor, self.table) if each is not None]
+    def tensors(self):
+        return [each for each in (self.tensor, self.table) if each is not None]
 
     def write(self, values):
         rows = np.zeros(self.tensor.shape, np.uint32)
@@ -76,6 +78,32 @@ class State:
     def read(self):
         rows = self.tensor.read()[: self.placement.ranks]
         return self.placement.values(rows)
+
+
+class Weights:
+    """A matrix of a made program: read and written whole, between two runs; its values
+    rounded to bfloat16."""
+
+    def __init__(self, session, name, matrix):
+        self.name, self.shape = name, (matrix.rows, matrix.columns)
+        self.padded = np.zeros([32 * n for n in matrix.tiles], np.float32)
+        self.tensor = session.tensor(self.padded, "bfloat16", "tile")
+
+    def write(self, values):
+        values = np.asarray(values, np.float32)
+        if values.shape != self.shape:
+            raise ProgramError(
+                f"{self.name}: an array of shape {self.shape}, got {values.shape}"
+            )
+        bits = values.view(np.uint32)
+        half = (bits + np.uint32(0x7FFF) + (bits >> np.uint32(16) & np.uint32(1))) >> 16
+        self.padded[: self.shape[0], : self.shape[1]] = (
+            half.astype(np.uint32) << np.uint32(16)
+        ).view(np.float32)
+        self.tensor.write(self.padded)
+
+    def read(self):
+        return self.padded[: self.shape[0], : self.shape[1]].copy()
 
 
 def make(
@@ -96,21 +124,28 @@ def make(
     cls = type(self)
     constants, values = constants_given(cls, {}, given)
     owner = Owner(cls, constants)
-    self.session, self.deadline = session, deadline
+    self.name, self.session, self.deadline = cls.__name__, session, deadline
     self.ranks = session.ranks - COUNTERS if ranks is None else ranks
     self.methods = cut_owner(owner)
     for name, thread in self.methods.items():
         if not lowers(thread):
             raise ProgramError(
-                f"{cls.__name__}.{name}: a thread that works on tiles, or asks a "
-                f"km.{spelling('batch')} method, is not lowered yet"
+                f"{cls.__name__}.{name}: a thread that works on tiles is not lowered "
+                "yet"
             )
     self.lowered = Moving(owner, self.methods)
     fewest = max(UNITS * self.ranks, session.ranks)
     if live < fewest:
-        raise ProgramError(f"{cls.__name__}: live={live}; {fewest} at least")
-    placed = placements(cls.__name__, owner, self.ranks, place or {}, copies or {})
+        raise ProgramError(
+            f"{cls.__name__}: live={live} messages alive over {self.ranks} cores; "
+            f"{fewest} at least: with fewer a value waits for the others' messages"
+        )
+    place = dict(place or {})
+    self.spans = spans_of(owner, self.ranks, place)
+    placed = placements(cls.__name__, owner, self.ranks, place, copies or {})
     self.states = {name: State(session, each) for name, each in placed.items()}
+    for name, matrix in owner.matrices.items():
+        self.states[name] = Weights(session, name, matrix.type)
     for name in values:
         if name not in self.states:
             raise ProgramError(
@@ -120,10 +155,11 @@ def make(
     for name, state in self.states.items():
         if name in values:
             state.write(values[name])
-        elif owner.placed[name].kind != "home":
+        elif name in owner.matrices or owner.placed[name].kind != "home":
+            kind = {**owner.placed, **owner.matrices}[name].kind
             raise ProgramError(
-                f"{cls.__name__}: {name} is read only, a "
-                f"km.{spelling(owner.placed[name].kind)}; give its values, {name}="
+                f"{cls.__name__}: {name} is read only, a km.{spelling(kind)}; give its "
+                f"values, {name}="
             )
     self.frames = frames if self.lowered.frame_words else 0
     self.slots_of_box = slots if self.lowered.slot_words else 0
@@ -141,36 +177,94 @@ def make(
         )
         for words in memory
     )
-    reader, writer = runtime_kernels()
     folder = write(self, cls, placed)
-    addresses = [each.address for each in (self.status, self.frame_memory, self.box)]
-    for state in self.states.values():
-        addresses += state.addresses()
-    description.Program.__init__(
-        self,
-        cls.__name__,
-        kernels={"reader": reader, "compute": folder / "compute.cpp", "writer": writer},
-        args=lambda core: ([], [], addresses),
-        handlers=folder / "handlers.h",
-    )
-    self.dynamic(
-        *self.methods,
-        max_live=live,
-        message_bytes=self.lowered.message_bytes(),
-        counters=COUNTERS,
-    )
+    given = [self.status, self.frame_memory, self.box]
+    for name in placed:
+        given += self.states[name].tensors()
+    options = {
+        "max_live": live,
+        "message_bytes": self.lowered.message_bytes(),
+        "counters": COUNTERS,
+    }
+    kernels = threads_program if self.lowered.batch is None else batch_program
+    self.program = kernels(self, folder, given)
+    self.program.dynamic(self.program.starts, **options)
     for name, state in self.states.items():
         setattr(self, name, state)
 
 
+def spans_of(owner, ranks, place):
+    """{method: its range of ranks} of the threads and asked methods `place` names,
+    taken out of it; the others keep off the ranks given to a batch method."""
+    methods = {*owner.threads, *owner.helpers, *owner.batches}
+    spans = {name: place.pop(name) for name in list(place) if name in methods}
+    for name, span in spans.items():
+        if not isinstance(span, range) or span.step != 1 or not span:
+            raise ProgramError(
+                f"{owner.cls.__name__}: place of {name} is {span!r}; give the ranks it "
+                f"runs on, a range: range({ranks // 2}, {ranks})"
+            )
+        if span.start < 0 or span.stop > ranks:
+            raise ProgramError(
+                f"{owner.cls.__name__}: place of {name} is {span!r}, and the ranks are "
+                f"0 to {ranks - 1}"
+            )
+    for batch in owner.batches:
+        span = spans.get(batch, range(ranks))
+        if len(span) == ranks:
+            continue
+        for name in sorted(methods - spans.keys()):
+            if span.start != 0 and span.stop != ranks:
+                raise ProgramError(
+                    f"{owner.cls.__name__}: {batch} is on ranks {span.start} to "
+                    f"{span.stop - 1}, with others on both sides; say in place= where "
+                    f"{name} runs, or give {batch} the first or the last ranks"
+                )
+            spans[name] = range(span.start) if span.start else range(span.stop, ranks)
+    return spans
+
+
+def threads_program(self, folder, given):
+    """The program of threads that do no tile work: compute's alone, the movers the
+    runtime's."""
+    reader, writer = runtime_kernels()
+    addresses = [tensor.address for tensor in given]
+    program = description.Program(
+        self.name,
+        kernels={"reader": reader, "compute": folder / "compute.cpp", "writer": writer},
+        args=lambda core: ([], [], addresses),
+        handlers=folder / "handlers.h",
+    )
+    program.starts = next(iter(self.methods))
+    return program
+
+
+def batch_program(self, folder, given):
+    """The program of threads that ask a batch method: the class compiler's, of the
+    class whose handler runs the threads and answers their questions."""
+    names = [f"given_{n}" for n in range(len(given))]
+    cls = self.lowered.batch_class(description.Program, folder, names)
+    made.prepare(cls)
+    _, batch = self.lowered.batch
+    weights = {name: self.states[name].tensor for name in batch.weights}
+    program = cls(
+        session=self.session,
+        log=lambda line: None,
+        **dict(zip(names, given, strict=True)),
+        **weights,
+    )
+    program.starts = batch.name
+    return program
+
+
 def write(self, cls, placed):
-    """The program's generated files, in a folder named by their text."""
+    """The threads' generated files, in a folder named by their text."""
     name = cls.__name__
     files = {
         "threads.hpp": self.lowered.header(
-            name, self.ranks, placed, self.frames, self.slots_of_box
+            name, self.ranks, placed, self.frames, self.slots_of_box, self.spans
         ),
-        "compute.cpp": COMPUTE.format(name=name, methods=len(self.methods)),
+        "compute.cpp": compute_source(name, len(self.methods)),
         "handlers.h": handlers(name, self.methods),
     }
     source = next(iter(self.methods.values())).file
@@ -193,7 +287,8 @@ def handlers(name, threads):
 def run(self, threads, count, *args):
     """Runs threads 0 to count - 1 of a thread method, or of each of a list of them, all
     with `args`, to their end; returns the run's event (`.microseconds`). After it
-    `program.busy` is the share of the run each core worked on threads."""
+    `program.busy` is the share of the run each core worked on threads and answers, and
+    `program.batch` the mean questions a batch method had together."""
     given = threads if isinstance(threads, list | tuple) else [threads]
     names = [getattr(each, "name", each) for each in given]
     for name in names:
@@ -202,9 +297,16 @@ def run(self, threads, count, *args):
                 f"{self.name} has no thread {name!r}: {', '.join(self.methods)}"
             )
     words = command(self.methods, names, count, args)
-    loaded = self.session.load(self, deadline=self.deadline)
+    loaded = self.session.load(self.program, deadline=self.deadline)
+    if self.lowered.batch is not None and self.lowered.batch[1].weights:
+        _, batch = self.lowered.batch
+        span = self.spans.get(batch.name, range(self.ranks))
+        weights = [self.states[name].tensor for name in batch.weights]
+        loaded.wait(
+            loaded.submit(self.program.load, (span.start, len(span)), args=weights)
+        )
     group = (0, self.ranks + COUNTERS)
-    handle = loaded.submit(names[0], group, words, exclusive=True)
+    handle = loaded.submit(self.program.starts, group, words, exclusive=True)
     try:
         loaded.drain(timeout=self.deadline + 5.0)
         loaded.stop()
@@ -214,14 +316,15 @@ def run(self, threads, count, *args):
     event = loaded.event(handle)
     status = self.status.read()[: self.ranks].astype(np.int64)
     if not mock.active():
-        ended(self, names, count, status, self.frame_memory.read()[: self.ranks])
+        ended(self, names, count, status, self.frame_memory.read)
     self.busy = status[:, BUSY] / np.maximum(status[:, CYCLES], 1)
+    self.batch = status[:, QUESTIONS].sum() / max(status[:, BATCHES].sum(), 1)
     return event
 
 
 def ended(self, names, count, status, frames):
     """Raises when the cores are quiet and a thread has not ended, or a value sent has
-    not been waited for: which, and what it waits for."""
+    not been waited for: which, and what it waits for, by what `frames()` reads."""
     wanted, seen = count * len(names), int(status[:, ENDED].sum())
     if seen == wanted and not status[:, UNREAD].any():
         return
@@ -234,7 +337,7 @@ def ended(self, names, count, status, frames):
     parked = []
     if self.frames:
         words = self.lowered.frame_words
-        heads = frames[:, : self.frames * words].reshape(-1, words)
+        heads = frames()[: self.ranks, : self.frames * words].reshape(-1, words)
         parked = heads[heads[:, 0] == WAITS]
     waits = [
         f"thread {int(head[FRAME_THREAD])} of "
@@ -245,9 +348,10 @@ def ended(self, names, count, status, frames):
     if waits:
         text += f"; {len(parked)} wait for a value nobody gave: " + "; ".join(waits)
     if status[:, LEFT].any():
+        cores = min(len(self.spans.get(name, range(self.ranks))) for name in names)
         text += (
             f"; others never started for want of a frame: frames={self.frames}, and "
-            f"{-(-count // self.ranks) * len(names)} is enough for all"
+            f"{-(-count // cores) * len(names)} is enough for all"
         )
     raise ProgramError(text)
 

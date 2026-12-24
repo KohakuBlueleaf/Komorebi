@@ -2,6 +2,7 @@
 that names it, a name the generated C++ takes, a wait of the generated code there."""
 
 import ast
+import copy
 import inspect
 import keyword
 import re
@@ -85,7 +86,11 @@ MAKE_OPTIONS = (
 
 
 def source_of(function):
-    """The function's def, parsed, with its file's line numbers."""
+    """The function's def, parsed, with its file's line numbers; of a handler another
+    compiler made of a method's lines, what it made (`made_source`)."""
+    if hasattr(function, "made_source"):
+        definition, lines, first = function.made_source
+        return copy.deepcopy(definition), lines, first
     lines, first = inspect.getsourcelines(function)
     tree = ast.parse(textwrap.dedent("".join(lines)))
     ast.increment_lineno(tree, first - 1)
