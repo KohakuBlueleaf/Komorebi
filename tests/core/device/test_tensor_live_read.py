@@ -41,8 +41,9 @@ def test_a_read_after_the_stop_or_with_no_run_reads():
     assert tensor(lambda: False).read().shape == (1, 1024)
     assert tensor(None).read().shape == (1, 1024)
     run = SimpleNamespace(stopped=False)
-    session = SimpleNamespace(run=run)
+    session = SimpleNamespace(run=run, unload=lambda: None)
     assert Session._run_loaded(session)
     run.stopped = True
     assert not Session._run_loaded(session)
-    assert not Session._run_loaded(SimpleNamespace(run=None))
+    session.run = None
+    assert not Session._run_loaded(session)

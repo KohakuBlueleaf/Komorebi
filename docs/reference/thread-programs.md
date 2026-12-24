@@ -196,6 +196,11 @@ it `program.busy` is the share of the run each core worked, and `program.batch` 
 questions a batch method had together, on average. A state is an attribute: `read()` and
 `write(array)` between two runs, shaped as its count and then its array's elements.
 
+The first run loads the program, about half a second; it then stays on the cores, and a
+later run costs one or two milliseconds beside its own time. Another program's run or
+load, a new tensor and a write of a matrix unload it, and the next run loads it again.
+Threads run on one card.
+
 | Keyword of the make | What it is |
 |---|---|
 | a state's name | its values; a home not given starts at 0 |
