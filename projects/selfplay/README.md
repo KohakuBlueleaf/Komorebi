@@ -5,20 +5,21 @@ small network plays games against itself, the network learns from them, and the 
 network plays the old one. On the card a game is a thread: its tree stays in its core's
 L1, and a leaf is a question to another core.
 
-What runs where today: the thread program plays whole games on the card, move for move the
-host's, with a stand-in where the network will answer. The network is trained on the
-host; its products on the card are emulated here, not run.
+What runs where today: the card plays, its search and its network both, whole games
+against itself or one move against a person. The training loop and its self-play are the
+host's.
 
 ## Files
 
 - `othello.py`: self-play, and the search for one move, as a thread program for the card.
+- `match.py`: the card against the alpha-beta player.
 - `web/`: a page to play against it: `server.py` and `page.html`.
 - `game/othello.hpp`: the rules. A board is two 32-bit halves.
 - `search/tree.hpp`: one game's tree in a fixed block.
   - `card.py`: a game on every core with a stand-in for the network.
   - `instructions.py`, `instructions.cpp`, `rv32.cpp`: what the search executes on the
     card's CPU, counted by a small RISC-V interpreter.
-  - `stand_in.hpp`: the game those two play.
+  - `stand_in.hpp`: the game those two play, answers drawn from the position's bits.
 - `net/model.py`: the network in numpy, its weight tiles, the card's arithmetic.
 - `reference/`:
   - `solver.hpp`: the exact end of a game, and the alpha-beta opponent.
@@ -26,8 +27,7 @@ host; its products on the card are emulated here, not run.
   - `plain.py`: the rules written plainly and slowly.
 - `train/`:
   - `run.py`: the loop.
-  - `play.py`: many games at once; `selfplay()` is the function the card's program
-    will replace.
+  - `play.py`: many games at once, on the host.
   - `learn.py`: the network in torch.
   - `strength.py`: a saved network's report, on a GPU, in about a minute.
   - `games.cpp`, `native.py`: the host's games in C++ and their Python side.
@@ -39,19 +39,21 @@ python projects/selfplay/train/run.py <out> --size large --gpu 0 --minutes 110
 python projects/selfplay/train/strength.py <out>/kept_015.npz
 python projects/selfplay/search/instructions.py 128 256 384
 python projects/selfplay/search/card.py
-python projects/selfplay/othello.py
-python projects/selfplay/web/server.py               # then open http://127.0.0.1:8765/
-python projects/selfplay/web/server.py --host-only   # without a card
+python projects/selfplay/train/run.py <net> --size card --gpu 0 --minutes 10
+python projects/selfplay/othello.py <net>/kept_007.npz
+python projects/selfplay/match.py <net>/kept_007.npz
+python projects/selfplay/web/server.py <net>/kept_007.npz    # http://127.0.0.1:8765/
+python projects/selfplay/web/server.py <net>/kept_007.npz --host-only
 ```
 
 - `run.py` needs torch and a GPU that no other process uses; it stops when one appears.
   It writes a network each time one is kept, and a line a generation to `log.jsonl`.
 - `instructions.py` needs the card's compiler (`TT_METAL_HOME`), no card.
 - `server.py` holds its card until it is interrupted. It answers whoever reaches its
-  address (`--host`), without a password. With `--host-only`, `--network` takes a kept
-  network.
-- `card.py` and `othello.py` need a card, or `kmr prebuild --cards 0` in front to build
-  alone.
+  address (`--host`), without a password. `--host-only` needs no card.
+- `othello.py`, `match.py` and the page take a network of size `card`.
+- `card.py`, `othello.py` and `match.py` need a card, or `kmr prebuild --cards 0` in
+  front to build alone.
 - The C++ is built on first use by g++ with OpenMP into `build/`.
 - The tests are `tests/projects/test_selfplay.py`.
 
@@ -72,9 +74,11 @@ advance(tree, choose(tree, sample));   // the subtree of the move stays
 ```
 
 - **Between `select` and `expand` the thread waits.** The question is `leaf(tree)`, 16
-  bytes. The answer is 65 bfloat16 values, 130 bytes.
+  bytes. The answer is 60 logits and the value before tanh; the centre's four squares
+  are never moves.
 - **Integers only.** Values have 14 fraction bits, priors 16. The compute CPUs have no
   floating point, and the host takes the same decisions bit for bit.
+- **tanh is the search's own,** made of its e^-x: at most 0.0024 from the real one.
 - **A node** is 24 bytes: position, visits, parent, first edge, edge count. **An edge** is
   16 bytes: the sum of its values, visits, child, prior, move, and two terms kept ready so
   that choosing an edge divides nothing: the mean, and prior / (1 + visits).
@@ -95,22 +99,29 @@ work is tile products; 32 positions are one tile row.
 | small | 256, 256 | 120 | 284 KB | 170 KB | 4,370 |
 | medium | 512, 512 | 368 | 825 KB | 472 KB | 13,400 |
 | large | 512, 512, 512 | 624 | 1,382 KB | 783 KB | 22,710 |
+| card | 255, 255, 255, 255 | 240 | 480 KB | | 8,740 |
 
 A batch is 32 positions. The cycles are 36.4 a product, measured in
 [tile_cost](../../experiments/language/tile_cost/README.md) for blocks of 2 x 2 x 4 tiles:
 the products alone, without the inputs' unpacking, the biases, tanh and the packs. Bias
 tiles are bfloat16 in every column.
 
+`card` is the size `othello.py` runs. Its method that answers questions together has
+products alone, of at most 256 columns, with weights in bfloat16; so a layer has a 256th
+unit that is always 1, and the next layer's biases are that unit's weights
+(`model.for_card()`). In the inputs the 1 is a centre square, which one of the players
+always holds.
+
 The policy is trained over the legal moves alone. Trained over all 64 squares, it spends
 weights of 5 to 8 on pushing down squares that are never read; in bfp8_b, where 16
 neighbours share an exponent, that changed the most likely move in 28 % of positions.
 
-**The card takes the large network, in bfp8_b at HiFi2.** After 46 minutes of training
-each, side by side, it scored 0.534 in 400 games against the medium one, both with 128
-simulations (a standard error is about 0.025). It costs 1.7 times the products, but
-those are a tenth of the card's work beside the search (below), and in bfp8_b it leaves
-room for eight trees of 40 KiB. The medium one is the choice where L1 is short: 311 KB
-less.
+**The large network, in bfp8_b at HiFi2, is what the card should take.** After 46
+minutes of training each, side by side, it scored 0.534 in 400 games against the medium
+one, both with 128 simulations (a standard error is about 0.025). It costs 1.7 times the
+products, but those are a tenth of the card's work beside the search (below), and in
+bfp8_b it leaves room for eight trees of 40 KiB. The medium one is the choice where L1
+is short: 311 KB less.
 
 The card's arithmetic, emulated, against float32: 4,000 random positions of 6 to 48
 moves, the last kept networks of both sizes, by `strength.py`.
@@ -131,39 +142,47 @@ emulation has exact products and float32 sums; the matrix unit's own sums are no
 
 `othello.py` is the search again, in the language of [threads written
 straight](../../docs/reference/thread-programs.md): the board, the moves, the tree as an
-object the thread holds, and the thread that plays one game. `evaluate` is one method, the
-position's four words to a value and 64 logits, today `stand_in.hpp`'s. Every game
-ends with the host's plies, questions, discs, moves and sums of every root.
+object the thread holds, a thread that plays one game and one that thinks about one move.
+A leaf is `km.ask(self.evaluate[i], position)`. `evaluate` is a batch method: the
+questions that reach one of its cores together are the rows of one matrix.
 
-One run on every core but the two that count messages (118), 8 games a core at once, 944
-games of 128 visits a root (2026-12-25, AICLK 1,350 MHz): all 944 end as the host's, in
-246.3 ms. The cores are busy 92 % of it, 5.80 us of a core a question, 18.8 million
-questions a second.
+Given the same answers, its tree and `search/tree.hpp` have the same visits at every move:
+132 turns of 3 games, no noise at the root, the thread's class run in Python. On the card
+the network's sums are added in another order, so whole games may part from the host's:
+in 2,000 positions of the match the card's move is the host's in 97.5 %.
 
-On one core alone (`--ranks 1`) a question is the core's own and sends no message: 4.03
-us. Both times hold the stand-in's own work, 808 instructions.
+848 or 624 games of self-play at once, 8 a searching core, 128 visits a root, the
+network after 6 and 7 generations (2026-12-25, AICLK 1,350 MHz):
 
-`card.py` plays the same games with `search/tree.hpp` itself, one on each of 120 cores,
-no messages: the slowest takes 16.6 ms, 3.2 us a question, all of them the host's.
+| cores that search | with the network | questions a second | together, of 32 | busy, searching | busy, network |
+| --- | --- | --- | --- | --- | --- |
+| 106 | 12 | 3.83 M | 16.5 | 22 % | 99 % |
+| 78 | 40 | 5.66 M | 3.4 | 45 % | 95 % |
 
-What a question costs, in instructions of the card's CPU (the game of seed 1, 5,078
-questions in 5,380 simulations), by `rv32.cpp`: `instructions.py` gives the first
-column's parts a simulation; the second was taken by hand from the generated kernel's text.
+- **The network's cores are the limit, by their small batches.** A batch is the questions
+  of one packet, though more have arrived. Solved from the two rows, a batch costs about
+  16 us and 2 us a question more; its tile products alone are 6.5 us.
+- **A question costs a searching core about 6.1 us,** its messages with it.
 
-| part | `tree.hpp` | `othello.py` |
+`card.py` plays games with `search/tree.hpp` itself, one on each of 120 cores, no
+messages, a stand-in for the network: the slowest takes 17.0 ms, 3.2 us a question, all
+of them the host's. What a question costs there, in instructions of the card's CPU (the
+game of seed 1, 4,997 questions in 5,202 simulations, `instructions.py`): 1,312 down to
+the leaf (`select`), 987 for the answer and the way back up (`expand`), 127 for the moves
+played (`advance`). With the same stand-in, the thread form's lines took a third more
+instructions: checks of indices, bits counted without the CPU's instructions for it,
+copies.
+
+**Against alpha-beta,** by `match.py`: 400 games a depth, both sides of 200 openings of 8
+random moves, 128 simulations a move, no noise, the network after 7 generations (8.5
+minutes of training). The host's column is the training run's own match, which has other
+openings and keeps the tree between moves; a standard error is about 0.015.
+
+| alpha-beta | the card | the host |
 | --- | --- | --- |
-| down to the leaf (`select`) | 1,297 | 1,525 |
-| the stand-in | 550 | 808 |
-| the answer and the way back up (`expand`) | 1,014 | 1,399 |
-| the moves played (`advance`, `play`) | 120 | 173 |
-
-- **The thread form's lines cost a third more instructions.** Checks of indices are 176 of
-  the 946; counting bits without the CPU's instructions for it is about 90; the
-  stand-in's answer is made of 33 zeros first and handed on by copy.
-- **A message each way costs 1.8 us of the cores' time,** the step from 4.03 to 5.8 us.
-- **The network's share, an estimate.** Its products take 16.8 us for 32 positions of the
-  large size, 0.53 us an answer. Without the stand-in a question is about 5.1 us of a
-  searching core, so one core with the network would serve nine or ten that search.
+| depth 2 | 0.988 | 0.989 |
+| depth 4 | 0.917 | 0.938 |
+| depth 6 | 0.829 | 0.836 |
 
 **L1.** The block is 64 KiB: 416 nodes and 3,470 edges. In self-play with the trained
 network:
@@ -176,28 +195,27 @@ network:
 
 So the block holds 256 simulations a move. Training and the card use 128, for which
 `othello.py` holds 192 nodes and 2,256 edges in 40,748 bytes. Eight trees of 64 KiB and
-the large network in bfp8_b are 1,307,648 of the about 1,350,000 bytes a program has, too
-many once messages and tiles need room; with `othello.py`'s trees they are 1,109,344. In bfloat16 the
-large network does not fit beside any tree.
+the large network in bfp8_b are 1,307,648 of the about 1,350,000 bytes a program has,
+too many once messages and tiles need room; with `othello.py`'s trees they are
+1,109,344. In bfloat16 the large network does not fit beside any tree.
 
 ## Playing against it
 
-For one move every core searches the same position: `think`, 8 threads a core, 944 trees,
-each with its own noise at the root. Each sends its root's visits to one home of 64
-counts that adds them, and the most visited square is played. The page shows, after each
-of its moves:
+For one move every searching core searches the same position: `think`, 8 threads a core,
+624 trees, each with its own noise at the root. Each sends its root's visits to one home
+of 64 counts that adds them, and the most visited square is played. The page shows, after
+each of its moves:
 
 - the visits on every square, and the value its player expects;
 - for every core, at its place in the program's grid, the move its own trees prefer, its
-  simulations and the share of the time it was busy.
+  simulations and the share of the time it was busy; or that it holds the network;
+- how many positions the network answered together.
 
 A person picks a colour and the simulations a tree, takes moves back, or watches it play
-itself. It plays with the stand-in for now, so it plays badly.
-
-At 128 simulations a tree a search takes 6.4 to 6.8 ms early in the game (2026-12-25,
-AICLK 1,350 MHz); in the three positions compared, its visits and value are those of the
-same 944 trees searched on the host. A move on the page takes about 2 s: every run loads
-the program again and reads back the memory of its threads.
+itself. In a trial through the page it won three games of three against alpha-beta of
+depth 2: by 26 and 50 with 128 simulations a tree, by 4 with 32. A move took 0.7 s, of
+which the search in the middle of a game is about 12 ms: every run loads the program
+again.
 
 ## Checks
 
@@ -220,7 +238,6 @@ the program again and reads back the memory of its threads.
 - **The card's compiler** (`-O3`, the card's instruction set): the interpreted game leaves
   the host's record: its questions, moves, final discs and a hash of every root's value
   sums. So does the card's own CPU, on 120 cores.
-- **The thread program** is compared with the same records after every run.
 
 ## Trained
 
