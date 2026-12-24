@@ -47,9 +47,11 @@ def on_ranks(
     owner = Owner(cls, constants)
     threads = cut_owner(owner)
     lowered = Moving(owner, threads)
-    placed = placements(cls.__name__, owner, ranks, place or {}, copies or {})
+    place = dict(place or {})
+    spans = program.spans_of(owner, ranks, place)
+    placed = placements(cls.__name__, owner, ranks, place, copies or {})
     folder = Path(folder)
-    header = lowered.header(cls.__name__, ranks, placed, frames, slots)
+    header = lowered.header(cls.__name__, ranks, placed, frames, slots, spans)
     (folder / "threads.hpp").write_text(header)
     command = ["g++", *FLAGS, *CHECKS, "-I", str(INCLUDE), "-I", str(folder)]
     built = subprocess.run(
@@ -91,7 +93,7 @@ def on_ranks(
         found[name], after = each.values(after[:size].reshape(ranks, -1)), after[size:]
         after = after[ranks * each.count :] if each.cxx == "km::Table" else after
     made_program = types.SimpleNamespace(
-        name=cls.__name__, lowered=lowered, frames=frames, ranks=ranks
+        name=cls.__name__, lowered=lowered, frames=frames, ranks=ranks, spans=spans
     )
     program.ended(made_program, names, count, status, after.reshape(ranks, -1))
     return found

@@ -232,6 +232,11 @@ NAMES = {
     "batch_questions": Name(
         "batch", "@km.batch(32): an asked method given a packet's questions", None
     ),
+    "question_rows": Name(
+        "rows",
+        "km.rows(f(q) for q in questions): a matrix with a row a question",
+        None,
+    ),
     "place_block": Name("block", "place={'x': km.block}: runs of indices a rank", None),
     "place_cyclic": Name("cyclic", "place={'x': km.cyclic}: i mod the ranks", None),
     "merge_add": Name("add", "merge=km.add: an emitted value is added", None),

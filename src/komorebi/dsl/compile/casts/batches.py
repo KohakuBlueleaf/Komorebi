@@ -305,16 +305,26 @@ def fill_rows(frame, node, field_, source):
     field_fills.producer(frame, node, field_, "product")
     buffer, held = packed_field(frame, field_)
     place = "km_batch[km_row]"
+    freed = (
+        f"if ({held}) {{  // the last write's pages: their products are done\n"
+        f"    cb_pop_front({buffer}, {buffer}Pages);\n"
+        "}\n"
+    )
+    if hasattr(kind, "filled_by"):  # rows a function works out from the messages
+        text = (
+            f"{freed}{kind.filled_by}(compute, km_messages, km_ok, {buffer}, "
+            f"{buffer}Pages, km_batched, [&](uint32_t km_row) {{\n"
+            f"    return km_packet[{place}];\n"
+            f"}});\n{held} = km_ok;"
+        )
+        return [], [Line(text, {"km_ok", "km_messages"})]
     values = (
         f"km_packet.body({place}).words()"
         if kind.body
         else f"km_packet[{place}] + k{cls.__name__}{camel(array)}"
     )
     text = (
-        f"if ({held}) {{  // the last write's pages: their products are done\n"
-        f"    cb_pop_front({buffer}, {buffer}Pages);\n"
-        "}\n"
-        f"km::fill_rows(compute, km_ok, {buffer}, {buffer}Pages, km_batched, "
+        f"{freed}km::fill_rows(compute, km_ok, {buffer}, {buffer}Pages, km_batched, "
         f"{kind.count}, {kind.format.itemsize}, [&](uint32_t km_row) {{\n"
         f"    return {values};\n"
         "});\n"

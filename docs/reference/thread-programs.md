@@ -61,6 +61,7 @@ The class declares its state; an index says which part of it.
 | `km.Home[T, n]` | one owner an index, read and written only there |
 | `km.Copies[T, n]` | read only, on one core or several; a go takes a holder, itself first |
 | `km.Everywhere[T, n]` | read only, on every core |
+| `km.Copies[km.bf16, rows, columns]` | a matrix, read only, on the cores of the batch method that reads it |
 
 How an emitted value meets a home is the class's:
 `film: km.Home[km.Floats[3], PIXELS] = km.home(merge=km.add)`, one of `km.add`, `km.min`,
@@ -76,7 +77,7 @@ until i changes or the thread goes on. A read anywhere else is refused.
 | Type | What it is |
 |---|---|
 | `km.u32`, `km.fp32` | a word (its arithmetic wraps at 2^32), a float |
-| `km.Words[n]`, `km.Floats[n]` | n of them, made by `km.Words[2](a, b)`, read and set by index |
+| `km.Words[n]`, `km.Floats[n]` | n of them, made by `km.Words[2](a, b)` (`km.Words[2]()`: zeros), read and set by index |
 | `km.Held[T]` | an object of a class of annotated fields; it stays in the L1 of the core that made it |
 | `km.Tiles[n]` | n float32 tiles of a core's L1 |
 
@@ -102,6 +103,47 @@ total = row[VALUE]  # as it is now, not as it was before the ask
 ```text
   line 22   ask  self.worth[slot]  stays         8 B  i 4, row 4 (a view: self.table[slot] is read again after)
 ```
+
+## Questions answered together
+
+A method with `@km.batch(32)` gets the questions of one packet together, as many as have
+arrived, up to 32; it never waits for more. It works on them as numpy would, a matrix
+with a row a question:
+
+```python
+@km.tile_function(fidelity="HiFi4")
+def layer(x, weights):
+    return x @ weights
+
+
+class NetworkPlay(SelfPlay):
+    w1: km.Copies[km.bf16, 64, 128]
+    w2: km.Copies[km.bf16, 128, 128]
+    w3: km.Copies[km.bf16, 128, 1]
+
+    @km.batch(32)
+    def worth(self, boards: km.Words[2]) -> km.fp32:
+        x = km.rows(connect.planes(board) for board in boards)
+        first = relu(layer(x, self.w1))
+        second = relu(layer(first, self.w2))
+        return layer(second, self.w3)
+```
+
+Its types are one question's and one answer's. The thread that asks does not know:
+`value: km.fp32 = km.ask(self.worth[i], board)`, as of any method.
+
+| Line | Meaning |
+|---|---|
+| `x = km.rows(f(q) for q in questions)` | row i the floats f makes of question i, once a method |
+| `x = km.rows(questions)` | the same of questions that are `km.Floats[n]` |
+| `y = f(g(x, self.w))` | g a product (`return a @ w`), f any [tile functions](classes.md) of one matrix |
+| `return y` | row i is question i's answer: as many columns as the answer has floats |
+
+Shapes are numpy's, and a wrong one is refused with both numbers. What a product reads is
+kept in bfloat16: rows and weights rounded half to even, a matrix between two lines half
+away from zero; the answers are float32. The matrix unit adds terms of one size exactly;
+terms of different sizes lose low bits (the largest error of a random network of two
+layers is 2 in 10,000 of its largest answer). A product gives at most 256 columns.
 
 ## The cut
 
@@ -137,30 +179,32 @@ with km.Session() as session:
 
 `run` starts threads 0 to count - 1 of a thread method, or of each of a list of them
 (`program.run([Net.gives, Net.takes], 96)`), and returns when every one has ended. After
-it `program.busy` is the share of the run each core worked on threads. A state is an attribute: `read()` and `write(array)` between two runs, shaped
-as its count and then its array's elements.
+it `program.busy` is the share of the run each core worked, and `program.batch` how many
+questions a batch method had together, on average. A state is an attribute: `read()` and
+`write(array)` between two runs, shaped as its count and then its array's elements.
 
 | Keyword of the make | What it is |
 |---|---|
 | a state's name | its values; a home not given starts at 0 |
 | a constant's name | its value for this program |
 | `ranks` | how many cores the threads run on (default: every one but the two that count messages) |
-| `place` | `{"totals": km.cyclic}`: where each index lives |
+| `place` | `{"totals": km.cyclic}`: where each index lives; `{"worth": range(110, 118)}`: the ranks a method's threads run on, or its questions go to (default: every one that no batch method was given) |
 | `copies` | `{"table": 4}`: how many groups of cores each hold a `km.Copies` whole |
-| `live` | the messages alive at once over all cores (default 16384) |
+| `live` | the messages alive at once over all cores (default 16384, at least 8 a core) |
 | `frames` | the threads that may stand at a `wait` or an `ask` on one core at once (default 8) |
 | `slots` | the values sent that may wait on one core for their threads, and threads for theirs (default 64) |
 | `deadline` | seconds a run may take |
 
 A moving thread runs on its core's pack CPU, compiled from its lines: a `go` to a core's
 own index costs a test, one to another core a message of 64 to 256 bytes. Thread i starts
-on rank i mod the ranks, as soon as that rank may send. `km.ask(self.f[i], x)` runs f on
-rank i mod the ranks. Threads that work on tiles or ask a `km.batch` method have a report
-but are not lowered yet.
+on rank i mod the ranks its method has, as soon as that rank may send, and
+`km.ask(self.f[i], x)` runs f on rank i mod f's. Threads that work on tiles have a report
+but are not lowered yet. A class has one batch method.
 
 A thread at a `wait` or an `ask` keeps its state in a **frame** of its core's L1, with its
 held objects, which are never copied; its core goes on with other threads. A thread that
-waits, asks or holds an object starts when a frame is free. More frames fill a core's
+waits, asks or holds an object starts when a frame is free; one that comes to a core by a
+`go` and waits there must find one, or the run ends saying so. More frames fill a core's
 time ([self-play](../../examples/35_threads/README.md#measured): 42 % busy with one game
 a core, 84 % with eight) and cost L1.
 

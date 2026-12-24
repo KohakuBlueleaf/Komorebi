@@ -4,9 +4,11 @@ returns, an ask or a wait leaves them in a frame of the core's L1, an emit sends
 to its owner's merge."""
 
 import ast
+import textwrap
 from dataclasses import dataclass
 
 from komorebi.dsl.front.names import spelling
+from komorebi.dsl.threads.batch import Batch, Runtime
 from komorebi.dsl.threads.front import MERGES, Merge, Object, Tiles
 from komorebi.dsl.threads.lines import Lines, Unit, Value, cxx
 from komorebi.errors import ProgramError
@@ -31,17 +33,12 @@ class Entry:
 
 
 def lowers(thread):
-    """Whether a thread is one for pack's CPU: no tiles, no tensor, no batch asked."""
+    """Whether a thread is one for pack's CPU: no tiles, no tensor."""
     typed = [thread.locals[a.arg].type for a in thread.definition.args.args[1:]]
     words = [node.word for node in thread.nodes if node.word is not None]
     kinds = [local.type for local in thread.locals.values()]
     kinds += [thread.typing.of(value) for word in words for value in word.values]
-    asked = [word.name for word in words]
-    return not (
-        None in typed
-        or any(isinstance(kind, Tiles) for kind in kinds)
-        or any(name in thread.owner.batches for name in asked)
-    )
+    return None not in typed and not any(isinstance(kind, Tiles) for kind in kinds)
 
 
 class Moving:
@@ -64,6 +61,7 @@ class Moving:
         self.state_words = 0  # of the largest state a frame keeps
         self.merges = {}  # a home -> (its merge's number, its C++)
         self.asked = {}  # a method -> (its questions' number, its Lines)
+        self.batch = None  # (its questions' number, its Batch), a km.batch method
         self.pairs = {}  # (to, from), two thread methods -> (the type sent, its line)
         self.threads = [
             ThreadLines(thread, self, number)
@@ -130,7 +128,10 @@ class Moving:
         return self.merges[name][0]
 
     def question(self, lines, node, name):
-        """(the entry of the questions to method `name`, its Lines)."""
+        """(the entry of the questions to method `name`, the types it takes, its
+        answer's, how it is called at the asking rank: None a batch method)."""
+        if name in self.owner.batches:
+            return self.batch_question(lines, node, name)
         if name not in self.asked:
             method = self.unit.function(self.owner.helpers[name], lines, node)
             if method.returns is None:
@@ -145,7 +146,26 @@ class Moving:
             self.carries(lines, node, words, what, "ask with less")
             self.value(lines, node, method.returns)
             self.asked[name] = self.entry(f"a question to {name}"), method
-        return self.asked[name]
+        number, method = self.asked[name]
+        kinds = [method.f.locals[a.arg].type for a in method.f.arguments()]
+        return number, kinds, method.returns, method.name
+
+    def batch_question(self, lines, node, name):
+        if self.batch is None:
+            batch = Batch(self.owner, name, self.unit)
+            values = max(batch.question.bytes, batch.returns.bytes) // 4
+            words = QUESTION_WORDS + values
+            self.carries(lines, node, words, f"{name}'s values", "ask with less")
+            self.value(lines, node, batch.returns)
+            self.batch = self.entry(f"a question to {name}"), batch
+        number, batch = self.batch
+        if batch.name != name:
+            lines.refuse(
+                node,
+                f"a second batch method, {name} beside {batch.name}",
+                "give one method both, or make two classes",
+            )
+        return number, [batch.question], batch.returns, None
 
     def value(self, lines, node, kind):
         """Notes a value of type `kind` that a frame or a slot of the box takes."""
@@ -168,15 +188,29 @@ class Moving:
 
     # the files
 
-    def header(self, name, ranks, places, frames, slots):
+    def batch_class(self, base, folder, addresses):
+        """The class whose handler runs the threads and answers the batch method:
+        `folder` threads.hpp's, `addresses` the names of the tensors compute is given.
+        """
+        begin = f"{BEGIN}\n"
+        runtime = Runtime(
+            f'#include "{(folder / "threads.hpp").as_posix()}"', begin, GATHER, END
+        )
+        words = self.message_bytes() // 4
+        return self.batch[1].program_class(base, runtime, words, addresses)
+
+    def header(self, name, ranks, places, frames, slots, spans):
         """threads.hpp for `ranks` ranks of `frames` frames and a box of `slots`:
         `places` {state: its Placement} in the order of their addresses, a table's own
-        after its state's."""
+        after its state's; `spans` {method: the range of ranks it runs on}, where not
+        all."""
         out = [
             f"// {name}, made by komorebi.dsl.threads for {ranks} ranks.",
             "#pragma once",
             "",
-            '#include "komorebi/device/messages/km_threads.hpp"',
+            '#include "komorebi/device/messages/'
+            + ("km_threads" if self.batch is None else "km_thread_batch")
+            + '.hpp"',
             "",
             "namespace km_program {",
             "",
@@ -196,7 +230,19 @@ class Moving:
                     f"{cxx(state)}.rule.words = reinterpret_cast<const uint32_t*>"
                     f"(at({len(binds)}));"
                 )
+        methods = [lines.f.name for lines in self.threads] + list(self.asked)
+        methods += [self.batch[1].name] if self.batch else []
+        spans = {each: spans.get(each, range(ranks)) for each in methods}
+        spans = {each: f"{{{s.start}, {len(s)}}}" for each, s in spans.items()}
+        for method, span in spans.items():
+            out += [
+                f"// The rank of index `at` of {method}.",
+                f"inline uint32_t home_{method}(uint32_t at) {{",
+                f"    return km::Span{span}.home(at);",
+                "}",
+            ]
         out += self.unit.source()
+        out += self.batch[1].rows_function() if self.batch else []
         out += ["", *(text for _, text in self.merges.values())]
         for lines in self.threads:
             out += ["", *lines.whole()]
@@ -204,6 +250,7 @@ class Moving:
             frames, self.frame_words, self.value_words,
             FRAME_HEAD + self.value_words + self.state_words,
             slots, self.token, *self.box, FULL_BOX,
+            "{" + ", ".join(spans[lines.f.name] for lines in self.threads) + "}",
         ]  # fmt: skip
         out += ["", *self.program(binds, layout), "", "}  // namespace km_program", ""]
         return "\n".join(out)
@@ -216,6 +263,8 @@ class Moving:
             "struct Program {",
             f"    static constexpr uint32_t kMethods = {len(self.threads)};",
             f"    static constexpr uint32_t kStarts = {STARTS_WORD};",
+            f"    static constexpr uint32_t kBatch = "
+            f"{self.batch[0] if self.batch else 0};",
             f"    static constexpr uint32_t kUnits[] = {{{units}}};",
             f"    static constexpr bool kFramed[] = {{{framed}}};",
             "    static constexpr km::ThreadLayout kLayout = {"
@@ -568,31 +617,33 @@ class ThreadLines(Lines):
     def word_ask(self, node, word):
         """The question: here when the method is asked at this rank, else a message, and
         the thread waits in its frame."""
-        question, method = self.program.question(self, node.statement, word.name)
+        question, kinds, returns, local = self.program.question(
+            self, node.statement, word.name
+        )
         state = self.f.kept(node, node.after - {word.result})
         number = self.entry(node, self.resumes)
         to = self.temporary()
         index = self.word(word.index, "an index")
-        self.opened(f"const uint32_t {to} = km_t.home({index});")
+        self.opened(f"const uint32_t {to} = home_{word.name}({index});")
         given = []
-        for parameter, argument in zip(method.f.arguments(), word.values, strict=True):
-            kind = method.f.locals[parameter.arg].type
-            text = self.fit(
-                self.value(argument), kind, argument, f"{word.name}'s {parameter.arg}"
-            )
+        for kind, argument in zip(kinds, word.values, strict=True):
+            what = f"what {word.name} takes"
+            text = self.fit(self.value(argument), kind, argument, what)
             given.append((self.temporary(), kind))
             self.put(f"const {kind.cxx} {given[-1][0]} = {text};")
-        answer = f"{method.name}({', '.join(name for name, _ in given)})"
-        self.put(f"if ({to} == km_t.rank()) {{")
-        if word.result is None:
+        if local is not None:
+            answer = f"{local}({', '.join(name for name, _ in given)})"
+            self.put(f"if ({to} == km_t.rank()) {{")
+            if word.result is not None:
+                kind = self.f.locals[word.result].type
+                answer = self.fit(
+                    Value(answer, returns), kind, node.statement, word.result
+                )
+                answer = f"{cxx(word.result)} = {answer}"
             self.put(f"    {answer};")
+            self.put("} else {")
         else:
-            local = self.f.locals[word.result]
-            text = self.fit(
-                Value(answer, method.returns), local.type, node.statement, word.result
-            )
-            self.put(f"    {cxx(word.result)} = {text};")
-        self.put("} else {")
+            self.put("{")
         self.depth += 1
         self.keep_state(node, state)
         at = QUESTION_WORDS
@@ -603,7 +654,7 @@ class ThreadLines(Lines):
         self.put("return;")
         self.closed()
         self.closed()
-        self.go_on(node, number, state, self.result(node, word, method.returns))
+        self.go_on(node, number, state, self.result(node, word, returns))
 
     def word_send(self, node, word):
         kind = self.f.typing.of(word.values[0])
@@ -616,7 +667,7 @@ class ThreadLines(Lines):
         self.opened(
             f"const uint32_t {at} = {self.word(word.index, 'an index')};",
             f"const {kind.cxx} {value} = {given};",
-            f"const uint32_t {to} = km_t.home({at});",
+            f"const uint32_t {to} = home_{word.name}({at});",
             f"if ({to} == km_t.rank()) {{",
             f"    km_t.deliver({pair}, {at}, {self.own_index()}, {value});",
         )
@@ -688,7 +739,49 @@ class ThreadLines(Lines):
         return out
 
 
-COMPUTE = """\
+# The threads of a run, in its handler: what it begins with, a packet, its end.
+BEGIN = """\
+km_messages.seeded();
+invalidate_l1_cache();  // the host wrote the state
+const auto km_address = [&](uint32_t n) {
+    return compute.arg(km::kMessagesCArgs + n);
+};
+km_program::Program::bind([&](uint32_t n) {
+    return km_address(3 + n);
+});
+#if defined(TRISC_PACK)
+const uint32_t km_args[] = {
+    command.a0, command.a1, command.a2, command.a3, command.a4,
+    command.a5, command.a6, command.a7, command.a8, command.a9
+};
+const km::ThreadMemory km_memory = {
+    reinterpret_cast<uint32_t*>(km_address(0)),
+    reinterpret_cast<uint32_t*>(km_address(1)),
+    reinterpret_cast<uint32_t*>(km_address(2))
+};
+km::ThreadsRun<km_program::Program> km_threads(km_messages, km_memory, km_args);
+if (!km_messages.counter()) {
+    km_threads.begin();
+}
+#endif"""
+PACKET = "PACK((km_threads.packet(km_packet)));"
+END = """\
+PACK((km_threads.close()));
+__sync_synchronize();  // the host reads the state next"""
+# A packet's questions to the batch method, on every compute CPU, then the others.
+GATHER = """\
+for (uint32_t km_arrived = 0; km_arrived < km_packet.count; km_arrived++) {
+    (void)km_packet[km_arrived];
+    if (km_messages.handler() == km_program::Program::kBatch) {
+        km_batch[km_batched++] = km_arrived;
+    }
+}
+""" + PACKET
+
+
+def compute_source(name, methods):
+    """The compute kernel of a program whose threads do no tile work."""
+    return f"""\
 // {name}'s compute kernel, made by komorebi.dsl.threads: pack's CPU runs the threads,
 // unpack hands it the packets.
 #include <stdint.h>
@@ -696,10 +789,7 @@ COMPUTE = """\
 #include "api/compute/common.h"
 #include "komorebi/device/messages/km_messages.hpp"
 #include "komorebi/device/km_worker.hpp"
-
-#if defined(TRISC_PACK)
 #include "threads.hpp"
-#endif
 
 void kernel_main() {{
     km::Compute compute;
@@ -707,36 +797,13 @@ void kernel_main() {{
         if (km::handler(command) - 1u >= {methods}u) {{
             return;  // not a RUN of the program's threads
         }}
-        km::Messages messages(compute, command);
-        messages.seeded();
-#if defined(TRISC_PACK)
-        invalidate_l1_cache();  // the host wrote the state
-        const auto address = [&](uint32_t n) {{
-            return compute.arg(km::kMessagesCArgs + n);
-        }};
-        km_program::Program::bind([&](uint32_t n) {{
-            return address(3 + n);
-        }});
-        const uint32_t args[] = {{
-            command.a0, command.a1, command.a2, command.a3, command.a4,
-            command.a5, command.a6, command.a7, command.a8, command.a9
-        }};
-        const km::ThreadMemory memory = {{
-            reinterpret_cast<uint32_t*>(address(0)),
-            reinterpret_cast<uint32_t*>(address(1)),
-            reinterpret_cast<uint32_t*>(address(2))
-        }};
-        km::ThreadsRun<km_program::Program> threads(messages, memory, args);
-        if (!messages.counter()) {{
-            threads.begin();
+        km::Messages km_messages(compute, command);
+{textwrap.indent(BEGIN, " " * 8)}
+        while (km::Packet km_packet = km_messages.next()) {{
+            {PACKET}
+            km_messages.done(km_packet);
         }}
-#endif
-        while (km::Packet packet = messages.next()) {{
-            PACK((threads.packet(packet)));
-            messages.done(packet);
-        }}
-        PACK((threads.close()));
-        __sync_synchronize();  // the host reads the state next
+{textwrap.indent(END, " " * 8)}
     }});
 }}
 """

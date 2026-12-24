@@ -467,6 +467,8 @@ def zeros(frame, node, name, call):
             f"{frame.dst_live} still holds DST; level 1 keeps one tile there",
             "write it, or reduce it, first",
         )
+    if frame.dst_live is None:  # the last sums are written: DST is free again
+        frame.dst_next = 0
     if not 1 <= count <= DST_FULL - frame.dst_next:
         refuse(
             frame.where,
