@@ -6,7 +6,6 @@ import ast
 import inspect
 from dataclasses import dataclass
 
-from komorebi.dsl.compile.source import check_name
 from komorebi.dsl.front.names import spelling
 from komorebi.dsl.threads.front import (
     NAME_OF,
@@ -26,9 +25,10 @@ from komorebi.dsl.threads.graph import (
     names,
     word_of,
 )
+from komorebi.dsl.threads.moving import Moving, lowers
 from komorebi.dsl.threads.owner import Owner, element, km_name, self_name
 
-TRAVELS_MOST = 4096  # bytes: a message's body, the most state a go carries
+TRAVELS_MOST = 252  # bytes: a message's, the most state a go carries
 
 
 @dataclass
@@ -67,6 +67,12 @@ class Thread(Function):
         self.held_loops = {}  # a word's node -> the line of a loop that is no range's
         super().__init__(owner, method.function, owner.cls.__name__)
         self.places()
+        set_here = set().union(*(node.defs for node in self.nodes))
+        self.same = {
+            argument.arg
+            for argument in self.definition.args.args[2:]
+            if argument.arg not in set_here
+        }  # the arguments every thread and every core has alike
         self.why_moving = self.moving()
         self.cuts = self.cut()
 
@@ -80,7 +86,6 @@ class Thread(Function):
                 f"write def {self.name}(self, i: km.{spelling('u32')}, ...)",
             )
         for argument in arguments.args[1:]:
-            check_name(self.where, argument, argument.arg)
             kind = type_of(annotations.get(argument.arg))
             tensor = km_name(argument.annotation) == spelling("tensor")
             if not tensor and not isinstance(kind, Scalar):
@@ -363,11 +368,6 @@ class Thread(Function):
         """The Locals live over a stop, in the order the source makes them; what
         cannot be there refused by name."""
         word = node.word
-        live = node.after - ({word.result} if word.result else set())
-        state = sorted(
-            (self.locals[name] for name in live),
-            key=lambda each: (each.line, each.name),
-        )
         text = ast.unparse(word.call)
         if self.why_moving and node in self.held_loops:
             self.refuse(
@@ -376,6 +376,19 @@ class Thread(Function):
                 "place in what it reads stays in the core",
                 "loop over a range here, or read all of it before the thread stops",
             )
+        state = self.kept(node, node.after - {word.result})
+        if word.kind == "go":
+            self.travels(node, state, text)
+        return state
+
+    def kept(self, node, live):
+        """The Locals of the names `live` at `node`'s word, but the arguments every core
+        has; each needs its type."""
+        state = sorted(
+            (self.locals[name] for name in live - self.same),
+            key=lambda each: (each.line, each.name),
+        )
+        text = ast.unparse(node.word.call)
         for local in state:
             if local.type is None:
                 self.refuse(
@@ -384,8 +397,6 @@ class Thread(Function):
                     "and its line does not say its type",
                     f"write {local.name}: T = ... there",
                 )
-        if word.kind == "go":
-            self.travels(node, state, text)
         return state
 
     def travels(self, node, state, text):
@@ -443,5 +454,12 @@ def place_key(name, index):
 
 def cut_class(cls, constants=None):
     """{thread's name: Thread} of a class, each cut."""
-    owner = Owner(cls, constants)
-    return {name: Thread(owner, method) for name, method in owner.threads.items()}
+    return cut_owner(Owner(cls, constants))
+
+
+def cut_owner(owner):
+    """The same of an Owner. The moving ones are lowered too: what a core cannot do in
+    a line is refused here, before a program is made."""
+    threads = {name: Thread(owner, method) for name, method in owner.threads.items()}
+    Moving(owner, {name: each for name, each in threads.items() if lowers(each)})
+    return threads

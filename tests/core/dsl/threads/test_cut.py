@@ -122,7 +122,7 @@ class Ways(km.Program):
 def test_each_branch_keeps_what_its_ways_on_read():
     ended, on, _ = cuts(Ways)
     assert ended[2] == {"i": 4, "left": 4}  # it returns after its line
-    assert on[2] == {"i": 4, "n": 4, "left": 4, "scale": 4, "only": 4}
+    assert on[2] == {"i": 4, "left": 4, "scale": 4, "only": 4}  # n: on every core
 
 
 class Leaves(km.Program):
@@ -146,7 +146,7 @@ class Leaves(km.Program):
 
 def test_break_and_continue_lead_where_python_goes():
     around, after = cuts(Leaves)
-    assert around[2] == {"i": 4, "n": 4, "best": 4, "step": 4}
+    assert around[2] == {"i": 4, "best": 4, "step": 4}
     assert after[2] == {"best": 4}
 
 
@@ -291,7 +291,7 @@ def test_a_tree_of_waits_is_pinned():
     assert thread.why_moving == ""
     assert cuts(Tree) == [
         ("send", "self.t[j - step]", {}),
-        ("wait", "self.t[j + step]", {"j": 4, "n": 4, "part": 8192, "step": 4}),
+        ("wait", "self.t[j + step]", {"j": 4, "part": 8192, "step": 4}),
         ("emit", "self.y[0]", {}),
     ]
 

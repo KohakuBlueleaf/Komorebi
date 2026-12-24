@@ -2350,6 +2350,19 @@ namespace km {
             quota_++;
         }
 
+        // Takes `units` (at most quota()) out of this core's quota: the message in hand
+        // tells the core it goes to, which consume()s as many more.
+        void take(uint32_t units) {
+            quota_ -= units;
+        }
+
+        // Pack: gives the run up, by a kWhereMessages* code of the program's own.
+        void give_up(uint32_t where, uint32_t position, uint32_t seen) {
+            failed_ = true;
+            messages_gave_up(control_, where, position, run_, seen);
+            command_gave_up(control_, kStCompute, kGaveStop, kWhereCOutput, 0, run_);
+        }
+
         // A new message at rank `destination`; false when this core has no quota left.
         bool send(uint32_t destination, const uint32_t* message) {
             return send(destination, message, handler_);

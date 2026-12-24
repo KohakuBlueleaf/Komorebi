@@ -51,7 +51,8 @@ class Owner:
                 elif inspect.isfunction(value) and not name.startswith("__"):
                     self.helpers[name] = value
         self.constants = dict(constants or {})
-        for name, declared in front.constants_of(cls).items():
+        self.declared = front.constants_of(cls)
+        for name, declared in self.declared.items():
             if name not in self.constants and declared.default is not None:
                 self.constants[name] = declared.default
         for name in self.merges:
@@ -180,7 +181,9 @@ class Typing:
         base = self.of(node.value)
         if isinstance(base, Object):
             return fields_of(base.cls).get(node.attr)
-        return None
+        module = self.names.get(ast.unparse(node.value))
+        found = getattr(module, node.attr, None) if inspect.ismodule(module) else None
+        return self.plain(found)
 
     def array(self, node):
         """The type `km.Words[n]` or `km.Floats[n]` names, or None."""
@@ -206,8 +209,10 @@ class Typing:
             if function.id in ("min", "max") and node.args:
                 kinds = [self.of(arg) for arg in node.args]
                 return self.joined(kinds[0], kinds[-1])
-            if function.id == "int":
+            if function.id in ("int", "len"):
                 return U32
+            if function.id == "abs" and node.args:
+                return self.of(node.args[0])
             if function.id == "float":
                 return F32
             named = self.names.get(function.id)

@@ -330,6 +330,9 @@ namespace km {
     // A change of pages at shared indices (km_shared_indices.hpp): the reader waiting
     // for the four and the indices to empty, or a CPU waiting for the reader's go.
     constexpr uint32_t kWhereShare = 99;
+    // A thread's line Python would raise at (km_threads.hpp): the position is the
+    // line's site in the program's list, `seen` the value there.
+    constexpr uint32_t kWhereMessagesFault = 101;
 
     // Every where code is in this one table, each once: the list rises (the host names
     // them from this header).
@@ -432,7 +435,8 @@ namespace km {
                 kWhereNear,
                 kWhereColl,
                 kWhereLand,
-                kWhereShare
+                kWhereShare,
+                kWhereMessagesFault
             };
             for (uint32_t k = 1; k < sizeof(codes) / sizeof(codes[0]); k++) {
                 if (codes[k] <= codes[k - 1]) {
