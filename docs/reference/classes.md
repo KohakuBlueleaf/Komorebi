@@ -2810,8 +2810,11 @@ kernels).
 A handler with `for message in self.arrive():` is [dynamic](dynamic.md): its lines are
 compute's alone and the runtime's movers carry its messages (`messages/reader.cpp`,
 `messages/writer.cpp`); the program is made dynamic as any program is, with
-`.dynamic(name, **options)`. A move in a dynamic handler is refused. A message is a class deriving `km.Message` whose int annotations are its
-words, 1 up (word 0 is the runtime's). From
+`.dynamic(name, **options)`. A move in a dynamic handler is refused. A message is a
+class deriving `km.Message` whose int annotations are its
+words, 1 up (word 0 is the runtime's); it may have arrays too
+([below](#arrays-of-a-message)). The class gives `.dynamic` the options its lines need
+(the message's bytes, a body's, the slots of its fetches). From
 [05 forward](../../examples/05_forward/as_class/forward_class.py):
 
 ```python
@@ -2887,11 +2890,13 @@ for message in self.arrive():
         self.forward(message.origin % self.size, message)
 ```
 
-A DRAM read inside the loop and a message's body in lines stay refused by name.
+A DRAM read inside the loop is `self.fetch`
+([below](#pages-asked-for-in-the-loop)); a stream there is refused by name.
 
 A class may have several dynamic handlers. One, the RUN command's (the program's
 `.dynamic(name, ...)` names it first), has lines besides its loop: the seeding, a
-word field's zeroing; each other is its loop alone, no words. Their loops are one
+word field's zeroing; each other is its loop alone. Its parameters, if it has any, are
+words of the RUN command, by their names there. Their loops are one
 loop: each message is taken by the loop of the handler it names, and
 `self.forward(rank, message, to=Class.handler)` (or `self.send(..., to=)`) names the
 handler at the rank it goes to; without `to=` a message keeps its handler (a seed:
@@ -2930,6 +2935,114 @@ In a dynamic handler `self.rank` and `self.size` are the message loop's
 (`messages.rank()`, `messages.count()`): the group without its counter tiles. A core's
 totals go where a `km.cxx` body puts them (05 writes them to an L1 area whose address
 is a command word).
+
+A class may have plain handlers beside its message loop: a `load` that fills the fields
+the loop reads, submitted before the run. Its movers are then the class's own, which run
+the runtime's message calls for the loop (`km_message_movers.hpp`). `self.x`, `self.y`
+and broadcasts are refused in such a class.
+
+### Pages asked for in the loop
+
+`self.fetch(t.pages(i, 1), message, to=Class.handler)` hands the message over until the
+pages are in L1; the core takes other messages meanwhile, and the message goes on in
+`handler`, whose loop names it with its page. From
+[36 message fetch](../../examples/36_message_fetch/README.md):
+
+```python
+@km.handler
+def walk(self, table: km.Tensor, pages: int):
+    for thread in self.arrive():
+        self.fetch(table.pages(thread.state % pages, 1), thread, to=Walk.read)
+
+
+@km.handler
+def read(self, table: km.Tensor, pages: int):
+    for thread, page in self.arrive():
+        thread.state += page[3]
+        thread.steps -= 1
+        if thread.steps == 0:
+            self.consume()
+        else:
+            self.fetch(table.pages(thread.state % pages, 1), thread, to=Walk.read)
+```
+
+| Line | Compute |
+|---|---|
+| `self.fetch(t.pages(i, n), message, to=C.h)` | `km_messages.fetch(km::FetchPages{t, bytes, i, n}, message, kHandlerH)`, in place of the message's forward or consume; n an int the build knows |
+| `for message, page in self.arrive():` | the handler takes messages by a fetch alone; `page` their pages' words, valid until the packet's end |
+| `page = self.fetch(t.pages(i, n))` | `km_messages.fetch_now(...)`: compute waits, the core does nothing else; valid until the next such line. In any dynamic handler, the seeding too |
+| `page[k]` | word k of the pages, as uint32 (a float32 page: its bits) |
+| `km.cxx(..., takes=[page])` | `page`, a pointer to the words, on compute's three CPUs or one |
+
+The program has 8 slots of the largest request; `.dynamic(..., fetch_pages=n)` gives n.
+What is safe, what gives the run up and what it costs:
+[A page from DRAM](dynamic.md#a-page-from-dram). Refused at the line: a fetch in a plain
+handler, a tensor that is not in DRAM, a count of pages the build does not know, a fetch
+`to=` a handler whose loop names no page, and a send or a forward to one that does.
+
+### Arrays of a message
+
+A message may hold arrays beside its ints: `km.Values[format, n]` in its words, and
+`km.Body[format, n]` in its [body](dynamic.md#a-message-with-a-body), n values of
+`km.fp32`, `km.bf16` or `km.u32`, whole words. Its line is as many 64-byte steps as its
+ints and `km.Values` need, up to 63 words (62 with a body); a body is up to 4 KiB. Each
+`km.Body` array of a message is the whole body, seen its own way.
+
+```python
+class Question(km.Message):
+    origin: int
+    row: int
+    answer: km.Values[km.fp32, 8]
+    features: km.Body[km.bf16, 128]
+```
+
+| Line | Meaning |
+|---|---|
+| `question.answer[j]` | value j as a word: float32's bits (a bfloat16 widened), a uint32 |
+| `question.features = page[a : a + 64]` | the array set from words of a fetched page |
+| `question.answer = self.y[row, 0:8]` | the array set from a field's row, in a batch (below) |
+| `question.features = None` | the message goes on without its body |
+
+A body goes with its message at every send and forward until a line sets it to None, and
+stays behind at a fetch. A body is set in place of the body of a message in hand, so a
+message made in the handler has none. Every message class of a program has a body, or
+none has.
+
+### A packet's messages together
+
+`for batch in self.arrive(batch=32):` gives a handler the messages of one packet that
+name it, up to 32, once: as many as the rows of a tile. The lines fill a field's rows
+from an array of each message, run products and tile functions, and answer each message.
+From [37 message batch](../../examples/37_message_batch/README.md):
+
+```python
+@km.handler
+def evaluate(self):
+    for batch in self.arrive(batch=32):
+        self.x.write(batch.features)
+        hidden = km.tile.zeros(km.fp32, 4)
+        hidden += project(self.x, self.w1)
+        self.h.write(relu(hidden))
+        out = km.tile.zeros(km.fp32, 1)
+        out += project(self.h, self.w2)
+        self.y.write(out)
+        for row, question in enumerate(batch):
+            question.answer = self.y[row, 0:8]
+            question.features = None
+            self.forward(question.origin, question, to=Network.keep)
+```
+
+| Line | Compute |
+|---|---|
+| `batch.count` | the batch's messages, 1 to 32: what had arrived, not what was asked for |
+| `self.x.write(batch.features)` | row i of the field's one row of tiles from message i's array, zeros after its values; a third of the rows on each compute CPU. The rows past the batch keep what they held. The array and the field have one format (`km.bf16`, or `km.fp32` for a field no product reads) |
+| `hidden += project(self.x, self.w1)`, `self.h.write(relu(hidden))` | as in a plain handler: [a product of two fields](#a-product-of-two-fields), its left one written above, its right one filled by a plain handler |
+| `for row, question in enumerate(batch):`, `for question in batch:` | each message copied from the packet; ends in one forward, consume or fetch |
+| `self.y[row, j]`, `self.y[row, a:b]` | value j of a row of a field written above, float32's bits; b - a values for an array |
+
+The other handlers' messages of the packet are handled first. One handler of a class
+takes batches. In a program of messages without bodies the batch is 32; with bodies
+`batch=n` sizes the packet (`body_packet`), and with it two packets' bodies in L1.
 
 ## X280 threads
 
@@ -3930,10 +4043,13 @@ would take:
 - A field's rows under `km.UPTO` (a held texture or weight whose rows change by
   command): a run-time L1 layout. Today: one handler set a size (`handlers={"load":
   [{"ROWS": 4}, {"ROWS": 8}]}`), or the field sized to the most.
-- A DRAM read inside a dynamic handler's loop ([dynamic](dynamic.md)): a reader that
-  waits for a message's page, several days with device work. Today: keep what the
-  loop reads in L1, or bin the messages in the dynamic run and read the pages in a
-  plain handler between runs.
+- A write to DRAM inside a dynamic handler's loop, and a page of another island
+  ([dynamic](dynamic.md#not-in-this-version)). Today: keep what the loop writes in L1
+  and write it in a plain handler after the run; send the message to a rank of the
+  island that holds the page.
+- A fetched page or a message's array as a tile of a tile function or a product: a
+  batch's rows in a field are the way in. A layer of sums wider than DST in a batch
+  (more than 8 tiles): two products of fewer.
 - A held X cast in parts (each core of a column casting its share of X: a broadcast
   whose sender changes by block, where a band has one sender and a core two broadcast
   areas), a cast in K chunks that overlaps W's stream, half of X held (K split by 2),

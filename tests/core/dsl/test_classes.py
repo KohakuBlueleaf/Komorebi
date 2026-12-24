@@ -390,9 +390,33 @@ class ToStatic(km.Program):
         km.Stream(source.pages(0, 1)).drain()
 
 
+class TwoStarts(km.Program):
+    @km.handler
+    def one(self):
+        if self.seeding():
+            self.consume()
+        for message in self.arrive():
+            self.forward(self.rank, message, to=TwoStarts.two)
+
+    @km.handler
+    def two(self):
+        if self.seeding():
+            self.consume()
+        for _message in self.arrive():
+            self.consume()
+
+
 def test_one_dynamic_handler_of_a_class_has_lines_besides_its_loop():
+    line = line_of("def two(self):")
+    with pytest.raises(Refused, match=rf"^TwoStarts.two, line {line}: one has"):
+        made(TwoStarts)
+
+
+def test_a_handler_a_message_names_reads_the_run_commands_words_only():
     line = line_of("def second(self, hops: int):")
-    with pytest.raises(Refused, match=rf"^TwoRuns.second, line {line}: first has"):
+    with pytest.raises(
+        Refused, match=rf"^TwoRuns.second, line {line}: hops is no parameter of first"
+    ):
         made(TwoRuns)
 
 

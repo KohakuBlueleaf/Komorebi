@@ -330,6 +330,9 @@ namespace km {
     // A change of pages at shared indices (km_shared_indices.hpp): the reader waiting
     // for the four and the indices to empty, or a CPU waiting for the reader's go.
     constexpr uint32_t kWhereShare = 99;
+    // A page asked for in a message loop (km_fetch.hpp): the word seen says why
+    // (kFetch*).
+    constexpr uint32_t kWhereMessagesFetch = 100;
 
     // Every where code is in this one table, each once: the list rises (the host names
     // them from this header).
@@ -432,7 +435,8 @@ namespace km {
                 kWhereNear,
                 kWhereColl,
                 kWhereLand,
-                kWhereShare
+                kWhereShare,
+                kWhereMessagesFetch
             };
             for (uint32_t k = 1; k < sizeof(codes) / sizeof(codes[0]); k++) {
                 if (codes[k] <= codes[k - 1]) {

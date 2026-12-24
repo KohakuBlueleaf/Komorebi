@@ -6,6 +6,7 @@ import inspect
 import math
 
 from komorebi.dsl.compile import expressions, handler_buffers, scope, tile_lookup
+from komorebi.dsl.compile.casts import batches
 from komorebi.dsl.compile.cxx import camel, pattern_uses, range_uses
 from komorebi.dsl.compile.dst import dst_tiles
 from komorebi.dsl.compile.dst.dst_code import DST_FULL, DST_HALF, pack, sums_room
@@ -427,6 +428,8 @@ def write_field(frame, node, call, field_):
     that take it as their left side. A write frees the last one's pages (their
     readers are done), the handler's end frees the last."""
     written = call.args[0] if len(call.args) == 1 else None
+    if isinstance(written, ast.Attribute) and batches.batch_named(frame, written.value):
+        return batches.fill_rows(frame, node, field_, written)
     if tile_lookup.tile_function_of(frame, written) is not None and row_written(
         frame, written
     ):
@@ -487,16 +490,8 @@ def write_field(frame, node, call, field_):
         frame.masked.add(field_)
     else:
         frame.masked.discard(field_)
-    buffer, held = f"kField{camel(field_)}", f"km_packed_{field_}"
+    buffer, held = batches.packed_field(frame, field_)
     frame.compiled.summed_fields.add(buffer)  # pack writes it: one of its formats
-    if field_ not in frame.packed:
-        frame.packed[field_] = held
-        frame.opening.append(
-            Line(f"bool {held} = false;  // self.{field_}'s pages pushed, not freed")
-        )
-        frame.closing.append(
-            Line(f"if ({held}) {{\n    cb_pop_front({buffer}, {buffer}Pages);\n}}")
-        )
     frame.compiled.includes.add("pack")
     wait(frame.where, frame.compiled.waits, node, "compute", WAIT_OUTPUT)
     value.kind, value.popped = "written", True

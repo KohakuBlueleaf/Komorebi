@@ -99,7 +99,8 @@ def run(frame):
             )
         )
     for index, field_ in enumerate(frame.compiled.word_fields):
-        where = f"km::kMessagesCArgs + {index}" if frame.dynamic else str(index)
+        looped = frame.compiled.message_loops  # the runtime's words come first
+        where = f"km::kMessagesCArgs + {index}" if looped else str(index)
         compute.append(
             Glue(
                 f"volatile tt_l1_ptr uint32_t* km_field_{field_} = "
@@ -115,7 +116,7 @@ def run(frame):
         spans = stamp_pages.tile_stamps(frame)
     elif frame.method.stamps is not None:
         stamp_pages.stamps(frame)
-    if not frame.dynamic:
+    if not frame.dynamic or messages.batched(frame):
         compute.append(Glue("bool km_ok = true;", {"km_ok"}))
     if spans is not None:
         compute.append(spans[0])

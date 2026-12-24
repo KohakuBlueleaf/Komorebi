@@ -1,0 +1,68 @@
+# 36 message fetch
+
+A handler asks for a page of a tensor in DRAM and its core goes on with other messages.
+Threads walk a table: a thread's state names a page and a word in it, and that word
+makes the next state, so no page is known before the one before it is read.
+
+| Handler | What it does |
+|---|---|
+| `walk` | a thread lands at a rank: it asks for the page its state names, to go on as `read` |
+| `read` | the page is here: the thread takes its word, steps its state, and asks for the next page, moves to another rank (`--moves`), or goes home |
+| `report` | at the rank that seeded the thread: counts it and its sums |
+
+```c++
+messages.fetch(km::FetchPages{table, bytes, state % pages}, message, kHandlerRead);
+...
+const km::Body page = packet.page(index);  // in handler read
+```
+
+The first and the last word of a page name it, so a page that is not the one asked for,
+or not whole, is counted wrong. The host replays every thread in numpy and compares each
+rank's pages read, its threads' ends, sums and last states.
+[Dynamic handlers](../../docs/reference/dynamic.md#a-page-from-dram) has the calls and
+why the exchange between the CPUs is safe.
+
+`as_class/fetch_class.py` is the same program as a class
+([the lines](../../docs/reference/classes.md#pages-asked-for-in-the-loop)).
+
+## Running it
+
+```
+cd examples/36_message_fetch
+python message_fetch.py                                      # 4 threads a rank, 100 pages each
+python message_fetch.py --threads 1 4 16 34 --steps 1000 --repeat 3
+python message_fetch.py --threads 1 --steps 1000 --waits --repeat 3    # fetch_now
+python message_fetch.py --threads 1 4 16 --steps 1000 --page-bytes 64 --pages 1048576 --slots 32
+python message_fetch.py --threads 16 --steps 400 --moves 4   # to another rank every 4 pages
+python message_fetch.py --count 14 --past-end                # the give-up, by name
+python as_class/fetch_class.py --threads 1 4 16 34 --steps 1000 --repeat 2
+```
+
+## Measured
+
+2026-12-25, AICLK 1,350 MHz, 118 ranks (120 cores), a table of 128 MiB, 16 slots (32
+for the pages under 4 KiB); the median of three runs, every run exact. A run is timed
+from its submit to its completion. The last row is
+[page_reads](../../experiments/noc/page_reads/README.md): the same random pages read by
+readers that do nothing else, the best of 1, 4 and 14 in flight.
+
+| Threads a rank | 4 KiB pages | 1 KiB | 64 B |
+|---|---|---|---|
+| 1 | 81.8 M a second, 335 GB/s | 98.8 M | 101.4 M |
+| 4 | 86.5 M, 354 GB/s | 269.5 M | 281.8 M |
+| 16 | 88.8 M, 364 GB/s | 343.7 M | 383.7 M |
+| 34 | 94.5 M, 387 GB/s | | |
+| 1, `fetch_now` | 82.8 M, 339 GB/s | | |
+| readers alone | 104.3 M, 427 GB/s | 368.8 M | 513.9 M |
+
+So the loop reads 4 KiB pages at 85 % of what the DRAM gives random reads with 16
+threads a rank, and 91 % with 34. The class form gives 79.2, 86.0, 88.0 and 93.4 M at 1,
+4, 16 and 34 threads.
+
+| Case | Result |
+|---|---|
+| 1 rank (`--count 3`), 200 pages a thread | 1 thread 254 µs, 1.3 µs a page; 16 threads 1,225 µs, 0.38 µs a page |
+| 16 threads, a move every 4 pages (`--steps 200 --moves 4`) | exact; 73 M pages a second |
+| 34 threads, a move after every page (`--steps 400 --moves 1`) | exact; 62 M pages a second |
+| 16 threads, 1 slot (`--steps 400 --slots 1`) | exact; 63 M pages a second |
+| pages past the table's end (`--past-end`) | the run given up: `fetch (page 37056: past its tensor's last page)` |

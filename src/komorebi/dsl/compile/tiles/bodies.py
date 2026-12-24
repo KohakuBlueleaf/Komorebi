@@ -422,7 +422,9 @@ def take(frame, node, item, where, bound, before, after):
     value = frame.scope[item.id]
     if value.kind in ("int", "partition", "pattern", "float"):
         return {item.id}  # a float word: a C++ float of that name
-    if value.kind == "page" and where == value.mover:  # its L1 address
+    if value.kind == "page" and (
+        where == value.mover or value.mover == "compute" and where in COMPUTE_CPUS
+    ):  # its L1 address (one a message loop fetched: its words)
         return {item.id}
     if value.kind == "drained":
         return take_drained(frame, node, item.id, where, bound, before, after)
