@@ -229,7 +229,7 @@ NAMES = {
     "words": Name("Words", "km.Words[n]: n words, a value of a thread", None),
     "floats": Name("Floats", "km.Floats[n]: n floats, a value of a thread", None),
     "tile_values": Name("Tiles", "km.Tiles[n]: n float32 tiles of a core's L1", None),
-    "batch": Name(
+    "batch_questions": Name(
         "batch", "@km.batch(32): an asked method given a packet's questions", None
     ),
     "place_block": Name("block", "place={'x': km.block}: runs of indices a rank", None),
