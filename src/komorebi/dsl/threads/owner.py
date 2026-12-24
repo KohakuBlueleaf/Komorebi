@@ -119,6 +119,11 @@ class Typing:
     def __init__(self, owner, names, types):
         self.owner, self.names, self.types = owner, names, types
 
+    def program_name(self, node):
+        """X of `self.X` where self is the program (in a held object's method it is the
+        object, a name with a type)."""
+        return None if "self" in self.types else self_name(node)
+
     def of(self, node):
         """The type of expression `node`, None when its lines do not tell."""
         if isinstance(node, ast.Constant):
@@ -143,8 +148,8 @@ class Typing:
                 return None
             return self.joined(self.of(node.left), self.of(node.right))
         if isinstance(node, ast.Subscript):
-            found = element(self.owner, node)
-            if found is not None:
+            found = self.program_name(node.value) and element(self.owner, node)
+            if found:
                 return self.owner.placed[found[0]].type
             base = self.of(node.value)
             if isinstance(base, Tiles):
@@ -175,7 +180,7 @@ class Typing:
         return None
 
     def attribute(self, node):
-        name = self_name(node)
+        name = self.program_name(node)
         if name is not None:
             return self.plain(self.owner.constants.get(name))
         base = self.of(node.value)
@@ -200,7 +205,7 @@ class Typing:
         elif isinstance(node, ast.Constant):
             found = node.value
         else:
-            found = self.owner.constants.get(self_name(node))
+            found = self.owner.constants.get(self.program_name(node))
         return found if isinstance(found, int) else None
 
     def call(self, node):
@@ -223,7 +228,7 @@ class Typing:
             return returned(named) if inspect.isfunction(named) else None
         if isinstance(function, ast.Subscript):  # km.Words[2](a, b)
             return self.array(function)
-        name = self_name(function)
+        name = self.program_name(function)
         if name in self.owner.tile_functions:
             return self.of(node.args[0]) if node.args else None
         if name is not None:

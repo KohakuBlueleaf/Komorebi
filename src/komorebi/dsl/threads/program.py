@@ -13,7 +13,7 @@ from komorebi.dsl.front.names import spelling
 from komorebi.dsl.program import constants_given, runtime_kernels
 from komorebi.dsl.threads.cut import cut_owner
 from komorebi.dsl.threads.front import F32
-from komorebi.dsl.threads.moving import COMPUTE, Moving, lowers
+from komorebi.dsl.threads.moving import COMPUTE, STARTS_WORD, Moving, lowers
 from komorebi.dsl.threads.owner import Owner
 from komorebi.dsl.threads.placement import placements
 from komorebi.dsl.threads.report import report
@@ -21,13 +21,15 @@ from komorebi.errors import MessagesGaveUp, ProgramError
 from komorebi.program import description
 
 # A program's own names, which no state takes.
-TAKEN = {"report", "run", "ranks", "session", "status", *dir(description.Program)}
+TAKEN = {"report", "run", "busy", *dir(description.Program)}
 TAKEN |= {
     step.argval
     for step in dis.get_instructions(description.Program.__init__)
     if step.opname == "STORE_ATTR"
 }
-ENDED, LEFT, STATUS_WORDS = 0, 1, 4  # km_threads.hpp kThreads*
+ENDED, LEFT, UNREAD, BUSY, CYCLES = range(5)  # km_threads.hpp kThreads*
+STATUS_WORDS = 8
+WAITS, FRAME_ENTRY, FRAME_THREAD = 2, 1, 2  # km_threads.hpp kFrame*
 UNITS = 4  # messages a core may have alive, at least: a thread's, its values', a token
 COUNTERS = 2  # tiles that count messages, after the ranks
 
@@ -83,13 +85,14 @@ def make(
     place=None,
     copies=None,
     live=1 << 14,
+    frames=8,
+    slots=64,
     deadline=30.0,
     **given,
 ):
-    """Makes the class for `ranks` cores of `session` (default: every core). `given`:
-    constants, and the values of states by name (a home not given starts at 0);
-    `place`: {state: km.block, km.cyclic or a rank an index}; `copies`: {state: how many
-    groups of cores hold it}; `live`: the messages alive at once, over the cores."""
+    """Makes the class for `ranks` cores of `session` (default: every core), `given`
+    its constants and states by name; the other keywords are
+    docs/reference/thread-programs.md's (Making and running it)."""
     cls = type(self)
     constants, values = constants_given(cls, {}, given)
     owner = Owner(cls, constants)
@@ -99,8 +102,8 @@ def make(
     for name, thread in self.methods.items():
         if not lowers(thread):
             raise ProgramError(
-                f"{cls.__name__}.{name}: a thread that asks, waits, sends or works on "
-                "tiles is not lowered yet"
+                f"{cls.__name__}.{name}: a thread that works on tiles, or asks a "
+                f"km.{spelling('batch')} method, is not lowered yet"
             )
     self.lowered = Moving(owner, self.methods)
     fewest = max(UNITS * self.ranks, session.ranks)
@@ -122,15 +125,25 @@ def make(
                 f"{cls.__name__}: {name} is read only, a "
                 f"km.{spelling(owner.placed[name].kind)}; give its values, {name}="
             )
+    self.frames = frames if self.lowered.frame_words else 0
+    self.slots_of_box = slots if self.lowered.slot_words else 0
     grid = session.grid
-    self.status = session.tensor(
-        np.zeros((grid[0] * grid[1], STATUS_WORDS), np.uint32),
-        "uint32",
-        shard_grid=grid,
+    memory = [
+        STATUS_WORDS,
+        self.frames * self.lowered.frame_words,
+        self.slots_of_box * self.lowered.slot_words,
+    ]
+    self.status, self.frame_memory, self.box = (
+        session.tensor(
+            np.zeros((grid[0] * grid[1], max(words, 4)), np.uint32),
+            "uint32",
+            shard_grid=grid,
+        )
+        for words in memory
     )
     reader, writer = runtime_kernels()
     folder = write(self, cls, placed)
-    addresses = [self.status.address]
+    addresses = [each.address for each in (self.status, self.frame_memory, self.box)]
     for state in self.states.values():
         addresses += state.addresses()
     description.Program.__init__(
@@ -154,7 +167,9 @@ def write(self, cls, placed):
     """The program's generated files, in a folder named by their text."""
     name = cls.__name__
     files = {
-        "threads.hpp": self.lowered.header(name, self.ranks, placed),
+        "threads.hpp": self.lowered.header(
+            name, self.ranks, placed, self.frames, self.slots_of_box
+        ),
         "compute.cpp": COMPUTE.format(name=name, methods=len(self.methods)),
         "handlers.h": handlers(name, self.methods),
     }
@@ -175,36 +190,79 @@ def handlers(name, threads):
     return "\n".join(lines) + "\n"
 
 
-def run(self, thread, count, *args):
-    """Runs threads 0 to count - 1 of a thread method, each with `args`, to their end;
-    returns the run's event (`.microseconds`)."""
-    name = getattr(thread, "name", thread)
-    if name not in self.methods:
-        raise ProgramError(
-            f"{self.name} has no thread {name!r}: {', '.join(self.methods)}"
-        )
-    words = arguments(self.methods[name], count, args)
+def run(self, threads, count, *args):
+    """Runs threads 0 to count - 1 of a thread method, or of each of a list of them, all
+    with `args`, to their end; returns the run's event (`.microseconds`). After it
+    `program.busy` is the share of the run each core worked on threads."""
+    given = threads if isinstance(threads, list | tuple) else [threads]
+    names = [getattr(each, "name", each) for each in given]
+    for name in names:
+        if name not in self.methods:
+            raise ProgramError(
+                f"{self.name} has no thread {name!r}: {', '.join(self.methods)}"
+            )
+    words = command(self.methods, names, count, args)
     loaded = self.session.load(self, deadline=self.deadline)
     group = (0, self.ranks + COUNTERS)
-    handle = loaded.submit(name, group, words, exclusive=True)
+    handle = loaded.submit(names[0], group, words, exclusive=True)
     try:
         loaded.drain(timeout=self.deadline + 5.0)
         loaded.stop()
     except MessagesGaveUp as error:
         raise_fault(self, loaded, error)
         raise
+    event = loaded.event(handle)
     status = self.status.read()[: self.ranks].astype(np.int64)
-    ended = int(status[:, ENDED].sum())
-    if not mock.active() and (ended != count or status[:, LEFT].any()):
+    if not mock.active():
+        ended(self, names, count, status, self.frame_memory.read()[: self.ranks])
+    self.busy = status[:, BUSY] / np.maximum(status[:, CYCLES], 1)
+    return event
+
+
+def ended(self, names, count, status, frames):
+    """Raises when the cores are quiet and a thread has not ended, or a value sent has
+    not been waited for: which, and what it waits for."""
+    wanted, seen = count * len(names), int(status[:, ENDED].sum())
+    if seen == wanted and not status[:, UNREAD].any():
+        return
+    said = f"{self.name}: the cores are quiet, and "
+    if seen == wanted:
         raise ProgramError(
-            f"{self.name}.{name}: the cores are quiet with {ended} of {count} "
-            "threads ended"
+            f"{said}{int(status[:, UNREAD].sum())} value(s) were sent to threads that "
+            "never waited for them"
         )
-    return loaded.event(handle)
+    parked = []
+    if self.frames:
+        words = self.lowered.frame_words
+        heads = frames[:, : self.frames * words].reshape(-1, words)
+        parked = heads[heads[:, 0] == WAITS]
+    waits = [
+        f"thread {int(head[FRAME_THREAD])} of "
+        + self.lowered.entries[int(head[FRAME_ENTRY]) - 1].said
+        for head in parked[:3]
+    ]
+    text = f"{said}{wanted - seen} of {wanted} threads have not ended"
+    if waits:
+        text += f"; {len(parked)} wait for a value nobody gave: " + "; ".join(waits)
+    if status[:, LEFT].any():
+        text += (
+            f"; others never started for want of a frame: frames={self.frames}, and "
+            f"{-(-count // self.ranks) * len(names)} is enough for all"
+        )
+    raise ProgramError(text)
 
 
-def arguments(thread, count, args):
-    """The RUN command's words: the count, then each argument's bits."""
+def command(methods, names, count, args):
+    """The RUN command's words: the count, each argument's bits, the methods that
+    start, a bit each."""
+    for name in names:
+        words = [count, *arguments(methods[name], args)]
+    starts = sum(1 << list(methods).index(name) for name in names)
+    return [*words, *[0] * (STARTS_WORD - len(words)), starts]
+
+
+def arguments(thread, args):
+    """Each argument's bits, as the thread's parameter has it."""
     takes = thread.definition.args.args[2:]
     if len(args) != len(takes):
         raise ProgramError(
@@ -212,7 +270,7 @@ def arguments(thread, count, args):
             f"the count ({', '.join(each.arg for each in takes) or 'none'}), "
             f"{len(args)} given"
         )
-    words = [count]
+    words = []
     for argument, value in zip(takes, args, strict=True):
         if thread.locals[argument.arg].type is F32:
             words.append(struct.unpack("<I", struct.pack("<f", value))[0])
@@ -237,6 +295,11 @@ def raise_fault(self, loaded, error):
 
 def fault(sites, number, seen):
     """The Python error of site `number`, which saw the value `seen`."""
+    if number == 0:
+        return ProgramError(
+            f"a core's box is full: {seen} values sent there, or threads, wait for the "
+            "other; make the program with more, slots="
+        )
     site = sites[number - 1]
     return site.error(
         f"{Path(site.file).name}, line {site.line}, `{site.source}`: "

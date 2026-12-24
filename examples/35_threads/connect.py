@@ -12,6 +12,7 @@ WIN = 1  # a node's end: the player who moved into it won
 DRAW = 2
 PLAYOUTS = 4
 CURIOSITY = 1.5
+OPENING = 4  # moves drawn at random, so that no two games are the same
 
 
 def step(random: km.u32) -> km.u32:
@@ -181,12 +182,17 @@ class Tree:
             value = -value
 
     def play(self):
-        """The move looked at most, and the tree of what follows it."""
+        """The move looked at most (one of the first few: any), and the tree of what
+        follows it."""
         first = self.child[0]
         found = first
-        for child in range(first, first + self.children[0]):
-            if self.visits[child] > self.visits[found]:
-                found = child
+        if self.moves < OPENING:
+            self.random = step(self.random)
+            found = first + self.random % self.children[0]
+        else:
+            for child in range(first, first + self.children[0]):
+                if self.visits[child] > self.visits[found]:
+                    found = child
         self.moves += 1
         if self.ended[found] != 0:
             self.over = 1

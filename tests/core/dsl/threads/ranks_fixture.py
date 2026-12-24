@@ -5,6 +5,7 @@ import ast
 import builtins
 import inspect
 import subprocess
+import types
 from pathlib import Path
 
 import numpy as np
@@ -14,7 +15,7 @@ from komorebi.dsl import program as made
 from komorebi.dsl.compile.source import source_of
 from komorebi.dsl.threads import program
 from komorebi.dsl.threads.cut import cut_owner
-from komorebi.dsl.threads.front import F32, Merge, Object, fields_of
+from komorebi.dsl.threads.front import F32, Merge, Object
 from komorebi.dsl.threads.moving import Moving
 from komorebi.dsl.threads.owner import Owner, km_name, returned
 from komorebi.dsl.threads.placement import placements
@@ -22,6 +23,7 @@ from komorebi.dsl.threads.placement import placements
 HERE = Path(__file__).resolve().parent
 INCLUDE = HERE.parents[3] / "src" / "komorebi_native" / "include"
 FLAGS = ["-std=c++17", "-O1", "-g", "-Wall", "-Werror", "-fno-strict-aliasing"]
+FLAGS += ["-Wno-unused-variable"]  # as the kernels are built
 CHECKS = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
 
 
@@ -36,6 +38,8 @@ def on_ranks(
     copies=None,
     quota=8,
     seed=1,
+    frames=8,
+    slots=64,
     **given,
 ):
     """{state: its values} after the run on `ranks` ranks of the host program."""
@@ -45,7 +49,8 @@ def on_ranks(
     lowered = Moving(owner, threads)
     placed = placements(cls.__name__, owner, ranks, place or {}, copies or {})
     folder = Path(folder)
-    (folder / "threads.hpp").write_text(lowered.header(cls.__name__, ranks, placed))
+    header = lowered.header(cls.__name__, ranks, placed, frames, slots)
+    (folder / "threads.hpp").write_text(header)
     command = ["g++", *FLAGS, *CHECKS, "-I", str(INCLUDE), "-I", str(folder)]
     built = subprocess.run(
         [*command, str(HERE / "ranks.cpp"), "-o", str(folder / "ranks")],
@@ -59,10 +64,10 @@ def on_ranks(
         rows.append(each.rows(values.get(name, zeros)))
         if each.cxx == "km::Table":
             rows.append(np.tile(each.table(), (ranks, 1)))
-    words = program.arguments(threads[thread], count, args)
-    method = list(threads).index(thread) + 1
+    names = thread if isinstance(thread, list) else [thread]
+    words = program.command(threads, names, count, args)
     message = lowered.message_bytes() // 4
-    out = [ranks, quota, method, message, seed, len(words), *words, len(rows)]
+    out = [ranks, quota, message, seed, len(words), *words, len(rows)]
     parts = [np.array(out, np.uint32)]
     for row in rows:
         parts += [np.array([row.size], np.uint32), row.ravel()]
@@ -78,13 +83,17 @@ def on_ranks(
         raise program.fault(lowered.unit.sites, int(site), int(seen))
     assert ran.returncode == 0, ran.stdout + ran.stderr
     after = np.fromfile(folder / "out", np.uint32)
-    status, after = after[: 4 * ranks].reshape(ranks, 4), after[4 * ranks :]
-    assert status[:, program.ENDED].sum() == count and not status[:, program.LEFT].any()
+    head = ranks * program.STATUS_WORDS
+    status, after = after[:head].reshape(ranks, -1), after[head:]
     found = {}
     for name, each in placed.items():
         size = ranks * each.part * each.width
         found[name], after = each.values(after[:size].reshape(ranks, -1)), after[size:]
         after = after[ranks * each.count :] if each.cxx == "km::Table" else after
+    made_program = types.SimpleNamespace(
+        name=cls.__name__, lowered=lowered, frames=frames, ranks=ranks
+    )
+    program.ended(made_program, names, count, status, after.reshape(ranks, -1))
     return found
 
 
@@ -93,14 +102,19 @@ def on_ranks(
 
 class Words(ast.NodeTransformer):
     """The five words with their places' names: `km.emit(self.X[i], v)` becomes
-    `km.emit(self, "X", i, v)`, which plain functions can do."""
+    `km.emit(self, "X", i, v)`, which plain functions can do; a wait a yield of the
+    thread it is for."""
 
     def visit_Call(self, node):
         self.generic_visit(node)
-        if km_name(node.func) in ("emit", "ask"):
+        if km_name(node.func) in ("emit", "ask", "send"):
             place, *values = node.args
             named = [ast.Name("self", ast.Load()), ast.Constant(place.value.attr)]
             node.args = [*named, place.slice, *values]
+        if km_name(node.func) == "wait":
+            place = node.args[0]
+            name = ast.Constant(place.value.attr)
+            node = ast.Yield(ast.Tuple([name, place.slice], ast.Load()))
         return ast.fix_missing_locations(node)
 
 
@@ -110,6 +124,11 @@ class Plain:
 
     def __init__(self, merges):
         self.merges = merges
+        self.me = None  # the thread that runs: its method, its index
+        self.sent = {}  # (from, to) -> the values not waited for yet
+
+    def send(self, program, name, index, value):
+        self.sent.setdefault((self.me, (name, int(index))), []).append(value)
 
     def __getattr__(self, name):
         return getattr(km, name)
@@ -137,29 +156,9 @@ def typed(kind, value):
     return np.float32(value) if kind is F32 else np.uint32(value)
 
 
-def holding(cls):
-    """A held class whose objects begin with every field 0."""
-
-    def zero(kind):
-        if isinstance(kind, Object):
-            return holding(kind.cls)()
-        if hasattr(kind, "count"):
-            return kind(np.zeros(kind.count))
-        return typed(kind, 0)
-
-    def make(*args):
-        held = cls.__new__(cls)
-        for name, kind in fields_of(cls).items():
-            setattr(held, name, zero(kind))
-        if "__init__" in vars(cls):
-            held.__init__(*args)
-        return held
-
-    return make
-
-
 def in_python(cls, thread, count, *args, **given):
-    """{state: its values} after threads 0 to count - 1 in Python, one by one."""
+    """{state: its values} after threads 0 to count - 1 in Python, one by one, one that
+    waits put aside until its value is there."""
     constants, values = made.constants_given(cls, {}, given)
     owner = Owner(cls, constants)
     program = type("Program", (), dict(owner.helpers))()
@@ -170,26 +169,51 @@ def in_python(cls, thread, count, *args, **given):
         dtype = np.float32 if F32 in (kind, getattr(kind, "element", None)) else "u4"
         zeros = np.zeros(shape, dtype)
         setattr(program, name, np.array(values.get(name, zeros), dtype))
-    function = owner.threads[thread].function
+    plain, going = Plain(owner.merges), []
+    for name in thread if isinstance(thread, list) else [thread]:
+        function = owner.threads[name].function
+        takes = inspect.signature(function).parameters
+        kinds = [function.__annotations__[each] for each in list(takes)[2:]]
+        given_args = [
+            np.float32(a) if k in (float, km.fp32) else np.uint32(a)
+            for a, k in zip(args, kinds, strict=True)
+        ]
+        lines = in_plain_lines(function, plain)
+        going += [((name, index), lines, given_args) for index in range(count)]
+    with np.errstate(over="ignore"):
+        waiting = []
+        for me, lines, given_args in going:
+            plain.me = me
+            ran = lines(program, np.uint32(me[1]), *given_args)
+            if inspect.isgenerator(ran):
+                waiting.append((me, ran, None))
+        while waiting:
+            waiting = [one for each in waiting for one in on(plain, *each)]
+    return {name: getattr(program, name) for name in owner.placed}
+
+
+def in_plain_lines(function, plain):
+    """The thread as a Python function, its five words those of `plain`."""
     tree, _, _ = source_of(function)
     tree.decorator_list = []
     module = ast.Module([Words().visit(tree)], [])
     scope = dict(function.__globals__)
-    scope.update(
-        km=Plain(owner.merges),
-        range=lambda *ends: map(np.uint32, builtins.range(*ends)),
-    )
+    scope.update(km=plain, range=lambda *ends: map(np.uint32, builtins.range(*ends)))
     for name, value in list(scope.items()):
         if inspect.isclass(value) and inspect.get_annotations(value):
-            scope[name] = holding(value)
+            scope[name] = Object(value)
     exec(compile(module, inspect.getsourcefile(function), "exec"), scope)
-    takes = inspect.signature(function).parameters
-    kinds = [function.__annotations__[name] for name in list(takes)[2:]]
-    given_args = [
-        np.float32(a) if k in (float, km.fp32) else np.uint32(a)
-        for a, k in zip(args, kinds, strict=True)
-    ]
-    with np.errstate(over="ignore"):
-        for index in range(count):
-            scope[thread](program, np.uint32(index), *given_args)
-    return {name: getattr(program, name) for name in owner.placed}
+    return scope[function.__name__]
+
+
+def on(plain, me, ran, source):
+    """[the thread again], as far on as the values sent to it lead; [] at its end."""
+    plain.me = me
+    try:
+        if source is None:
+            source = next(ran)
+        while values := plain.sent.get(((source[0], int(source[1])), me)):
+            source = ran.send(values.pop(0))
+    except StopIteration:
+        return []
+    return [(me, ran, source)]

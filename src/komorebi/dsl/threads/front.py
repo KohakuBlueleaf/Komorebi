@@ -67,6 +67,16 @@ class Object:
 
     cls: type
 
+    def __call__(self, *values):
+        """An object as a core makes it: every field 0, then __init__ (for the same
+        lines run in Python)."""
+        held = self.cls.__new__(self.cls)
+        for name, kind in fields_of(self.cls).items():
+            zero = kind(np.zeros(kind.count)) if isinstance(kind, Array) else 0
+            setattr(held, name, kind() if isinstance(kind, Object) else zero)
+        held.__init__(*values)
+        return held
+
     @property
     def name(self):
         return f"km.{spelling('held')}[{self.cls.__name__}]"
