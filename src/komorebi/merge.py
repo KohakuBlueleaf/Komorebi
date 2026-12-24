@@ -504,7 +504,29 @@ class MergedOverlay(overlay.Overlay):
 def build_units(recipe, name, kernel, part, units, cache, slot_bytes=None):
     """overlay.build_part for a part of several units [(text, defines, compile
     args, the entry a source's unit keeps or None)]: each compiled with the runtime's
-    commands, linked at two bases and checked; kept by a hash of every unit."""
+    commands, linked at two bases and checked; kept by the units' texts, arguments and
+    included files (overlay.kept_part)."""
+    key = hashlib.sha256(
+        repr((recipe, units, overlay.builder_key(recipe), OWN_UNIT)).encode()
+    )
+    key.update((overlay.SCRIPT + recipe.provided()).encode())
+    key.update(recipe.elf.read_bytes() + _env.code_key("merge.py").encode())
+    linked, _, hit = overlay.kept_part(
+        cache,
+        key.hexdigest()[:32],
+        name,
+        part,
+        slot_bytes,
+        lambda index: compile_units(
+            recipe, name, kernel, part, units, cache, slot_bytes, index
+        ),
+    )
+    overlay.PARTS_BUILT["found"] += hit
+    return linked
+
+
+def compile_units(recipe, name, kernel, part, units, cache, slot_bytes, index):
+    """build_units' build, kept with its included files in `index`."""
     stem = f"{re.sub(r'[^\w.-]', '_', name)}-{part}"
     scratch = Path(cache) / "sources"
     scratch.mkdir(parents=True, exist_ok=True)
@@ -520,15 +542,18 @@ def build_units(recipe, name, kernel, part, units, cache, slot_bytes=None):
         wrapper = scratch / f"{stem}-{number}-{key[:16]}.cpp"
         overlay.write_into(wrapper, text)
         preprocessed = wrapper.with_suffix(".ii")
-        overlay.run(
-            recipe.compile_command(wrapper, preprocessed, defines, "-E", compile_args),
+        overlay.run_into(
+            preprocessed,
+            lambda path, w=wrapper, d=defines, c=compile_args: recipe.compile_command(
+                w, path, d, "-E", c
+            ),
             cwd=scratch,
         )
         digest.update(preprocessed.read_bytes() + key.encode())
         made.append((wrapper, defines, compile_args, keep))
     provided = recipe.provided()
     digest.update(recipe.elf.read_bytes() + (overlay.SCRIPT + provided).encode())
-    digest.update(OWN_UNIT.encode() + overlay.checks_key().encode())
+    digest.update(OWN_UNIT.encode() + repr(overlay.builder_key(recipe)).encode())
     digest.update(_env.code_key("merge.py").encode())  # its units' wrapping
     work = Path(cache) / f"{stem}-merged-{digest.hexdigest()[:16]}"
     work.mkdir(exist_ok=True)
@@ -568,7 +593,11 @@ def build_units(recipe, name, kernel, part, units, cache, slot_bytes=None):
         symbols = {UNIT_NAME.sub("", n): fact for n, fact in linked.symbols.items()}
         links.append(dataclasses.replace(linked, symbols=symbols))  # as written
     overlay.check(name, part, *links, overlay.persistent_facts(recipe), slot_bytes)
-    return links[0]
+    elf = work / f"part-{overlay.LINK_BASE:x}.elf"
+    texts = [wrapper.with_suffix(".ii") for wrapper, *_ in made]
+    first = dataclasses.replace(links[0], elf=str(elf))  # no stack count: no kernel
+    overlay.keep(index, links[0], texts[0], elf, *texts[1:])
+    return first
 
 
 def own_unit(recipe, obj, keep):

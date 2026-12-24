@@ -162,11 +162,11 @@ def image_path(tree=None, defines=()):
     return out
 
 
-def thread_image(thread, tree=None, programs=()):
+def thread_image(thread, tree=None, programs=(), check=None):
     """The image of a program's X280 thread (`komorebi.program.thread.Thread`): its
     sources linked with the kmx library, built once into the cache; `programs`: the
     run's programs when it has several (their numbers and handlers defined for the C).
-    """
+    `check`: called before a build only; false: nothing is built, None."""
     tree = _tree(tree)
     sources = [*thread.source_paths(), kmx_directory() / "kmx.c"]
     extra = [Path(i) for i in thread.includes]
@@ -182,6 +182,8 @@ def thread_image(thread, tree=None, programs=()):
     key = inputs_key(commands, [*sources, kmx_directory(), *includes(), *extra])
     out = cache_directory() / f"thread-{key}" / "thread.bin"
     if not out.is_file():
+        if check is not None and not check():
+            return None
         build_whole(
             out,
             lambda path: build.build_image(

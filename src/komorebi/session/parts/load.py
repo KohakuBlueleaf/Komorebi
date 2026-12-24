@@ -60,6 +60,7 @@ class LoadMixin:
 
     # the state of the session's other parts this one reads or sets, owned there
     _default_clock: bool  # Session
+    _dram: Any  # MemoryMixin
     _dispatcher: str | None  # Session: x280, tensix (None: not chosen yet)
     _memory: Any  # Session
     _own_device: bool  # Session
@@ -284,7 +285,8 @@ class LoadMixin:
         table: the load's own L1 is counted by its own rows."""
         self._taken = self.l1_taken()
         try:
-            return self._load(program, *args, **options)
+            with self._dram.collected():
+                return self._load(program, *args, **options)
         finally:
             self._taken = None
 
