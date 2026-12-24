@@ -763,7 +763,10 @@ class Dynamic:
                 constants["kMessagesPackets"],
             ),
             Buffer(
-                constants["kCbMessagesOut"], "uint32", self.message_bytes, 2 * packet
+                constants["kCbMessagesOut"],
+                "uint32",
+                self.message_bytes,
+                max(2 * packet, constants["kMessagesOutBytes"] // self.message_bytes),
             ),
             *(fetched if self.fetch_pages else []),
         ]
