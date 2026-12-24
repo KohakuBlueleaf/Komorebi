@@ -225,6 +225,10 @@ NAMES = {
     "merge_min": Name("min", "merge=km.min: the smaller is kept", None),
     "merge_max": Name("max", "merge=km.max: the larger is kept", None),
     "merge_store": Name("store", "merge=km.store: the last one is kept", None),
+    "tile_row": Name(
+        "Row", "def source(self, row: km.Row, k): asked for each row of a tile", None
+    ),
+    "no_row": Name("outside", "return km.outside: no such row, zeros", None),
     # a page's words as a table (every CPU of the handler)
     "entry": Name(
         "Entry",
@@ -344,6 +348,18 @@ NAMES = {
     "broadcast_length": Name(
         "length",
         "a broadcast's band: so many cores of the row or column a sender",
+        None,
+    ),
+    "broadcast_turns": Name(
+        "turns",
+        "a broadcast whose line's cores cast its blocks in turn: the L1 address of "
+        "each core's plan",
+        None,
+    ),
+    "turn": Name(
+        "turn",
+        "broadcast.turn(t, self.made, self.rows): the next block, made and cast by the "
+        "core whose turn it is",
         None,
     ),
     "sender": Name("sender", "broadcast.sender(): this core sends", "sender"),

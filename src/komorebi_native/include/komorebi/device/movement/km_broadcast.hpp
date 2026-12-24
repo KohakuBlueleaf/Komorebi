@@ -348,7 +348,7 @@ namespace km {
             return true;
         }
 
-    private:
+    protected:  // km_turns.hpp casts by its line's cores in turn
         // Sender: cast(block) and cast(block, word); `carries` says which.
         bool send(uint32_t block, uint32_t word, bool carries) {
             const bool tiles = args_.pages != 0;

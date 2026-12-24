@@ -125,6 +125,8 @@ def assign(frame, node):
         return reduce.reduce(frame, node, name, value, everywhere=True)
     if call == "broadcast":
         return broadcasts.broadcast(frame, node, name, value)
+    if broadcasts.is_turn(frame, value):
+        return broadcasts.turn(frame, node, name, value)
     if call == "cxx":
         return bodies.inline(frame, node, value, name)
     if call:
