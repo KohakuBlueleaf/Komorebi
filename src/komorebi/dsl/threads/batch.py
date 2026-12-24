@@ -37,13 +37,16 @@ class Rows(front.Array):
 @dataclass(frozen=True)
 class Runtime:
     """The C++ of the threads in the class's message loop: its header, what a run
-    begins and ends with, a packet's messages (the batch's gathered), and the message
-    `name` that answers the batch's question `incoming`, on pack."""
+    begins and ends with, a packet's messages (the batch's gathered), a batch's begin,
+    end and answers, on pack, each made in the message `name` it goes in."""
 
     include: str
     begin: str
     packet: str
     end: str
+    batch = "PACK((km_threads.batch(km_batched)));"
+    answered = "PACK((km_threads.answered()));"
+    batch_end = "PACK((km_threads.batch_end()));"
 
     @staticmethod
     def answering(name, incoming):
@@ -428,22 +431,19 @@ class Batch:
         text = f"""\
 def {self.name}(self):
     for batch in {arrive}:
-        km.cxx("PACK((km_threads.batch(km_batched)));")
         for row, question in enumerate(batch):
             question.answer = self.{self.answer}[row, 0:{self.answers}]
-            km.cxx("PACK((km_threads.answered()));")
-        km.cxx("PACK((km_threads.batch_end()));")
 """
         return self.made(text, self.lines, Question=message, **self.functions)
 
     def made(self, text, lines, **names):
-        """A function of the class with `lines` after its loop's first, their places
-        those of the method's own."""
+        """A function of the class with `lines` first in its loop, their places those of
+        the method's own."""
         definition = ast.parse(text).body[0]
         for item in ast.walk(definition):
             ast.copy_location(item, self.definition)
         if lines:
-            definition.body[0].body[1:1] = lines
+            definition.body[0].body[:0] = lines
         scope = {**self.names, **names}
         module = ast.Module([ast.fix_missing_locations(definition)], [])
         exec(compile(module, self.where.file, "exec"), scope)

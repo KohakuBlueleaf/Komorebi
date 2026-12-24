@@ -58,7 +58,7 @@ class Site:
 
 def cxx(name):
     """A Python name in C++, where none is a keyword or a macro: `slot` slot_, a loop's
-    own `turn@34` km_turn_34."""
+    own `turn@2` km_turn_2."""
     return "km_" + name.replace("@", "_") if "@" in name else f"{name}_"
 
 
@@ -928,7 +928,7 @@ class FunctionLines(Lines):
         scope = f"{self.unit.cxx(self.f.me)}::" if self.f.me else ""
         head = self.head(scope)
         return [
-            f"// {self.f.where.cls}.{self.f.name}, line {self.f.definition.lineno}",
+            f"// {self.f.where.cls}.{self.f.name}",
             ("inline " if self.f.me else "") + head + " {",
             *self.locals_(self.f.taken()),
             *self.body,

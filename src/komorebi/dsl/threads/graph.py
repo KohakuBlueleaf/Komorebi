@@ -47,8 +47,8 @@ class Local:
     @property
     def said(self):
         """The name as a report and a refusal say it."""
-        kind, _, line = self.name.partition("@")
-        return f"the loop's {kind} (line {line})" if line else self.name
+        kind, _, own = self.name.partition("@")
+        return f"the loop's {kind} (line {self.line})" if own else self.name
 
 
 @dataclass(eq=False)
@@ -221,7 +221,7 @@ class Function:
 
     def loop_name(self, kind, node):
         """A loop's own turn or end, a name of the thread the author did not write."""
-        name = f"{kind}@{node.lineno}"
+        name = f"{kind}@{sum('@' in name for name in self.locals)}"
         self.locals[name] = Local(name, U32, node.lineno, annotated=True)
         self.stored.add(name)
         return name
