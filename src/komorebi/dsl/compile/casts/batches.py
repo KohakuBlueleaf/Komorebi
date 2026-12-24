@@ -132,6 +132,11 @@ def message_loop(frame, node, batch, row, name):
         frame.scope.pop(row)
     frame.field_rows = outer
     head = f"for (uint32_t {index} = 0; {index} < km_batched; {index}++) {{"
+    runtime = getattr(frame.compiled.cls, "message_runtime", None)
+    if runtime is not None:  # the threads' answers, made in the message they go in
+        made = Line(runtime.answering(name, f"km_packet[km_batch[{index}]]"))
+        loop = Block(head, "}", [made, *lines], {"km_messages"})
+        return [], [*before, Line("#if defined(TRISC_PACK)"), loop, Line("#endif")]
     copy = Line(message_copied(name, batch.message, f"km_batch[{index}]"))
     return [], [*before, Block(head, "}", [copy, *lines], {"km_messages"})]
 
