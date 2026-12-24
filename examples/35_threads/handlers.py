@@ -57,6 +57,10 @@ class Handlers(km.Program):
         km.emit(self.totals[thread], total)
 
 
+def log(line):
+    print(line, file=sys.stderr)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--ranks", type=int, help="cores (default: every one)")
@@ -66,7 +70,7 @@ def main():
     args = parser.parse_args()
     print(Handlers.report())
     exact, times = True, []
-    with km.Session() as session:
+    with km.Session(log=log) as session:
         ranks = args.ranks or session.ranks - 2
         wanted = replay.replay(args.threads, args.steps, ranks)
         for _ in range(args.repeat):

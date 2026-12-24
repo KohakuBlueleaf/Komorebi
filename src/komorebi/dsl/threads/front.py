@@ -37,12 +37,13 @@ class Array:
     count: int
 
     def __call__(self, *values):
-        """A new array of the n values, or of one array's (what a helper called in
-        Python gets)."""
+        """A new array of the n values, of one array's, or of zeros (what a helper
+        called in Python gets)."""
+        values = values or (np.zeros(self.count),)
         made = np.array(values[0] if len(values) == 1 < self.count else values)
         if made.shape != (self.count,):
             raise ProgramError(
-                f"{self.name}{values!r}: {self.count} values, or one array of them"
+                f"{self.name}{values!r}: {self.count} values, an array of them, or none"
             )
         return made.astype(np.uint32 if self.element is U32 else np.float32)
 
@@ -103,6 +104,20 @@ class Tiles:
     @property
     def bytes(self):
         return self.count * TILE_BYTES
+
+
+@dataclass(frozen=True)
+class Matrix:
+    """`km.Copies[km.bf16, rows, columns]`: a matrix the products of a batch method
+    read, whole on each core that answers its questions."""
+
+    rows: int
+    columns: int
+
+    @property
+    def tiles(self):
+        """Its rows and columns of tiles."""
+        return -(-self.rows // 32), -(-self.columns // 32)
 
 
 def type_of(annotation):
@@ -182,6 +197,8 @@ class Living:
 
     def __getitem__(self, key):
         said = f"km.{spelling(self.kind)}"
+        if isinstance(key, tuple) and len(key) == 3:
+            return self.matrix(said, *key)
         if not isinstance(key, tuple) or len(key) != 2:
             raise ProgramError(f"{said}[T, n]: an element's type and the count")
         kind, count = type_of(key[0]), key[1]
@@ -198,6 +215,16 @@ class Living:
                 f"km.{spelling('constant')} of the class"
             )
         return Placed(self.kind, kind, count)
+
+    def matrix(self, said, format_, rows, columns):
+        """`km.Copies[km.bf16, rows, columns]`."""
+        sized = all(type(n) is int and n >= 1 for n in (rows, columns))
+        if self.kind != "copies" or format_ != front.FORMATS["bf16"] or not sized:
+            raise ProgramError(
+                f"{said}[{format_!r}, {rows!r}, {columns!r}]: a matrix is "
+                f"km.{spelling('copies')}[km.bf16, rows, columns], two ints"
+            )
+        return Placed(self.kind, Matrix(rows, columns), 1)
 
 
 @dataclass(frozen=True)
@@ -316,6 +343,7 @@ def exports():
         "words": Sized("words", lambda count: Array(U32, count)),
         "floats": Sized("floats", lambda count: Array(F32, count)),
         "tile_values": Sized("tile_values", Tiles),
+        "question_rows": word_only("question_rows"),
         "place_block": BLOCK,
         "place_cyclic": CYCLIC,
         **{f"merge_{name}": merge for name, merge in MERGES.items()},

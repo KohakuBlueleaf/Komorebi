@@ -232,12 +232,21 @@ NAMES = {
     "batch_questions": Name(
         "batch", "@km.batch(32): an asked method given a packet's questions", None
     ),
+    "question_rows": Name(
+        "rows",
+        "km.rows(f(q) for q in questions): a matrix with a row a question",
+        None,
+    ),
     "place_block": Name("block", "place={'x': km.block}: runs of indices a rank", None),
     "place_cyclic": Name("cyclic", "place={'x': km.cyclic}: i mod the ranks", None),
     "merge_add": Name("add", "merge=km.add: an emitted value is added", None),
     "merge_min": Name("min", "merge=km.min: the smaller is kept", None),
     "merge_max": Name("max", "merge=km.max: the larger is kept", None),
     "merge_store": Name("store", "merge=km.store: the last one is kept", None),
+    "tile_row": Name(
+        "Row", "def source(self, row: km.Row, k): asked for each row of a tile", None
+    ),
+    "no_row": Name("outside", "return km.outside: no such row, zeros", None),
     "fetch": Name(
         "fetch",
         "self.fetch(t.pages(i, 1), message, to=Class.handler): the message, on to "
@@ -364,6 +373,18 @@ NAMES = {
     "broadcast_length": Name(
         "length",
         "a broadcast's band: so many cores of the row or column a sender",
+        None,
+    ),
+    "broadcast_turns": Name(
+        "turns",
+        "a broadcast whose line's cores cast its blocks in turn: the L1 address of "
+        "each core's plan",
+        None,
+    ),
+    "turn": Name(
+        "turn",
+        "broadcast.turn(t, self.made, self.rows): the next block, made and cast by the "
+        "core whose turn it is",
         None,
     ),
     "sender": Name("sender", "broadcast.sender(): this core sends", "sender"),

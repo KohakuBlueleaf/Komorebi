@@ -74,6 +74,10 @@ def arrive_loop(frame, node):
             body,
         )
     ]
+    runtime = getattr(frame.compiled.cls, "message_runtime", None)
+    if runtime is not None:  # a class made of threads: its other messages are theirs
+        frame.compiled.body_includes["compute"].append(runtime.include)
+        inner = [Line(runtime.packet)]
     if batch:
         gathered = "uint8_t km_batch[km::kMessagesPacket];\nuint32_t km_batched = 0;"
         inner = [Line(gathered), *inner, *batch]
@@ -83,6 +87,8 @@ def arrive_loop(frame, node):
         [*inner, Line("km_messages.done(km_packet);")],
         {"km_messages"},
     )
+    if runtime is not None:
+        return [], [Line(runtime.begin), outer, Line(runtime.end)]
     return [], [outer]
 
 

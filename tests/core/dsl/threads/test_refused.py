@@ -25,6 +25,8 @@ class Lines(km.Program):
     rows: km.Home[km.Words[2000], 64]
     table: km.Copies[km.u32, 64]
     sines: km.Everywhere[km.fp32, 64]
+    weights: km.Copies[km.bf16, 64, 32]
+    last: km.Copies[km.bf16, 32, 1]
 
     def f(self, x: km.u32) -> km.u32:
         return x
@@ -411,6 +413,86 @@ class TwoKinds(Lines):
         km.emit(self.keys[0], found)
 
 
+@km.tile_function(fidelity="HiFi4")
+def layer(x, weights):
+    return x @ weights
+
+
+@km.tile_function
+def bent(x):
+    return km.relu(x)
+
+
+@km.tile_function
+def both(x, y):
+    return x + y
+
+
+def spread(word: km.u32) -> km.Floats[64]:
+    return km.Floats[64]()
+
+
+class Asked(Lines):
+    """A base whose thread asks the batch method `net` of each class."""
+
+    @km.thread
+    def t(self, key: km.u32):
+        found: km.fp32 = km.ask(self.net[key], key)
+        km.emit(self.keys[0], int(found))
+
+
+class FewTogether(Asked):
+    @km.batch(8)
+    def net(self, words: km.u32) -> km.fp32:  # here
+        return layer(bent(layer(km.rows(words), self.weights)), self.last)
+
+
+class RowsOfWords(Asked):
+    @km.batch(32)
+    def net(self, words: km.u32) -> km.fp32:
+        x = km.rows(words)  # here
+        return layer(bent(layer(x, self.weights)), self.last)
+
+
+class WrongRows(Asked):
+    @km.batch(32)
+    def net(self, words: km.u32) -> km.fp32:
+        x = km.rows(spread(word) for word in words)
+        return layer(x, self.last)  # here
+
+
+class WideAnswer(Asked):
+    @km.batch(32)
+    def net(self, words: km.u32) -> km.fp32:
+        x = km.rows(spread(word) for word in words)
+        return bent(layer(x, self.weights))  # here
+
+
+class NoMatrix(Asked):
+    @km.batch(32)
+    def net(self, words: km.u32) -> km.fp32:
+        x = km.rows(spread(word) for word in words)
+        return layer(x, self.keys)  # here
+
+
+class TwoMatrices(Asked):
+    @km.batch(32)
+    def net(self, words: km.u32) -> km.fp32:
+        x = km.rows(spread(word) for word in words)
+        first = layer(x, self.weights)
+        first = both(first, first)  # here
+        return layer(first, self.last)
+
+
+class LoopInBatch(Asked):
+    @km.batch(32)
+    def net(self, words: km.u32) -> km.fp32:
+        x = km.rows(spread(word) for word in words)
+        for _ in range(2):  # here
+            x = bent(x)
+        return x
+
+
 REFUSED = [
     (
         ViewAfterGo,
@@ -453,6 +535,13 @@ REFUSED = [
     (SendsAcross, "may arrive after this one", "send both from one core"),
     (IndexSet, "the thread is known by key", "count in another name"),
     (TwoKinds, "gives t a km.fp32 at line", "use one type"),
+    (FewTogether, "a tile has 32 rows", "write @km.batch(32)"),
+    (RowsOfWords, "a row is floats", "f(q) for q in words"),
+    (WrongRows, "64 values by a matrix of 32 rows", "with 64 rows"),
+    (WideAnswer, "32 values for an answer of 1", "-> km.Floats[32]"),
+    (NoMatrix, "is no matrix the class holds", "km.Copies[km.bf16, rows, columns]"),
+    (TwoMatrices, "both takes 2 matrices", "one matrix"),
+    (LoopInBatch, "not a line of a batch method", "write name = a matrix"),
     (NoIndex, "first parameter is its own index", "i: km.u32"),
     (Negative, "is no 32-bit word", "x - 1 for x + -1"),
     (Signed, "a word has no sign", "write 0 - x"),
@@ -476,7 +565,7 @@ def test_the_line_the_cause_and_the_fix(cls, cause, instead):
     with pytest.raises(km.ProgramError) as refusal:
         cuts(cls)
     text = str(refusal.value)
-    assert re.match(rf"{cls.__name__}\.t, line {line_of(cls, '# here')}, `", text)
+    assert re.match(rf"{cls.__name__}\.(t|net), line {line_of(cls, '# here')}, `", text)
     assert cause in text and instead in text.split(cause, 1)[1]
 
 

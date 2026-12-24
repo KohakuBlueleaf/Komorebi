@@ -221,3 +221,47 @@ def test_a_value_of_a_tiles_row_lies_in_its_face():
     values = np.arange(32 * 64, dtype=np.float32).reshape(32, 64)
     raw = formats.to_bytes(values, "float32", "tile")[0].reshape(-1).view(np.float32)
     assert np.array_equal(raw[from_header], values)
+
+
+def test_the_kernel_starts_packing_in_the_format_of_its_one_packed_field():
+    """No line changes the packer's format when one field alone is packed."""
+    assert "compute_kernel_hw_startup(kFieldW, kFieldResult);" in text(
+        made(Layer), "compute.cpp"
+    )
+
+
+class Deep(km.Program):
+    w: km.L1[km.bf16, 2, 2, 32, 32]
+    given: km.L1[km.bf16, 1, 2, 32, 32]
+    first: km.L1[km.bf16, 1, 2, 32, 32]
+    second: km.L1[km.bf16, 1, 2, 32, 32]
+    result: km.L1[km.fp32, 1, 2, 32, 32]
+
+    @km.handler
+    def load(self, w: km.Tensor):
+        self.w.fill(km.Stream(w.tiles[0:2, 0:2]))
+
+    @km.handler
+    def evaluate(self):
+        for batch in self.arrive(Question, batch=16):
+            self.given.write(batch.features)
+            one = km.tile.zeros(km.fp32, 2)
+            one += project(self.given, self.w)
+            self.first.write(one)
+            two = km.tile.zeros(km.fp32, 2)
+            two += project(self.first, self.w)
+            self.second.write(two)
+            three = km.tile.zeros(km.fp32, 2)
+            three += project(self.second, self.w)
+            self.result.write(three)
+            for row, question in enumerate(batch):
+                question.answer = self.result[row, 0:2]
+                question.features = None
+                self.forward(question.origin, question)
+
+
+def test_sums_after_a_write_start_at_the_first_dst_tile():
+    """Each write gives DST back, so a network's depth is not held to its tiles."""
+    kernel = text(Deep(log=quiet, w=weight(2, 2)), "compute.cpp")
+    assert kernel.count("fill_tile(0, 0.0f);") == 3
+    assert "fill_tile(2, 0.0f);" not in kernel

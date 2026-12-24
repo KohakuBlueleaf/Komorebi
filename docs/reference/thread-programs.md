@@ -61,6 +61,7 @@ The class declares its state; an index says which part of it.
 | `km.Home[T, n]` | one owner an index, read and written only there |
 | `km.Copies[T, n]` | read only, on one core or several; a go takes a holder, itself first |
 | `km.Everywhere[T, n]` | read only, on every core |
+| `km.Copies[km.bf16, rows, columns]` | a matrix, read only, on the cores of the batch method that reads it |
 
 How an emitted value meets a home is the class's:
 `film: km.Home[km.Floats[3], PIXELS] = km.home(merge=km.add)`, one of `km.add`, `km.min`,
@@ -76,7 +77,7 @@ until i changes or the thread goes on. A read anywhere else is refused.
 | Type | What it is |
 |---|---|
 | `km.u32`, `km.fp32` | a word (its arithmetic wraps at 2^32), a float |
-| `km.Words[n]`, `km.Floats[n]` | n of them, made by `km.Words[2](a, b)`, read and set by index |
+| `km.Words[n]`, `km.Floats[n]` | n of them, made by `km.Words[2](a, b)` (`km.Words[2]()`: zeros), read and set by index |
 | `km.Held[T]` | an object of a class of annotated fields; it stays in the L1 of the core that made it |
 | `km.Tiles[n]` | n float32 tiles of a core's L1 |
 
@@ -103,6 +104,47 @@ total = row[VALUE]  # as it is now, not as it was before the ask
   line 22   ask  self.worth[slot]  stays         8 B  i 4, row 4 (a view: self.table[slot] is read again after)
 ```
 
+## Questions answered together
+
+A method with `@km.batch(32)` gets the questions of one packet together, as many as have
+arrived, up to 32; it never waits for more. It works on them as numpy would, a matrix
+with a row a question:
+
+```python
+@km.tile_function(fidelity="HiFi4")
+def layer(x, weights):
+    return x @ weights
+
+
+class NetworkPlay(SelfPlay):
+    w1: km.Copies[km.bf16, 64, 128]
+    w2: km.Copies[km.bf16, 128, 128]
+    w3: km.Copies[km.bf16, 128, 1]
+
+    @km.batch(32)
+    def worth(self, boards: km.Words[2]) -> km.fp32:
+        x = km.rows(connect.planes(board) for board in boards)
+        first = relu(layer(x, self.w1))
+        second = relu(layer(first, self.w2))
+        return layer(second, self.w3)
+```
+
+Its types are one question's and one answer's. The thread that asks does not know:
+`value: km.fp32 = km.ask(self.worth[i], board)`, as of any method.
+
+| Line | Meaning |
+|---|---|
+| `x = km.rows(f(q) for q in questions)` | row i the floats f makes of question i, once a method |
+| `x = km.rows(questions)` | the same of questions that are `km.Floats[n]` |
+| `y = f(g(x, self.w))` | g a product (`return a @ w`), f any [tile functions](classes.md) of one matrix |
+| `return y` | row i is question i's answer: as many columns as the answer has floats |
+
+Shapes are numpy's, and a wrong one is refused with both numbers. What a product reads is
+kept in bfloat16: rows and weights rounded half to even, a matrix between two lines half
+away from zero; the answers are float32. The matrix unit adds terms of one size exactly;
+terms of different sizes lose low bits (the largest error of a random network of two
+layers is 2 in 10,000 of its largest answer). A product gives at most 256 columns.
+
 ## The cut
 
 A stop is a `go`, a `wait` or an `ask`. What later lines still read is the thread's state
@@ -126,6 +168,8 @@ A thread is **pinned** when it has no `go` and no `ask`, and its sends and waits
 threads of its own method by its index, constants and loops: one thread a rank, thread j
 on rank j. Every other thread is **moving**; the report says which line makes it so.
 
+A pinned thread that reads tensors is a [regular thread](#regular-threads).
+
 ## Making and running it
 
 ```python
@@ -137,30 +181,32 @@ with km.Session() as session:
 
 `run` starts threads 0 to count - 1 of a thread method, or of each of a list of them
 (`program.run([Net.gives, Net.takes], 96)`), and returns when every one has ended. After
-it `program.busy` is the share of the run each core worked on threads. A state is an attribute: `read()` and `write(array)` between two runs, shaped
-as its count and then its array's elements.
+it `program.busy` is the share of the run each core worked, and `program.batch` how many
+questions a batch method had together, on average. A state is an attribute: `read()` and
+`write(array)` between two runs, shaped as its count and then its array's elements.
 
 | Keyword of the make | What it is |
 |---|---|
 | a state's name | its values; a home not given starts at 0 |
 | a constant's name | its value for this program |
 | `ranks` | how many cores the threads run on (default: every one but the two that count messages) |
-| `place` | `{"totals": km.cyclic}`: where each index lives |
+| `place` | `{"totals": km.cyclic}`: where each index lives; `{"worth": range(110, 118)}`: the ranks a method's threads run on, or its questions go to (default: every one that no batch method was given) |
 | `copies` | `{"table": 4}`: how many groups of cores each hold a `km.Copies` whole |
-| `live` | the messages alive at once over all cores (default 16384) |
+| `live` | the messages alive at once over all cores (default 16384, at least 8 a core) |
 | `frames` | the threads that may stand at a `wait` or an `ask` on one core at once (default 8) |
 | `slots` | the values sent that may wait on one core for their threads, and threads for theirs (default 64) |
 | `deadline` | seconds a run may take |
 
 A moving thread runs on its core's pack CPU, compiled from its lines: a `go` to a core's
 own index costs a test, one to another core a message of 64 to 256 bytes. Thread i starts
-on rank i mod the ranks, as soon as that rank may send. `km.ask(self.f[i], x)` runs f on
-rank i mod the ranks. Threads that work on tiles or ask a `km.batch` method have a report
-but are not lowered yet.
+on rank i mod the ranks its method has, as soon as that rank may send, and
+`km.ask(self.f[i], x)` runs f on rank i mod f's. Threads that work on tiles have a report
+but are not lowered yet. A class has one batch method.
 
 A thread at a `wait` or an `ask` keeps its state in a **frame** of its core's L1, with its
 held objects, which are never copied; its core goes on with other threads. A thread that
-waits, asks or holds an object starts when a frame is free. More frames fill a core's
+waits, asks or holds an object starts when a frame is free; one that comes to a core by a
+`go` and waits there must find one, or the run ends saying so. More frames fill a core's
 time ([self-play](../../examples/35_threads/README.md#measured): 42 % busy with one game
 a core, 84 % with eight) and cost L1.
 
@@ -186,6 +232,103 @@ A thread's words and functions are Python's: arithmetic, comparisons, `and`, `or
 `log`, `sin` and `cos`, and calls of Python functions with typed parameters and a typed
 result (`def mix(x: km.u32) -> km.u32`).
 
+## Regular threads
+
+A thread that makes one tile of a tensor as a sum of products of other tensors' tiles is
+pinned and regular. What its cores share is read from the indices: a thread index that a
+read does not name is a direction in which every thread reads the same value, so it is
+read once and cast that way.
+
+```python
+class Product(km.Program):
+    K = km.constant()  # tiles: w's rows
+    x: km.Tensor
+    w: km.Tensor
+    y: km.Tensor
+
+    def source(self, i, k):
+        return i, k
+
+    @km.thread
+    def tile(self, i, j):
+        total = km.Held[km.fp32, 32, 32]()
+        for k in range(self.K):
+            total += self.x.tiles[self.source(i, k)] @ self.w.tiles[k, j]
+        self.y.tiles[i, j] = total
+```
+
+An index is an expression of tiles, or a method of the class that returns (row, column).
+A method with a `km.Row` parameter is asked for each **row** of the tile instead: it gets
+the row's number and returns a row of the tensor and a tile column, or `km.outside` where
+there is none, which reads as zeros. It may use Python's arithmetic, tests, loops, the
+class's constants and its tuples. With that a convolution of any number of dimensions is
+the same thread with another `source`
+([same.py](../../examples/35_threads/same.py)):
+
+```python
+class Convolution(Product):
+    DIMS = ()  # a dimension: output and input size, taps, stride, padding, dilation
+
+    def source(self, row: km.Row, k):
+        channels, tap = divmod(k, math.prod(taps for _, _, taps, *_ in self.DIMS))
+        pixel, pitch = 0, 1
+        for out, size, taps, stride, pad, dilation in reversed(self.DIMS):
+            row, place = divmod(row, out)
+            tap, step = divmod(tap, taps)
+            at = place * stride + step * dilation - pad
+            if not 0 <= at < size:
+                return km.outside
+            pixel, pitch = pixel + at * pitch, pitch * size
+        return pixel, channels
+```
+
+`print(Convolution.report())` prints what was derived:
+
+```text
+Convolution.tile (same.py:32): pinned and regular, one thread a tile of y
+  line 35   read  self.x.tiles[self.source(i, k)]  depends on i, k: one value for every j, read once and cast along j
+  line 35   read  self.w.tiles[k, j]               depends on j, k: one value for every i, read once and cast along i
+  line 35   sum   x @ w                            a core's threads run k together: a step is one product
+  line 36   write self.y.tiles[i, j]               one thread a tile
+```
+
+```python
+program = Product(session, K=32, x=x, w=w, y=y, fidelity="HiFi2")
+event = program.run()
+print(program.report())  # the same, and the plan: cores, a step, bytes a core
+```
+
+| Keyword of the make | What it is |
+|---|---|
+| a tensor's name | the tensor, of tiles |
+| a constant's name | its value for this program |
+| `cores` | (columns, rows), or the most cores the plan may take (default: the plan's choice) |
+| `step` | the turns of the loop in one cast and one product (default: the plan's choice) |
+| `fidelity` | the products' (default `"HiFi4"`) |
+| `chain` | True: its command may stand in a chain |
+
+A core holds a block of neighbouring threads and runs their loops together, `step` turns
+at a time: one product of blocks. The cores of a line cast in turn, and each makes its
+next block while the others cast
+([casts in turns](broadcast.md#casts-in-turns)). A tile whose rows are not one tile of the
+tensor is made of copied rows by the data-movement CPUs. The program is written as a class
+of one handler; the report names its file. To call it many times, load it once:
+`session.load(program.lowered)`, then `submit(program.handler, program.group,
+args=program.arguments)`.
+
+**When the sums do not fit.** The sums of a core's threads stay in its L1 until the loop
+ends, 4,096 B a tile. A plan with no room for them on any allowed number of cores is
+refused with the bytes it needs. Then give the program more cores, or store a part of the
+output a run, its `y` the part alone:
+
+```python
+class Part(Convolution):
+    FIRST = 0  # the part's first row of the output, a multiple of 32
+
+    def source(self, row: km.Row, k):
+        return super().source(row + self.FIRST, k)
+```
+
 ## What is refused
 
 Each refusal names the line, the cause and what to write instead.
@@ -203,6 +346,11 @@ Each refusal names the line, the cause and what to write instead.
 | `a or b` taken for a value | `a if a != 0 else b` |
 | a home read where the thread does not stand | write the `km.go` before the line |
 | a word inside a longer line or a test | write it on a line of its own |
+| a regular thread's read that names both of its indices | leave one out; the left tile names the row's, the right one the column's |
+| its write that leaves an index out, or gives them in another order | write a tile a thread, `self.y.tiles[i, j]` |
+| its loop's length different between threads | one bound, and `km.outside` where there is no tile |
+| its read past the tensor (named with the thread and the turn) | `km.outside`, or the tensor's own bound |
+| the rows of one tile taken from several tile columns | one column for all rows of a tile |
 | a name read that a way through the lines does not set | give it a value first |
 | a name of two types | write the type at its first line |
 | a loop's name set in its body, or read after the loop | another name |

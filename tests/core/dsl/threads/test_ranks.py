@@ -8,6 +8,7 @@ import pytest
 from ranks_fixture import in_python, on_ranks
 
 import komorebi as km
+from komorebi.dsl.threads.program import UNITS
 
 pytestmark = pytest.mark.skipif(shutil.which("g++") is None, reason="needs g++")
 N = 24
@@ -168,6 +169,7 @@ def test_values_meet_by_the_homes_rule_with_hardly_a_unit(tmp_path):
     """Every value of the first home goes to one rank, which must give units back."""
     runs = [{"ranks": 1}, {"ranks": 5, "quota": 4}]
     runs += [{"ranks": 12, "quota": 4, "seed": seed} for seed in (5, 6)]
+    runs += [{"ranks": 40, "quota": UNITS}]  # the fewest a make takes
     same(tmp_path, Merges, "t", N * 40, 4, runs=runs)
 
 
@@ -347,6 +349,19 @@ def test_values_sent_meet_the_threads_that_wait(tmp_path):
 def test_a_tree_of_threads_adds_up(tmp_path):
     runs = ({"ranks": 1, "frames": 60}, {"ranks": 9, "frames": 6, "quota": 4})
     same(tmp_path, Meets, "adds", 53, 53, runs=runs)
+
+
+def test_methods_run_on_the_ranks_they_are_given(tmp_path):
+    """The threads that give on some ranks, those that take on others."""
+    place = {"gives": range(2), "takes": range(2, 5)}
+    runs = ({"ranks": 5, "frames": N * 4, "place": place},)
+    same(tmp_path, Meets, ["gives", "takes"], N * 4, N * 4, runs=runs)
+    place = {"think": range(3, 4), "take": range(3)}
+    runs = ({"ranks": 4, "place": place},)
+    left = np.arange(N) + 7
+    same(tmp_path, Asks, "take", N, runs=runs, left=left, scale=SCALE_TABLE)
+    with pytest.raises(km.ProgramError, match="the ranks are 0 to 3"):
+        on_ranks(tmp_path, Quiet, "gives", 9, 4, ranks=4, place={"gives": range(3, 6)})
 
 
 class Quiet(km.Program):

@@ -132,6 +132,11 @@ def message_loop(frame, node, batch, row, name):
         frame.scope.pop(row)
     frame.field_rows = outer
     head = f"for (uint32_t {index} = 0; {index} < km_batched; {index}++) {{"
+    runtime = getattr(frame.compiled.cls, "message_runtime", None)
+    if runtime is not None:  # the threads' answers, made in the message they go in
+        made = Line(runtime.answering(name, f"km_packet[km_batch[{index}]]"))
+        loop = Block(head, "}", [made, *lines], {"km_messages"})
+        return [], [*before, Line("#if defined(TRISC_PACK)"), loop, Line("#endif")]
     copy = Line(message_copied(name, batch.message, f"km_batch[{index}]"))
     return [], [*before, Block(head, "}", [copy, *lines], {"km_messages"})]
 
@@ -305,16 +310,26 @@ def fill_rows(frame, node, field_, source):
     field_fills.producer(frame, node, field_, "product")
     buffer, held = packed_field(frame, field_)
     place = "km_batch[km_row]"
+    freed = (
+        f"if ({held}) {{  // the last write's pages: their products are done\n"
+        f"    cb_pop_front({buffer}, {buffer}Pages);\n"
+        "}\n"
+    )
+    if hasattr(kind, "filled_by"):  # rows a function works out from the messages
+        text = (
+            f"{freed}{kind.filled_by}(compute, km_messages, km_ok, {buffer}, "
+            f"{buffer}Pages, km_batched, [&](uint32_t km_row) {{\n"
+            f"    return km_packet[{place}];\n"
+            f"}});\n{held} = km_ok;"
+        )
+        return [], [Line(text, {"km_ok", "km_messages"})]
     values = (
         f"km_packet.body({place}).words()"
         if kind.body
         else f"km_packet[{place}] + k{cls.__name__}{camel(array)}"
     )
     text = (
-        f"if ({held}) {{  // the last write's pages: their products are done\n"
-        f"    cb_pop_front({buffer}, {buffer}Pages);\n"
-        "}\n"
-        f"km::fill_rows(compute, km_ok, {buffer}, {buffer}Pages, km_batched, "
+        f"{freed}km::fill_rows(compute, km_ok, {buffer}, {buffer}Pages, km_batched, "
         f"{kind.count}, {kind.format.itemsize}, [&](uint32_t km_row) {{\n"
         f"    return {values};\n"
         "});\n"

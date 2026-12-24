@@ -11,6 +11,7 @@ NODES = 256  # a tree's most: 1 + COLUMNS a simulation
 WIN = 1  # a node's end: the player who moved into it won
 DRAW = 2
 PLAYOUTS = 4
+PLANES = 64  # a network's inputs: a board's bits
 CURIOSITY = 1.5
 OPENING = 4  # moves drawn at random, so that no two games are the same
 
@@ -80,6 +81,16 @@ def evaluate(board: km.Words[2]) -> km.fp32:
         random = step(random)
         total += playout(board[0], board[1], random)
     return total / PLAYOUTS
+
+
+def planes(board: km.Words[2]) -> km.Floats[PLANES]:
+    """A network's view of a board: the player's stones, then the other's."""
+    values = km.Floats[PLANES]()
+    theirs = board[0] ^ board[1]
+    for bit in range(PLANES // 2):
+        values[bit] = board[0] >> bit & 1
+        values[PLANES // 2 + bit] = theirs >> bit & 1
+    return values
 
 
 class Tree:
