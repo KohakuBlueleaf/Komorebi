@@ -343,7 +343,7 @@ def test_a_thread_its_data_lead_is_moving(cls, why):
         ("handlers", ["moving"]),
         ("selfplay", ["moving"]),
         ("path", ["moving"]),
-        ("tile", ["moving", "moving"]),
+        ("tile", ["pinned", "pinned"]),
         ("product", ["pinned"]),
     ],
 )

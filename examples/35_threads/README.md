@@ -15,8 +15,7 @@ travels or stays there and its bytes.
 | [tile.py](tile.py) | a renderer's tile in five steps | its planes stay, one wait for its shadow |
 | [path.py](path.py) | plain path tracing in a grid of cells | one a path, one loop over its bounces |
 
-`lookup.py`, `handlers.py`, `selfplay.py` and `same.py` run on the cards; the others
-print their report. The
+`path.py` prints its report; the others run on the cards. The
 [reference page](../../docs/reference/thread-programs.md) has the language.
 
 ```
@@ -26,6 +25,8 @@ python handlers.py --repeat 5    # example 14's threads, checked by its replay
 python selfplay.py               # 944 games, with 1, 4 and 8 a core at once
 python same.py                   # small products and convolutions on 1, 12 and more cores
 python same.py conv512 --cores all --report
+python product.py --threads 1 12 118
+python tile.py --ranks 1 12 64
 ```
 
 ## Measured
@@ -54,6 +55,27 @@ holds at once, and the first 64 as Python plays them.
 | 1 | 63.2 ms | 47 % | 70.4 ms | 42 % |
 | 4 | 34.1 ms | 86 % | 36.1 ms | 81 % |
 | 8 | 30.6 ms | 94 % | 34.1 ms | 84 % |
+
+### Threads that send and wait for tiles
+
+Card 0, 2026-12-25, the median of 3 runs. `product.py`: 1 x 64 tiles by 64 x 7 (bfloat16,
+HiFi4), a thread a rank, their shares added up a tree; the error against float64 is
+1.7e-4 of the root mean square on every count.
+
+| Threads | 1 | 2 | 12 | 32 | 118 |
+|---|---:|---:|---:|---:|---:|
+| us | 55.2 | 33.3 | 19.0 | 21.5 | 24.8 |
+
+Past 12 threads a share is a few products and the tree is what takes the time: a level
+is 7 float32 tiles packed, sent, unpacked and added.
+
+`tile.py`: 64 tiles of five steps, `tile` started before `shadow`, so that every tile
+stands at its wait with its two planes in L1 while the core works on the others. The
+largest error against float64 is 9.4e-8.
+
+| Ranks | 1 | 12 | 64 |
+|---|---:|---:|---:|
+| us | 328.6 | 34.6 | 10.9 |
 
 ### One body, products and convolutions
 
