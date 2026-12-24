@@ -27,6 +27,11 @@ class Frame:
     where: Where | None = None  # its lines in its file
     assigned: set = field(default_factory=set)  # names assigned twice: not const
     dynamic: bool = False  # its lines are a message loop
+    # a field a batch's messages read -> the name of its tiles' L1 address
+    field_rows: dict = field(default_factory=dict)
+    # the messages whose body a line set (pack's alone to read from there)
+    bodies_set: set = field(default_factory=set)
+    made: set = field(default_factory=set)  # new messages: no body of theirs in L1
     # What the compile returns, which the driver sets on the front.HandlerMethod:
     words: list | None = None  # the command words, [(parameter, kind)]
     widths: dict = field(default_factory=dict)  # tensor parameter -> tile width

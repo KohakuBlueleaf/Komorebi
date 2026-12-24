@@ -94,6 +94,15 @@ namespace km {
     // its body's bytes (0: none); a packet holds at most kMessagesBodyPacket messages.
     constexpr uint32_t kMessagesBodyMax = 4096;
     constexpr uint32_t kMessagesBodyPacket = 4;
+// The messages of a packet of a program with bodies (Dynamic's body_packet=).
+#if defined(KM_MESSAGES_BODY_PACKET)
+#define KM_MBODY_PACKET()       \
+    uint32_t {                  \
+        KM_MESSAGES_BODY_PACKET \
+    }
+#else
+#define KM_MBODY_PACKET() kMessagesBodyPacket
+#endif
     constexpr uint32_t kMessagesBodyWord = 1;
     // Word 1 of an outgoing message: the bytes, the body's L1 address / 64 above.
     constexpr uint32_t kMessagesOutBodyShift = 16;
@@ -188,6 +197,56 @@ namespace km {
         uint32_t taken(uint32_t sender) const {
             return base + word(kDirectTaken) + 16 * sender;
         }
+    };
+
+    // The area of the pages compute asks for (km_fetch.hpp), KM_MESSAGES_FETCH_AT in
+    // the bins' buffer. Its first lines, each one CPU's: {the run, a count}.
+    constexpr uint32_t kFetchAsked = 0;   // pack: requests written
+    constexpr uint32_t kFetchFreed = 16;  // unpack: requests whose packet is done
+    constexpr uint32_t kFetchTaken = 32;  // reader: the waiting form's requests landed
+    constexpr uint32_t kFetchNow = 48;    // pack: the waiting form's requests
+    constexpr uint32_t kFetchNowRead = 64;  // pack: the waiting form's request
+    constexpr uint32_t kFetchRecords = 128;             // then a ring of FetchPages, a request each
+    constexpr uint32_t kFetchHead = 16;  // the bytes of one
+    // Its requests: 64 messages, each with the one it came by and the one it asks for.
+    // After them their messages, which compute reads where they lie.
+    constexpr uint32_t kFetchRecordCount = 128;
+    // Transaction ids: 1 to kFetchIds the requests', then the waiting form's and the
+    // reader's other reads' (id 0 is every other request's of the core, never empty).
+    constexpr uint32_t kFetchIds = 13;
+    constexpr uint32_t kFetchNowId = 14;
+    constexpr uint32_t kFetchOwnId = 15;
+    constexpr uint32_t kFetchPagesMost = 64;     // pages of one request
+    constexpr uint32_t kFetchSlotsMost = 32;     // KM_MESSAGES_FETCH
+    constexpr uint32_t kFetchBytesMost = 16384;  // KM_MESSAGES_FETCH_BYTES
+    // Header word: slot 0's address, 0: no pages; word 1 is then the messages' address.
+    constexpr uint32_t kMessagesPages = 3;
+    // Why a fetch gave up: kWhereMessagesFetch's word seen, its position a page.
+    constexpr uint32_t kFetchSize = 1;   // its bytes: not 64s, or more than a slot
+    constexpr uint32_t kFetchRange = 2;  // past its tensor's end
+    constexpr uint32_t kFetchFar = 3;    // a page another island holds
+    constexpr uint32_t kFetchLate = 4;   // not landed in time (position: the request)
+    constexpr uint32_t kFetchMany = 5;   // a second fetch for one message, or a seed's
+
+    // The place in the area of request `request`'s message, and of the page slots.
+    inline uint32_t fetch_message_at(uint32_t request, uint32_t message_bytes) {
+        return (
+            kFetchRecords + kFetchRecordCount * kFetchHead +
+            request % kFetchRecordCount * message_bytes
+        );
+    }
+
+    inline uint32_t fetch_pages_at(uint32_t message_bytes) {
+        return (
+            kFetchRecords + kFetchRecordCount * kFetchHead +
+            kFetchRecordCount * message_bytes
+        );
+    }
+
+    // What a fetch reads: `count` pages of `bytes` from page `first` of tensor
+    // `tensor` (its reference word), side by side in one slot.
+    struct FetchPages {
+        uint32_t tensor, bytes, first, count = 1;
     };
 
     // The DRAM page of the body at queue position `position` of core `core`.
@@ -474,6 +533,15 @@ namespace km {
 #else
 #define KM_MSTAMP(statement)
 #endif
+    // The reader's own reads have landed. A program that fetches has others on the way:
+    // its last command has left its buffer and id kFetchOwnId has nothing outstanding.
+#if defined(KM_MESSAGES_FETCH)
+#define KM_MREADS_LANDED()                         \
+    (noc_cmd_buf_ready(noc_index, read_cmd_buf) && \
+     ncrisc_noc_read_with_transaction_id_flushed(noc_index, km::kFetchOwnId))
+#else
+#define KM_MREADS_LANDED() ncrisc_noc_reads_flushed(noc_index)
+#endif
     // Adds `value` to word `word` of the stamps at `area` (KM_MESSAGES_STAMPS).
     inline void messages_stamp(uint32_t area, uint32_t word, uint32_t value) {
         if (area != 0) {
@@ -694,10 +762,17 @@ namespace km {
 
     // Generic reader: this core's queue in order, to compute in packets; idle and busy
     // lines to the submitter; leaves on the run's end, the stop flag or an error.
+#if defined(KM_MESSAGES_FETCH)  // `fetches`: km_fetch.hpp's FetchReads
+    template <typename ReaderType, typename Fetches>
+    inline void messages_reader(
+        ReaderType& reader, const km_command_t& command, bool filled, Fetches fetches
+    ) {
+#else
     template <typename ReaderType>
     inline void messages_reader(
         ReaderType& reader, const km_command_t& command, bool filled = true
     ) {
+#endif
         const Args& arguments = reader.args();
         const MessagesArgs messages_arguments = messages_args(reader);
         const uint32_t run = command.sequence;
@@ -725,6 +800,10 @@ namespace km {
         );
         const uint64_t wait = static_cast<uint64_t>(arguments.wait_limit) << 10;
         const uint32_t shift = __builtin_ctz(messages_arguments.cap);
+#if defined(KM_MESSAGES_FETCH)
+        // before the reader's first read
+        fetches.start(messages_arguments.message_bytes, run, wait);
+#endif
         reader_flags[1] = 0;
         reader_flags[0] = run;
         uint32_t head = *head_word, where = filled ? 0 : kWhereMessagesFill;
@@ -771,7 +850,7 @@ namespace km {
                 served++;
             }
             if (!noc_timeout(reader, [] {
-                return ncrisc_noc_reads_flushed(noc_index);
+                return KM_MREADS_LANDED();
             })) {
                 where = kWhereMessagesRead;
             } else {
@@ -824,7 +903,7 @@ namespace km {
                 16
             );
             const bool ok = noc_timeout(reader, [] {
-                return ncrisc_noc_reads_flushed(noc_index);
+                return KM_MREADS_LANDED();
             });
             invalidate_l1_cache();
             KM_MSTAMP(messages_stamp(stamps, kStampTails, 1));
@@ -939,10 +1018,80 @@ namespace km {
                 where = kWhereMessagesStopped;
                 break;
             }
+#if defined(KM_MESSAGES_FETCH)
+            // The reads go on whatever compute does: no wait here is for compute.
+            where = fetches.step();
+            if (where != 0) {
+                break;
+            }
+            if (!cb_pages_reservable_at_back(kCbMessagesIn, 1)) {
+                if (fetches.held_from == 0) {
+                    fetches.held_from = wall64();
+                } else if (wall64() - fetches.held_from > wait) {
+                    where = kWhereMessagesInPage;
+                    break;
+                }
+                continue;
+            }
+            fetches.held_from = 0;
+            // Landed pages and the queue take turns while both have messages.
+            if (fetches.ready() != 0 && !fetches.gave_pages) {
+                fetches.gave_pages = true;
+                cb_reserve_back(kCbMessagesIn, 1);
+                const uint32_t page = get_write_ptr(kCbMessagesIn);
+                const uint32_t given = fetches.give(page);
+                fetches.pushed += given;
+#if defined(KM_MESSAGE_HANDLERS)
+                refused = (
+                    message_groups(
+                        arguments.control, page, given, messages_arguments.message_bytes
+                    )
+                );
+                if (refused != 0) {
+                    where = kWhereMessagesHandler;
+                    break;
+                }
+#endif
+                invalidate_l1_cache();  // a fence: the packet before its push
+                cb_push_back(kCbMessagesIn, 1);
+#if defined(KM_MESSAGE_HANDLERS)
+                if (!message_loads(reader, page, messages_arguments.message_bytes)) {
+                    where = kWhereMessagesLoad;
+                    break;
+                }
+#endif
+                continue;
+            }
+            fetches.gave_pages = false;
+            if (!fetches.room(fetches.pushed, messages)) {
+                continue;  // the requests left first: each has its record
+            }
+            if (!counter) {  // the tail travels while the loop goes on
+                if (fetches.tail_from == 0) {
+                    noc_async_read(
+                        tail_line,
+                        arguments.control + KM_CONTROL_MESSAGES + KM_MESSAGES_IN_TAIL,
+                        16
+                    );
+                    fetches.tail_from = wall64();
+                    continue;
+                }
+                if (!KM_MREADS_LANDED()) {
+                    if (wall64() - fetches.tail_from > wait) {
+                        where = kWhereMessagesRead;
+                        break;
+                    }
+                    continue;
+                }
+                fetches.tail_from = 0;
+                invalidate_l1_cache();
+            }
+#else
             if (!refresh()) {
                 where = kWhereMessagesRead;
                 break;
             }
+#endif
             const uint32_t tail_value = *tail;
             if (tail_value - head > messages_arguments.cap) {
                 where = kWhereMessagesOverflow;
@@ -954,6 +1103,12 @@ namespace km {
             const uint32_t from_inbox = arrived();
             const uint32_t from_direct = direct_arrived();
             if (tail_value == head && from_inbox == 0 && from_direct == 0) {
+#if defined(KM_MESSAGES_FETCH)
+                if (!fetches.quiet()) {
+                    armed = false;
+                    continue;  // a page is on its way: the core is not idle
+                }
+#endif
                 if (end_command()) {
                     break;
                 }
@@ -979,6 +1134,12 @@ namespace km {
                     armed = false;
                     continue;
                 }
+#if defined(KM_MESSAGES_FETCH)
+                if (!fetches.quiet()) {  // read after compute's words: its handlers
+                    armed = false;       // have asked for theirs by then
+                    continue;
+                }
+#endif
                 if (
                     !armed || key[0] != first_sample[0] || key[1] != first_sample[1] ||
                     key[2] != first_sample[2]
@@ -993,10 +1154,18 @@ namespace km {
                 if (wall64() - since < messages_arguments.idle) {
                     continue;
                 }
+#if defined(KM_MESSAGES_FETCH)
+                // compute counts a fetch's message consumed again: sent again here
+                if (!status(KM_MESSAGES_IDLE, sent + fetches.given(), consumed)) {
+                    where = kWhereMessagesLine;
+                    break;
+                }
+#else
                 if (!status(KM_MESSAGES_IDLE, sent, consumed)) {
                     where = kWhereMessagesLine;
                     break;
                 }
+#endif
                 reader_flags[1] = 1;
                 idle_shown = true;
                 busy = false;  // until the next message is taken
@@ -1029,9 +1198,7 @@ namespace km {
             if (from_direct != 0) {  // the slots first: each sender waits for its own
                 const uint32_t words = messages_arguments.message_bytes / 4;
                 const uint32_t most = (
-                    messages_arguments.body_bytes != 0
-                        ? kMessagesBodyPacket
-                        : from_direct
+                    messages_arguments.body_bytes != 0 ? KM_MBODY_PACKET() : from_direct
                 );
                 uint16_t senders[kMessagesPacket];
                 uint32_t taken = 0;
@@ -1079,7 +1246,7 @@ namespace km {
                     break;
                 }
                 if (!noc_timeout(reader, [] {
-                    return ncrisc_noc_reads_flushed(noc_index);
+                    return KM_MREADS_LANDED();
                 })) {
                     where = kWhereMessagesRead;
                     break;
@@ -1136,6 +1303,10 @@ namespace km {
                 }
 #endif
                 l1(page)[0] = taken;
+#if defined(KM_MESSAGES_FETCH)
+                l1(page)[kMessagesPages] = 0;
+                fetches.pushed += taken;
+#endif
                 l1(page)[1] = 0;
                 cb_push_back(kCbMessagesIn, 1);
 #if defined(KM_MESSAGE_HANDLERS)
@@ -1180,6 +1351,10 @@ namespace km {
                 }
 #endif
                 l1(page)[0] = from_inbox;
+#if defined(KM_MESSAGES_FETCH)
+                l1(page)[kMessagesPages] = 0;
+                fetches.pushed += from_inbox;
+#endif
                 l1(page)[1] = inbox_head;
                 cb_push_back(kCbMessagesIn, 1);
                 inbox_head += from_inbox;
@@ -1200,9 +1375,7 @@ namespace km {
                 continue;
             }
             const uint32_t packet = (
-                messages_arguments.body_bytes != 0
-                    ? kMessagesBodyPacket
-                    : kMessagesPacket
+                messages_arguments.body_bytes != 0 ? KM_MBODY_PACKET() : kMessagesPacket
             );
             uint32_t batch = tail_value - head < packet ? tail_value - head : packet;
             KM_MSTAMP(const uint32_t read_at = wall());
@@ -1222,7 +1395,7 @@ namespace km {
                 i += chunk;
             }
             if (!noc_timeout(reader, [] {
-                return ncrisc_noc_reads_flushed(noc_index);
+                return KM_MREADS_LANDED();
             })) {
                 where = kWhereMessagesRead;
                 break;
@@ -1288,7 +1461,7 @@ namespace km {
                     break;
                 }
                 if (!noc_timeout(reader, [] {
-                    return ncrisc_noc_reads_flushed(noc_index);
+                    return KM_MREADS_LANDED();
                 })) {
                     where = kWhereMessagesRead;
                     break;
@@ -1307,6 +1480,10 @@ namespace km {
             }
 #endif
             l1(page)[0] = valid;
+#if defined(KM_MESSAGES_FETCH)
+            l1(page)[kMessagesPages] = 0;
+            fetches.pushed += valid;
+#endif
             l1(page)[1] = head;
             cb_push_back(kCbMessagesIn, 1);
             KM_MSTAMP(messages_stamp(stamps, kStampToPush, wall() - tail_seen));
@@ -1322,9 +1499,21 @@ namespace km {
             }
 #endif
         }
+#if defined(KM_MESSAGES_FETCH)
+        if (!fetches.end() && where == 0) {
+            where = kWhereMessagesFetch;
+        }
+#endif
         if (where != 0) {
             // a gap: word 0 of the message found at the head, for the report
             const uint32_t seen = l1(get_write_ptr(kCbMessagesIn))[kMessagesHeader / 4];
+#if defined(KM_MESSAGES_FETCH)
+            if (where == kWhereMessagesFetch) {  // the first give-up is kept
+                messages_gave_up(
+                    arguments.control, where, fetches.position, run, fetches.seen
+                );
+            }
+#endif
 #if defined(KM_MESSAGE_HANDLERS)
             messages_gave_up(
                 arguments.control, where, head, run, refused != 0 ? refused : seen
@@ -1973,6 +2162,9 @@ namespace km {
 #endif
         uint32_t bodies = 0;  // byte address of message 0's body; a page of body_bytes
         uint32_t body_bytes = 0;
+#if defined(KM_MESSAGES_FETCH)
+        uint32_t pages = 0;  // slot 0 of a fetch's packet; 0: its messages came by queue
+#endif
 
         explicit operator bool() const {
             return count != 0;
@@ -2005,6 +2197,23 @@ namespace km {
                 l1(base + index * message_bytes)[kMessagesBodyWord]
             };
         }
+
+#if defined(KM_MESSAGES_FETCH)
+        // The pages message `index` was fetched with (empty: it came another way), in
+        // L1 until done(). A slot's bytes, whatever the request's.
+        Body page(uint32_t index) const {
+#if defined(KM_MESSAGE_PARTS)
+            index = order != nullptr ? order[index] : index;
+#endif
+            if (pages == 0) {
+                return {};
+            }
+            const uint32_t slot = (
+                l1(base + index * message_bytes)[0] & kMessagesMarkMask
+            );
+            return {pages + slot * KM_MESSAGES_FETCH_BYTES, KM_MESSAGES_FETCH_BYTES};
+        }
+#endif
     };
 
     // Compute's side of a dynamic run. The body runs on all three threads alike; pack
@@ -2034,6 +2243,13 @@ namespace km {
 #endif
             direct_{rank_ >= count_ ? 0 : compute.arg(kMessagesCArgDirect)},
             seeded_(rank_ >= count_) {
+#if defined(KM_MESSAGES_FETCH)
+            PACK(({
+                fetch_begin(kFetchAsked);
+                fetch_begin(kFetchNow);
+            }));
+            UNPACK((fetch_begin(kFetchFreed)));
+#endif
             UNPACK(({
                 volatile tt_l1_ptr uint32_t* messages = (
                     l1(control_ + KM_CONTROL_MESSAGES)
@@ -2195,10 +2411,110 @@ namespace km {
                 packet.bodies = packet.base + kMessagesPacket * message_bytes_;
                 packet.body_bytes = body_bytes_;
                 packet_low_ = packet.bodies;
-                packet_high_ = packet.bodies + kMessagesBodyPacket * body_bytes_;
+                packet_high_ = packet.bodies + KM_MBODY_PACKET() * body_bytes_;
             }
+#if defined(KM_MESSAGES_FETCH)
+            invalidate_l1_cache();  // the slots and the page were written again
+            packet.pages = l1(address)[kMessagesPages];
+            if (packet.pages != 0) {
+                packet.base = l1(address)[1];
+            }
+#endif
             return packet;
         }
+
+#if defined(KM_MESSAGES_FETCH)
+        // The message in hand goes on at this core, handled by `handler`, once `pages`
+        // are in L1 (Packet::page). One fetch a message, in place of its forward.
+        void fetch(const FetchPages& pages, const uint32_t* message, uint32_t handler) {
+            PACK(({
+                const uint32_t freed = l1(fetch_area() + kFetchFreed)[1];
+                if (!failed_ && (!seeded_ || fetches_ - freed >= kFetchRecordCount)) {
+                    fetch_gave_up(pages.first, kFetchMany);
+                }
+                if (!failed_) {
+                    const uint32_t area = fetch_area();
+                    fetch_write(
+                        l1(
+                            area + kFetchRecords +
+                            fetches_ % kFetchRecordCount * kFetchHead
+                        ),
+                        pages
+                    );
+                    volatile tt_l1_ptr uint32_t* record = (
+                        l1(area + fetch_message_at(fetches_, message_bytes_))
+                    );
+                    // word 0: its slot where a queue's message has its mark
+                    record[0] = (
+                        (handler & 0xFF) << kMessagesHandlerShift |
+                        fetches_ % KM_MESSAGES_FETCH
+                    );
+                    for (uint32_t word = 1; word < message_bytes_ / 4; word++) {
+                        record[word] = message[word];
+                    }
+                    if (body_bytes_ != 0) {
+                        record[kMessagesBodyWord] = 0;  // its body stays behind
+                    }
+                    fetch_count(kFetchAsked, ++fetches_);
+                }
+            }));
+        }
+
+        // The same, keeping the handler of the message being handled.
+        void fetch(const FetchPages& pages, const uint32_t* message) {
+            fetch(pages, message, handler_);
+        }
+
+#if !defined(KM_MESSAGE_PARTS)  // the reader may be loading a part, waiting for compute
+        // `pages` in L1 now: compute waits for them. Its slot is its own, valid until
+        // the next call. 0 bytes: the run gave up.
+        Body fetch_now(const FetchPages& pages) {
+            uint32_t address = 0;
+            now_++;
+            PACK(({
+                if (!failed_) {
+                    fetch_write(l1(fetch_area() + kFetchNowRead), pages);
+                }
+                fetch_count(kFetchNow, now_);
+            }));
+            UNPACK(({
+                const volatile tt_l1_ptr uint32_t* taken = (
+                    l1(fetch_area() + kFetchTaken)
+                );
+                const uint32_t code = poll_stop(
+                    l1(control_ + KM_CONTROL_STOP),
+                    [&] {
+                        return taken[0] == run_ && taken[1] == now_;
+                    },
+                    idle_,
+                    0
+                );
+                if (code == kGaveNone) {
+                    address = (
+                        fetch_area() + fetch_pages_at(message_bytes_) +
+                        KM_MESSAGES_FETCH * KM_MESSAGES_FETCH_BYTES
+                    );
+                } else {
+                    messages_gave_up(
+                        control_,
+                        code == kGaveStop ? kWhereMessagesStopped : kWhereMessagesFetch,
+                        pages.first,
+                        run_,
+                        kFetchLate
+                    );
+                    command_gave_up(control_, kStCompute, code, kWhereCToken, 0, run_);
+                }
+                ckernel::mailbox_write(ckernel::ThreadId::MathThreadId, address);
+                ckernel::mailbox_write(ckernel::ThreadId::PackThreadId, address);
+            }));
+            MATH((address = ckernel::mailbox_read(ckernel::ThreadId::UnpackThreadId)));
+            PACK((address = ckernel::mailbox_read(ckernel::ThreadId::UnpackThreadId)));
+            invalidate_l1_cache();  // the slot was written again
+            failed_ = failed_ || address == 0;
+            return {address, address == 0 ? 0u : uint32_t{KM_MESSAGES_FETCH_BYTES}};
+        }
+#endif
+#endif
 
         // The message (message_bytes / 4 words, word 0 the runtime's) goes on at rank
         // `destination` of the group, keeping the handler of the message being handled.
@@ -2444,6 +2760,9 @@ namespace km {
         void done(const Packet& packet) {
             MATH((ckernel::mailbox_write(ckernel::ThreadId::UnpackThreadId, 1)));
             PACK(({
+#if defined(KM_MESSAGES_FETCH)
+                __sync_synchronize();  // its requests are counted before CONSUMED is
+#endif
                 if (body_bytes_ != 0 && !failed_) {
                     wait_bodies();
                 }
@@ -2452,6 +2771,12 @@ namespace km {
             UNPACK(({
                 (void)ckernel::mailbox_read(ckernel::ThreadId::MathThreadId);
                 (void)ckernel::mailbox_read(ckernel::ThreadId::PackThreadId);
+#if defined(KM_MESSAGES_FETCH)
+                if (packet.pages != 0) {  // every thread has left its slots
+                    fetches_ += packet.count;
+                    fetch_count(kFetchFreed, fetches_);
+                }
+#endif
                 cb_pop_front(kCbMessagesIn, 1);
                 consumed_ += packet.count;
                 volatile tt_l1_ptr uint32_t* messages = (
@@ -2475,6 +2800,47 @@ namespace km {
         }
 
     private:
+#if defined(KM_MESSAGES_FETCH)
+        // This CPU's view of the fetches' area (pack's and unpack's: buffer pointers).
+        static uint32_t fetch_area() {
+            uint32_t bins = 0;
+            PACK((bins = get_local_cb_interface(kCbMessagesBins).fifo_wr_ptr));
+            UNPACK((bins = get_local_cb_interface(kCbMessagesBins).fifo_rd_ptr));
+            return (bins << cb_addr_shift) + KM_MESSAGES_FETCH_AT;
+        }
+
+        // A line of this CPU's in the area: its count 0, then the run it counts for.
+        void fetch_begin(uint32_t line) const {
+            volatile tt_l1_ptr uint32_t* words = l1(fetch_area() + line);
+            words[1] = 0;
+            __sync_synchronize();
+            words[0] = run_;
+        }
+
+        // The line's count, after every store before it.
+        static void fetch_count(uint32_t line, uint32_t count) {
+            __sync_synchronize();
+            l1(fetch_area() + line)[1] = count;
+            __sync_synchronize();
+        }
+
+        static void fetch_write(
+            volatile tt_l1_ptr uint32_t* request, const FetchPages& pages
+        ) {
+            request[0] = pages.tensor;
+            request[1] = pages.bytes;
+            request[2] = pages.first;
+            request[3] = pages.count;
+        }
+
+        // Pack: the run given up for a fetch the program may not make.
+        void fetch_gave_up(uint32_t page, uint32_t why) {
+            failed_ = true;
+            messages_gave_up(control_, kWhereMessagesFetch, page, run_, why);
+            command_gave_up(control_, kStCompute, kGaveStop, kWhereCOutput, 0, run_);
+        }
+#endif
+
         // Pack: a direct line to `destination` with `body` (bytes, address / 64 above;
         // 0: none) when its slot is free. 1: it went; 0: busy, or the run given up.
         uint32_t direct_out(
@@ -2670,6 +3036,10 @@ namespace km {
         uint32_t consumed_ = 0;
         uint32_t bodies_ = 0;                        // pack: bodies pushed in this run
         uint32_t packet_low_ = 0, packet_high_ = 0;  // the packet in hand's bodies
+#if defined(KM_MESSAGES_FETCH)
+        uint32_t fetches_ = 0;  // pack: requests written; unpack: requests freed
+        uint32_t now_ = 0;      // the waiting form's requests
+#endif
         bool failed_ = false;
     };
 

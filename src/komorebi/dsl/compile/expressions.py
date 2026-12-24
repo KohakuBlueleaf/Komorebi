@@ -63,6 +63,8 @@ def attribute(frame, node):
         value = frame.scope[base.id]
         if value.kind in ("entry", "entries"):
             return entries_word(frame, node, value)
+        if value.kind == "batch" and node.attr == spelling("batch_count"):
+            return "km_batched"
         if value.kind == "partition":
             if node.attr == "start":
                 return value.first_text(value.cxx)
@@ -269,6 +271,13 @@ def integer(frame, node):
         return str(constant(frame, node, node.id))
     if isinstance(node, ast.Attribute):
         return message_word(frame, node) or attribute(frame, node)
+    value = array_value(frame, node)
+    if value is not None:  # a value of a message's array
+        return value
+    if tiles_read(frame, node):  # a value of a field's row, in a batch
+        return tile_value(frame, node, node.value.attr)
+    if fetched_page(frame, node):  # a word of a page a message loop fetched
+        return f"{node.value.id}[{integer(frame, node.slice)}]"
     if word_name(frame, node):
         if not frame.field_line:
             refuse(
@@ -361,6 +370,14 @@ def integer(frame, node):
     )
 
 
+def fetched_page(frame, node):
+    """Whether `node` is `page[i]` of a page a dynamic handler's line fetched."""
+    if not (isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name)):
+        return False
+    value = frame.scope.get(node.value.id)
+    return value is not None and value.kind == "page" and value.mover == "compute"
+
+
 def is_class_constant(frame, node):
     """Whether `node` is self.X of a constant the class declares."""
     return (
@@ -423,6 +440,13 @@ def message_word(frame, node):
     value = frame.scope[base.id]
     if value.kind != "message":
         return None
+    if value.message is not None and node.attr in value.message.arrays:
+        refuse(
+            frame.where,
+            node,
+            f"{base.id}.{node.attr} is an array of the message",
+            f"index a value of it: {base.id}.{node.attr}[j]",
+        )
     if node.attr not in value.words:
         refuse(
             frame.where,
@@ -432,6 +456,86 @@ def message_word(frame, node):
         )
     cls = next(c for c, w in frame.compiled.messages.items() if w is value.words)
     return f"{base.id}[k{cls}{camel(node.attr)}]"
+
+
+def body_name(message):
+    return f"km_body_{message}"
+
+
+def tiles_read(frame, node):
+    """The field of `self.y[row, ...]`, a field of tiles read by its values, or None."""
+    if (
+        isinstance(node, ast.Subscript)
+        and isinstance(node.slice, ast.Tuple)
+        and len(node.slice.elts) == 2
+        and isinstance(node.value, ast.Attribute)
+        and isinstance(node.value.value, ast.Name)
+        and node.value.value.id == "self"
+        and node.value.attr in frame.compiled.fields
+    ):
+        return node.value.attr
+    return None
+
+
+def tile_value(frame, node, field_):
+    """The C++ of `self.y[row, column]`: a value of a field's tiles, float32's bits."""
+    if field_ not in frame.field_rows:
+        refuse(
+            frame.where,
+            node,
+            f"self.{field_}'s values are read in a loop over the batch's messages",
+            "write for row, message in enumerate(batch):",
+        )
+    row, column = (integer(frame, side) for side in node.slice.elts)
+    size = frame.compiled.fields[field_].format.itemsize
+    return f"km::tile_bits({frame.field_rows[field_]}, {row}, {column}, {size})"
+
+
+def array_named(frame, node):
+    """(message name, its class, the array's name) of `message.array`, or None."""
+    if not (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)):
+        return None
+    value = frame.scope.get(node.value.id)
+    if getattr(value, "kind", None) != "message" or value.message is None:
+        return None
+    if node.attr not in value.message.arrays:
+        return None
+    return node.value.id, value.message, node.attr
+
+
+def array_words(name, cls, array):
+    """The C++ of an array's words of message `name`."""
+    if cls.arrays[array].body:
+        return f"{body_name(name)}.words()"
+    return f"({name} + k{cls.__name__}{camel(array)})"
+
+
+def array_value(frame, node):
+    """The C++ of `message.array[j]`, a value (float32's bits), or None."""
+    named = isinstance(node, ast.Subscript) and array_named(frame, node.value)
+    if not named:
+        return None
+    name, cls, array = named
+    kind = cls.arrays[array]
+    if kind.body and name in frame.bodies_set:
+        refuse(
+            frame.where,
+            node,
+            f"{name}.{array} is the message's body, and a line above set it: pack "
+            "alone wrote it, for the message that leaves",
+            "read it before the line that sets it",
+        )
+    index = integer(frame, node.slice)
+    known = folded_int(frame, node.slice)
+    if known is not None and known >= kind.count:
+        refuse(
+            frame.where,
+            node,
+            f"{name}.{array} has {kind.count} values, 0 to {kind.count - 1}",
+            "index one of them",
+        )
+    size = kind.format.itemsize
+    return f"km::value_bits({array_words(name, cls, array)}, {index}, {size})"
 
 
 def mover_integer(frame, node, value, mover):
@@ -582,7 +686,7 @@ def uses(frame, node):
             value = frame.scope[item.id]
             found.add(value.cxx or item.id)
         if isinstance(item, ast.Attribute) and isinstance(item.value, ast.Name):
-            if item.value.id == "self":
+            if item.value.id == "self" and item.attr not in frame.compiled.fields:
                 kind = kind_of(item.attr, ("rank", "size", "x", "y", "core"))
                 if kind in ("x", "y", "core"):
                     found.add(f"km_self_{kind}")
