@@ -14,7 +14,7 @@ from komorebi.dsl.threads.front import F32, Array, type_of
 from komorebi.dsl.threads.graph import said_method
 from komorebi.dsl.threads.owner import km_name, returned, self_name
 
-FIRST = 3  # a question's word of its first value, an answer's in its place
+FIRST = 3  # a question's word of its first value
 QUESTIONS = 32  # a tile's rows
 
 
@@ -35,12 +35,17 @@ class Rows(front.Array):
 @dataclass(frozen=True)
 class Runtime:
     """The C++ of the threads in the class's message loop: its header, what a run
-    begins and ends with, a packet's messages (the batch's gathered)."""
+    begins and ends with, a packet's messages (the batch's gathered), and the message
+    `name` that answers the batch's question `incoming`, on pack."""
 
     include: str
     begin: str
     packet: str
     end: str
+
+    @staticmethod
+    def answering(name, incoming):
+        return f"uint32_t* {name} = km_threads.answering({incoming});"
 
 
 class Batch:
@@ -317,10 +322,9 @@ class Batch:
         return type(self.owner.cls.__name__, (base,), body)
 
     def message(self, words):
-        """A question as the class compiler takes it: who asked, then the answer where
-        the question's values were."""
+        """A question as the class compiler takes it, its answer set: the frame of the
+        thread that asked, then the answer."""
         kinds = {
-            "where": int,
             "frame": int,
             "answer": front.Array(front.FORMATS["fp32"], self.answers, False),
         }
@@ -362,7 +366,7 @@ def {self.name}(self):
         km.cxx("PACK((km_threads.batch(km_batched)));")
         for row, question in enumerate(batch):
             question.answer = self.{self.answer}[row, 0:{self.answers}]
-            km.cxx("PACK((km_threads.answered(question, {self.answers})));")
+            km.cxx("PACK((km_threads.answered()));")
         km.cxx("PACK((km_threads.batch_end()));")
 """
         return self.made(text, self.lines, Question=message)

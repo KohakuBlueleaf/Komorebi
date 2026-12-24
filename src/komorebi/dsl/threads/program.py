@@ -316,7 +316,7 @@ def run(self, threads, count, *args):
     event = loaded.event(handle)
     status = self.status.read()[: self.ranks].astype(np.int64)
     if not mock.active():
-        ended(self, names, count, status, self.frame_memory.read()[: self.ranks])
+        ended(self, names, count, status, self.frame_memory.read)
     self.busy = status[:, BUSY] / np.maximum(status[:, CYCLES], 1)
     self.batch = status[:, QUESTIONS].sum() / max(status[:, BATCHES].sum(), 1)
     return event
@@ -324,7 +324,7 @@ def run(self, threads, count, *args):
 
 def ended(self, names, count, status, frames):
     """Raises when the cores are quiet and a thread has not ended, or a value sent has
-    not been waited for: which, and what it waits for."""
+    not been waited for: which, and what it waits for, by what `frames()` reads."""
     wanted, seen = count * len(names), int(status[:, ENDED].sum())
     if seen == wanted and not status[:, UNREAD].any():
         return
@@ -337,7 +337,7 @@ def ended(self, names, count, status, frames):
     parked = []
     if self.frames:
         words = self.lowered.frame_words
-        heads = frames[:, : self.frames * words].reshape(-1, words)
+        heads = frames()[: self.ranks, : self.frames * words].reshape(-1, words)
         parked = heads[heads[:, 0] == WAITS]
     waits = [
         f"thread {int(head[FRAME_THREAD])} of "

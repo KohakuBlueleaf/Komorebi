@@ -95,7 +95,7 @@ def on_ranks(
     made_program = types.SimpleNamespace(
         name=cls.__name__, lowered=lowered, frames=frames, ranks=ranks, spans=spans
     )
-    program.ended(made_program, names, count, status, after.reshape(ranks, -1))
+    program.ended(made_program, names, count, status, lambda: after.reshape(ranks, -1))
     return found
 
 
