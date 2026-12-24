@@ -58,6 +58,7 @@ namespace km {
     constexpr uint32_t kCbMessagesOut = 27;
     constexpr uint32_t kCbMessagesFetch = 28;
     constexpr uint32_t kMessagesPacket = 32;  // messages of a packet, at most
+    constexpr uint32_t kMessagesLooks = 8;    // looks for a message a look for the end
     constexpr uint32_t kMessagesPackets = 2;  // packets compute has, at most
     constexpr uint32_t kMessagesPageMessages = 32;  // messages of a DRAM page of a queue
     // A packet: its header (word 0 the count), the L1 address of each message, then
@@ -964,6 +965,7 @@ namespace km {
             );
         };
         bool idle_shown = false, busy = true, armed = false, queue_turn = false;
+        uint32_t looks = 0;
         uint32_t key[2] = {0, 0};
         uint64_t since = 0, waiting_from = 0, held_from = 0;
 
@@ -1067,6 +1069,9 @@ namespace km {
                 break;
             }
             if (!waiting()) {
+                if (++looks % kMessagesLooks != 0) {
+                    continue;  // a message is looked for more often than the end
+                }
                 slots.settle(reader);
 #if defined(KM_MESSAGES_FETCH)
                 if (!fetches.quiet()) {
