@@ -33,6 +33,6 @@ rather than staying in the project.
 - [nn](nn/README.md): kernel calls as a list in DRAM and one generic X280 thread that
   runs it (a closed list replayed, an open list appended while it runs), the decode
   layer through it beside the hand-written thread, and what a call costs each way.
-- [selfplay](selfplay/README.md): Othello learned by playing itself: a search tree in 64 KiB
-  of a core's L1, in integers, that builds for the card's CPUs, a network of 624 tile
-  products for 32 positions, and the training loop, whose games run on the host today.
+- [selfplay](selfplay/README.md): Othello learned by playing itself: a thread a game, its
+  search tree in its core's L1, that plays the host's games on the card move for move; a
+  network of 624 tile products for 32 positions; the training loop, on the host today.

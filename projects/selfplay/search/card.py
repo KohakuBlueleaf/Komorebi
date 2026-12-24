@@ -63,7 +63,8 @@ def main():
     row = {
         "cores": cores,
         "microseconds": event.microseconds,
-        "simulations": int(expected[:, 1].sum()),
+        "questions": int(expected[:, 1].sum()),
+        "us_a_question": event.microseconds / int(expected[:, 1].max()),
         "exact": bool((got == expected).all()),
     }
     print(json.dumps(row))
