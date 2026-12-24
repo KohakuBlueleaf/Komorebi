@@ -625,7 +625,7 @@ def weights(network):
     }
 
 
-def make(session, network, servers=40, frames=8, **constants):
+def make(session, network, servers=24, frames=8, **constants):
     """The program with a saved network on `servers` cores; every other one but the two
     that count messages keeps `frames` trees. Its `searching` is how many
     those are, its `trees` how many they keep."""
@@ -656,8 +656,9 @@ def put(program, network):
 
 
 def play_games(program, games, seed):
-    """Whole games of self-play, a run for every `program.trees`: the runs' events, each
-    game's results and record (Othello.results, .record), and the seconds of reading."""
+    """`games` whole games of self-play or a few more, `program.trees` a run: the runs'
+    events, each game's results and record (Othello.results, .record), and the seconds
+    of reading."""
     events, results, records, reading = [], [], [], 0
     for first in range(0, games, program.trees):
         event = program.run(Othello.game, program.trees, 1 + seed + 2 * first)
@@ -666,8 +667,7 @@ def play_games(program, games, seed):
         results.append(program.results.read())
         records.append(program.record.read().reshape(program.trees, -1))
         reading += time.perf_counter() - began
-    results, records = np.concatenate(results), np.concatenate(records)
-    return events, results[:games], records[:games], reading
+    return events, np.concatenate(results), np.concatenate(records), reading
 
 
 def think(program, positions, simulations, seed=0):
@@ -684,8 +684,8 @@ def think(program, positions, simulations, seed=0):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("network", help="a network of train/run.py --size large")
-    parser.add_argument("--servers", type=int, default=40, help="cores with a network")
-    parser.add_argument("--games", type=int, help="in all (default: one run of them)")
+    parser.add_argument("--servers", type=int, default=24, help="cores with a network")
+    parser.add_argument("--games", type=int, help="at least (default: one run)")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--out", help="a file for the games, as train/loop.py reads it")
     args = parser.parse_args()
@@ -693,8 +693,9 @@ def main():
     with km.Session() as session:
         program = make(session, args.network, args.servers)
         made = time.perf_counter()
-        games = args.games or program.trees
-        events, results, records, reading = play_games(program, games, args.seed)
+        events, results, records, reading = play_games(
+            program, args.games or program.trees, args.seed
+        )
         ended = time.perf_counter()
         busy, together = program.busy, program.batch
     seconds = {
@@ -708,7 +709,7 @@ def main():
     plies, answers, _, noted, cut = results.astype(np.int64).T
     searching = program.searching
     print(
-        f"{games:,} games of {plies.mean():.1f} moves in {len(events)} runs by "
+        f"{len(plies):,} games of {plies.mean():.1f} moves in {len(events)} runs by "
         f"{searching} cores and {args.servers} with the network: "
         f"{answers.sum() / seconds['play'] / 1e6:.2f} M questions a second, "
         f"{together:.1f} of 32 together; busy {100 * busy[:searching].mean():.0f} % "

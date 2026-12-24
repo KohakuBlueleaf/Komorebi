@@ -163,23 +163,21 @@ The answers of 4,000 positions, asked of the card, against the emulation of
 | card, float32 | 0.0094 | 0.074 | 0.025 | 98.2 % |
 | emulation, float32 | 0.0094 | 0.074 | 0.025 | 98.2 % |
 
-Whole games of self-play, 8 at once a searching core, 128 visits a root, one run a row
-(2026-12-25, AICLK 1,350 MHz):
+Whole games of self-play, 8 at once a searching core, 128 visits a root, 5,088 to 5,632
+games a row (2026-12-25, AICLK 1,350 MHz):
 
 | cores that search | with the network | questions a second | together, of 32 | busy, searching | busy, network |
 | --- | --- | --- | --- | --- | --- |
-| 106 | 12 | 3.10 M | 12.4 | 21 % | 96 % |
-| 78 | 40 | 3.43 M | 3.2 | 32 % | 91 % |
-| 58 | 60 | 2.81 M | 1.7 | 35 % | 88 % |
+| 106 | 12 | 4.26 M | 23.0 | 32 % | 96 % |
+| 98 | 20 | 5.41 M | 15.6 | 42 % | 88 % |
+| 94 | 24 | 5.57 M | 12.2 | 47 % | 90 % |
+| 88 | 30 | 5.59 M | 9.0 | 48 % | 84 % |
+| 78 | 40 | 5.26 M | 5.9 | 51 % | 82 % |
 
-- **The network's cores are the limit, by their small batches.** A batch is the
-  questions of one packet; by the count of threads that wait, more are on their way or
-  there. Solved from the first two rows, a
-  batch costs about 30 us and 1.3 us a question more, which gives the third row too; its
-  tile products alone are 16 us.
-- **40 cores are the default,** the best of the three.
-- **A smaller network is faster:** four layers of 256 (240 products) gave 5.66 M
-  questions a second on 40 cores.
+- **24 cores are the default.** From 20 to 40 the rate hardly changes: more cores with the
+  network answer sooner, in smaller batches.
+- **Full packets matter.** Before a batch method's packet was kept open while the core
+  works, 12 cores answered 12.4 together and 3.10 M a second, 40 cores 3.2 and 3.43 M.
 
 `card.py` plays games with `search/tree.hpp` itself, one on each of 120 cores, no
 messages, a stand-in for the network: the slowest takes 17.0 ms, 3.2 us a question, all
@@ -213,13 +211,16 @@ network:
 So the block holds 256 simulations a move. Training and the card use 128, for which
 `othello.py` holds 160 nodes and 1,760 edges in 32,044 bytes. Every core keeps room for
 eight such trees and for the network's matrices, 763,904 bytes, whichever of the two it
-uses; with 192 nodes and 2,256 edges the program was 66,208 bytes too large. In
-self-play 1.3 to 1.9 % of the searches stop a few visits early for want of room.
+uses; with 192 nodes and 2,256 edges the program was 66,208 bytes too large.
+
+Up to 1.9 % of the searches stop a few visits early for want of that room. It costs
+nothing that can be measured: on the host, the same network with the 64 KiB block scores
+0.5009 against itself with the card's, in 8,192 games (a standard error is 0.0005).
 
 ## Playing against it
 
 For one move every searching core searches the same position: `think`, 8 threads a core,
-624 trees, each with its own noise at the root. Each sends its root's visits to one home
+752 trees, each with its own noise at the root. Each sends its root's visits to one home
 of 64 counts that adds them, and the most visited square is played. The page shows,
 after each of its moves:
 
@@ -298,7 +299,7 @@ empties, of which the player to move wins 51 %, draws 2 % and loses 46 %.
 
 ## The loop with the card
 
-One generation of `loop.py`: the card plays 19,968 games in 32 runs of one loaded
+One generation of `loop.py`: the card plays 20,304 games in 27 runs of one loaded
 program, a V100 takes 2,000 steps of 4,096 rows drawn from the last 20 generations, and
 the card's next job has the new weights. No match decides whether a network is kept.
 
@@ -306,28 +307,27 @@ the card's next job has the new weights. No match decides whether a network is k
 for its visits, in the order of the squares. The host plays the moves again, which gives
 the positions, and refuses a record that is no whole game or ends with other discs. That
 is 548 bytes a game, 671 at most. It leaves a core 64 bytes a message, to a home in the
-cores' L1: 1 KiB of room a game, 5.4 KB a core for the 624 games of a run, read after
+cores' L1: 1 KiB of room a game, 6.5 KB a core for the 752 games of a run, read after
 it.
 
-Ten generations from the large network of the run above (2026-12-25, 199,680 games, 12.0
-million positions), the mean of a generation:
+The mean of three generations, 1.2 million positions each (2026-12-25):
 
 | part | seconds |
 | --- | --- |
-| the card plays | 16.3 |
+| the card plays | 9.8 |
 | reading the records | 0.05 |
 | between the runs | 1.0 |
-| opening the card, making the program with the new weights | 2.5 |
-| writing the file, closing the card | 1.4 |
-| playing the records again on the host | 0.6 |
+| opening the card, making the program with the new weights | 2.4 |
+| writing the file, closing the card | 1.1 |
+| playing the records again on the host | 0.5 |
 | training | 6.2 |
-| waiting for a card that others use | 10.7 |
 
-So 711 games a second without the wait, 515 with it; the card alone plays 1,227 a
-second. Weights written into a made program take 0.09 s, and its next run 0.5 s more,
+So 966 games a second, not counting the wait for a card that others use; the card alone
+plays 2,069. Weights written into a made program take 0.09 s, and its next run 0.5 s more,
 because it is loaded again; here each generation is a process of its own.
 
-**What it learned,** by `match.py`, 1,200 games each: the tenth network scores 0.537
-against the one the loop began with (a standard error is 0.014). Against alpha-beta of
+**What it learned** in ten generations of 19,968 games from the large network of the run
+above, by `match.py`, 1,200 games each: the tenth network scores 0.537 against the one
+the loop began with (a standard error is 0.014). Against alpha-beta of
 depth 6, from the same openings, the two score 0.956 and 0.955: that opponent no longer
 tells them apart.
