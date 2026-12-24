@@ -10,6 +10,7 @@ SIZES = {
     "small": (256, 256),
     "medium": (512, 512),
     "large": (512, 512, 512),
+    "card": (255, 255, 255, 255),  # and a unit of 1 a layer: for_card()
 }
 # Cycles a tile product with float32 sums, blocks of 2 x 2 x 4 tiles
 # (experiments/language/tile_cost).
@@ -19,7 +20,7 @@ TILE_BYTES = {"bfloat16": 2048, "bfp8_b": 1088}
 
 def cost(hidden):
     """Tile products of one evaluation of 32 positions, and the weights' tiles."""
-    widths = [w // TILE for w in (INPUTS, *hidden, OUTPUTS)]
+    widths = [-(-w // TILE) for w in (INPUTS, *hidden, OUTPUTS)]
     products = sum(a * b for a, b in zip(widths, widths[1:]))
     return products, products + sum(widths[1:])  # a row of bias tiles a layer
 
@@ -112,13 +113,45 @@ def emulate(positions, tiles, hidden, fidelity="HiFi2"):
     return to_bfloat16(np.tanh(x[:, VALUE])), to_bfloat16(x[:, :VALUE])
 
 
-def evaluator(layers, dtype="bfloat16", fidelity="HiFi2"):
-    """emulate() as the games take it: positions -> (values, logits), bfloat16 bits."""
-    tiles = weight_tiles(layers, dtype)
-    hidden = [len(b) for _, b in layers[:-1]]
+CENTRE = (27, 28, 35, 36)  # taken from the start: never a move
+COLUMNS = [*(s for s in range(64) if s not in CENTRE), VALUE]
+
+
+def for_card(layers):
+    """othello.py's weights: products alone, with answers of 60 logits times 256 and the
+    value times 512, which the search takes as whole numbers. A layer has a unit more,
+    always 1, whose weights are the next layer's biases; in the inputs that 1 is square
+    27, which one of the players always holds."""
+    made = []
+    for i, (w, b) in enumerate(layers):
+        if i == 0:
+            w = w.copy()
+            w[[27, 64 + 27]] += b
+            one = np.zeros((len(w), 1), np.float32)
+            one[[27, 64 + 27]] = 1
+        else:
+            w = np.concatenate([w, b[None]])
+            one = np.eye(len(w), dtype=np.float32)[:, -1:]
+        if i == len(layers) - 1:
+            w = w[:, COLUMNS] * np.array([256] * 60 + [512], np.float32)
+        else:
+            w = np.concatenate([w, one], 1)
+        made.append(to_bfloat16(w))
+    return made
+
+
+def evaluator(layers):
+    """The card's player as the games take it, its products at HiFi2: positions ->
+    (values before tanh, logits), bfloat16 bits."""
+    weights = [cut(w, 7) for w in for_card(layers)]
 
     def evaluate(positions):
-        value, logits = emulate(positions, tiles, hidden, fidelity)
-        return bits(value), bits(logits)
+        x = features(positions)
+        for w in weights[:-1]:
+            x = to_bfloat16(np.maximum(x @ w, 0))
+        x = x @ weights[-1]
+        logits = np.zeros((len(x), 64), np.float32)
+        logits[:, COLUMNS[:-1]] = x[:, :60] / 256
+        return bits(to_bfloat16(x[:, 60] / 512)), bits(to_bfloat16(logits))
 
     return evaluate

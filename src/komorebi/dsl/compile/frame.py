@@ -71,6 +71,8 @@ class Frame:
     field_line: bool = False  # a word field's words are read in a line setting one
     # compute's lines after the handler's (a product's field)
     closing: list = field(default_factory=list)
+    # a field written a window at a time -> its columns written so far
+    windows: dict = field(default_factory=dict)
     # {block a cast outside a loop brought: its mover}, whose finish (the wait for
     # compute to free the block) is at the cast
     finished_casts: dict = field(default_factory=dict)

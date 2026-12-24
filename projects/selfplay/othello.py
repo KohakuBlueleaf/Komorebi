@@ -1,6 +1,6 @@
-"""Othello by self-play as threads: a game keeps its search tree and asks other cores
-what a position is worth, here a stand-in for the network. It plays the host's games
-(search/tree.hpp) bit for bit: python projects/selfplay/othello.py"""
+"""Othello by self-play as threads: a game keeps its search tree (search/tree.hpp's) and
+asks the cores that hold the network what a position is worth. Whole games of self-play:
+python projects/selfplay/othello.py NETWORK.npz"""
 
 import argparse
 import sys
@@ -12,7 +12,7 @@ import komorebi as km
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from projects.selfplay.train import native
+from projects.selfplay.net import model
 
 WORD = 0xFFFFFFFF
 HIGH = 0xFFFF0000  # a word's upper half
@@ -156,24 +156,11 @@ def step(random: km.u32) -> km.u32:
     return random
 
 
-def fixed_point(bits: km.u32, fraction: km.u32) -> km.u32:
-    """ZERO + a bfloat16 with `fraction` bits after the point, cut towards 0."""
-    power = (bits >> 7 & 0xFF) + fraction
-    size = 0x80 | bits & 0x7F
-    if power > 141:
-        size = 32767
-    elif power >= 134:
-        size = size << power - 134
-    else:
-        size = size >> 134 - power
-    return ZERO - size if bits & 0x8000 else ZERO + size
-
-
 def exponential(x: km.u32) -> km.u32:
     """2^15 e^(-x / 256)."""
     halvings = x * 1477 >> 10
     f = halvings & 0xFF
-    return 32768 - f * 86 + (f * f * 11 >> 7) >> (halvings >> 8)
+    return 32768 - f * 86 + (f * f * 11 >> 7) >> min(halvings >> 8, 16)
 
 
 def negative_log2(bits: km.u32) -> km.u32:
@@ -223,8 +210,7 @@ class Tree:
     over: km.u32
     plies: km.u32
     answers: km.u32
-    digest: km.u32  # of every root's sums
-    trail: km.u32  # of the moves
+    noise: km.u32  # whether the root's priors get some
 
     def __init__(self, game: km.u32):
         self.random = 2 * game + 1
@@ -332,9 +318,9 @@ class Tree:
                 self.add_node(after, at, edge - (self.edges[at] >> 16))
             at = child
 
-    def expand(self, answer: km.Words[33]):
-        """The leaf's worth in bfloat16: its value, then two squares' logits a word."""
-        value = fixed_point(answer[0] & LOW, 14)
+    def expand(self, answer: km.Floats[61]):
+        """The leaf's worth, as the network gives it."""
+        value = tanh(answer[60])
         most = 0
         for half in range(2):
             moves = self.leaf_high if half else self.leaf_low
@@ -356,7 +342,7 @@ class Tree:
         for edge in range(first, self.used):
             prior = (self.chance[edge] >> 16) * scale >> 15
             self.chance[edge] = prior << 16 | prior
-        if self.leaf == 0:
+        if self.leaf == 0 and self.noise:
             self.add_noise()
         self.answers += 1
         self.backup(self.leaf, value - ZERO & WORD)
@@ -443,12 +429,8 @@ class Tree:
 
     def play(self):
         """Plays the search's move, and the other player's pass when it must."""
-        first = self.edges[0] >> 16
-        for edge in range(first, first + (self.edges[0] >> 8 & 0xFF)):
-            self.digest = self.digest * 31 + self.sums[edge] & WORD
         edge = self.choose()
         move = self.worth[edge] >> 16
-        self.trail = self.trail * 67 + move + 1 & WORD
         self.plies += 1
         self.go_on(edge, move)
         moves = legal_moves(self.position(0))
@@ -458,7 +440,7 @@ class Tree:
                 self.go_on(self.edges[0] >> 16, PASS)
             else:
                 self.over = 1
-        if self.edges[0] >> 8 & 0xFF:
+        if self.noise and self.edges[0] >> 8 & 0xFF:
             self.add_noise()
 
     def outlook(self) -> km.u32:
@@ -487,66 +469,98 @@ def result(at: km.Words[4]) -> km.u32:
     return ONE if own > other else 0 - ONE & WORD
 
 
-def logit(answer: km.Words[33], square: km.u32) -> km.u32:
-    """ZERO + a square's logit, 8 bits after the point."""
-    return fixed_point(answer[1 + square // 2] >> square % 2 * 16 & LOW, 8)
+def logit(answer: km.Floats[61], square: km.u32) -> km.u32:
+    """ZERO + a square's logit, 8 bits after the point. The centre has none."""
+    x = answer[square - (2 if square > 28 else 0) - (2 if square > 36 else 0)]
+    size = min(int(abs(x)), 32767)
+    return ZERO - size if x < 0.0 else ZERO + size
+
+
+def tanh(x: km.fp32) -> km.u32:
+    """ZERO + tanh(x / 512), 14 bits after the point."""
+    small = exponential(min(int(abs(x)), 2600))
+    size = ONE * (32768 - small) // (32768 + small)
+    return ZERO - size if x < 0.0 else ZERO + size
+
+
+def planes(position: km.Words[4]) -> km.Floats[128]:
+    """The network's inputs: a 1 a disc, the player to move's, then the other's."""
+    x = km.Floats[128]()
+    for word in range(4):
+        bits = position[word]
+        for bit in range(32):
+            if bits >> bit & 1:
+                x[32 * word + bit] = 1.0
+    return x
+
+
+@km.tile_function(fidelity="HiFi2")
+def layer(x, weights):
+    return x @ weights
+
+
+@km.tile_function
+def relu(x):
+    return km.relu(x)
 
 
 class Othello(km.Program):
     SIMULATIONS = km.constant(128)  # visits a root gets before its move
-    GAMES = km.constant(64)  # or trees of one position
-    results: km.Home[km.Words[5], GAMES]  # plies, answers, discs, digest, trail
+    TREES = km.constant(64)  # threads of a run at most
+    results: km.Home[km.Words[3], TREES]  # a game's plies, questions, discs
 
+    positions: km.Everywhere[km.Words[4], TREES]  # what each tree of `think` searches
     votes: km.Home[km.u32, 64] = km.home(merge=km.add)  # a move's visits, every tree's
-    thoughts: km.Home[km.Words[4], GAMES]  # a tree's move, its visits, all, outlook
+    thoughts: km.Home[km.Words[4], TREES]  # a tree's move, its visits, all, outlook
 
-    def evaluate(self, position: km.Words[4]) -> km.Words[33]:
-        """The position's value and 64 logits in bfloat16 (Tree.expand). A stand-in for
-        the network, search/stand_in.hpp's: words drawn from the position's bits."""
-        random = position[0] ^ position[1] * 3 ^ position[2] * 5 ^ position[3] * 7
-        random = step(random & WORD | 1)
-        answer = km.Words[33](
-            0x3E00 | random & 0x807F, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        )  # fmt: skip
-        for pair in range(1, 33):
-            random = step(random)
-            answer[pair] = 0x3F803F80 | random & 0x807F807F
-        return answer
+    w1: km.Copies[km.bf16, 128, 256]  # model.for_card()
+    w2: km.Copies[km.bf16, 256, 256]
+    w3: km.Copies[km.bf16, 256, 256]
+    w4: km.Copies[km.bf16, 256, 256]
+    w5: km.Copies[km.bf16, 256, 61]
+
+    @km.batch(32)
+    def evaluate(self, asked: km.Words[4]) -> km.Floats[61]:
+        """A position's 60 logits, a square but the centre's each, and its value before
+        tanh, times 256 and 512."""
+        x = km.rows(planes(position) for position in asked)
+        first = relu(layer(x, self.w1))
+        second = relu(layer(first, self.w2))
+        third = relu(layer(second, self.w3))
+        fourth = relu(layer(third, self.w4))
+        return layer(fourth, self.w5)
 
     @km.thread
     def game(self, number: km.u32):
+        """A whole game against itself."""
         tree: km.Held[Tree] = Tree(number)
+        tree.noise = 1
         while not tree.over:
             while tree.searching(self.SIMULATIONS):
                 if tree.select():
                     position = tree.position(tree.leaf)
                     where = number + tree.answers
-                    answer: km.Words[33] = km.ask(self.evaluate[where], position)
+                    answer: km.Floats[61] = km.ask(self.evaluate[where], position)
                     tree.expand(answer)
             tree.play()
         km.emit(
-            self.results[number],
-            km.Words[5](
-                tree.plies, tree.answers, tree.discs(), tree.digest, tree.trail
-            ),
+            self.results[number], km.Words[3](tree.plies, tree.answers, tree.discs())
         )
 
     @km.thread
-    def think(
-        self, number: km.u32, own_low: km.u32, own_high: km.u32, other_low: km.u32,
-        other_high: km.u32, simulations: km.u32, seed: km.u32,
-    ):  # fmt: skip
-        """One of many trees of one position, each with its own noise: its visits go to
-        every tree's votes."""
+    def think(self, number: km.u32, simulations: km.u32, seed: km.u32):
+        """The search of one position; seed 0: without noise. Its visits go to the
+        votes, which are of use when every tree has the same position."""
         tree: km.Held[Tree] = Tree(number)
+        tree.noise = seed != 0
         tree.random = step((seed + 2 * number) * 2654435769 & WORD | 1)
-        tree.begin(km.Words[4](own_low, own_high, other_low, other_high))
+        start: km.Words[4] = self.positions[number]
+        tree.begin(start)
         while tree.searching(simulations):
             if tree.select():
                 position = tree.position(tree.leaf)
                 where = number + tree.answers
-                answer: km.Words[33] = km.ask(self.evaluate[where], position)
+                answer: km.Floats[61] = km.ask(self.evaluate[where], position)
                 tree.expand(answer)
         first = tree.edges[0] >> 16
         found = first
@@ -564,42 +578,64 @@ class Othello(km.Program):
         )  # fmt: skip
 
 
-def expected(games, simulations):
-    """The host's games (search/stand_in.hpp), as Othello.results has them."""
-    records = native.stand_in_games(games, simulations)
-    trail = np.zeros(games, np.uint32)
-    for ply in range(records.shape[1] - 4):
-        on = ply < records[:, 0]
-        trail[on] = trail[on] * np.uint32(67) + records[on, 4 + ply] + np.uint32(1)
-    return np.concatenate([records[:, :4], trail[:, None]], 1)
+def make(session, network, servers=40, frames=8, **constants):
+    """The program with a saved network on `servers` cores; every other one but the two
+    that count messages keeps `frames` trees. Its `searching` is how many
+    those are, its `trees` how many they keep."""
+    ranks = session.ranks - 2
+    searching = ranks - servers
+    trees = searching * frames
+    weights = model.for_card(model.load(network))
+    program = Othello(
+        session,
+        ranks=ranks,
+        frames=frames,
+        place={"evaluate": range(searching, ranks)},
+        TREES=trees,
+        positions=np.zeros((trees, 4), np.uint32),
+        **{f"w{i}": w for i, w in enumerate(weights, 1)},
+        **constants,
+    )
+    program.searching, program.trees = searching, trees
+    return program
+
+
+def think(program, positions, simulations, seed=0):
+    """Searches each position by a tree of its own: the run's event, and what each tree
+    found, (n, 4) as Othello.thoughts has it."""
+    program.votes.write(np.zeros(64, np.uint32))
+    padded = np.zeros((program.trees, 4), np.uint32)
+    padded[: len(positions)] = positions
+    program.positions.write(padded)
+    event = program.run(Othello.think, len(positions), simulations, seed)
+    return event, program.thoughts.read()[: len(positions)].astype(np.int64)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--ranks", type=int, help="cores (default: every one)")
-    parser.add_argument("--each", type=int, default=8, help="games a core, in all")
+    parser.add_argument("network", help="a network of train/run.py --size card")
+    parser.add_argument("--servers", type=int, default=40, help="cores with a network")
     parser.add_argument("--frames", type=int, default=8, help="games a core at once")
     parser.add_argument("--simulations", type=int, default=128)
     args = parser.parse_args()
     with km.Session() as session:
-        ranks = args.ranks or session.ranks - 2
-        games = ranks * args.each
-        sizes = {"GAMES": games, "SIMULATIONS": args.simulations}
-        program = Othello(session, ranks=ranks, frames=args.frames, **sizes)
-        event = program.run(Othello.game, games)
-        found = program.results.read()
-    wanted = expected(games, args.simulations)
-    same = int((found == wanted).all(1).sum())
-    answers = int(wanted[:, 1].sum())
-    busy = program.busy.mean()
-    each = event.microseconds * ranks * busy / answers
+        program = make(
+            session,
+            args.network,
+            args.servers,
+            args.frames,
+            SIMULATIONS=args.simulations,
+        )
+        event = program.run(Othello.game, program.trees)
+        plies, answers, _ = program.results.read().astype(np.int64).T
+    busy, searching = program.busy, program.searching
     print(
-        f"{ranks} ranks, {args.frames} games a core at once: {same} of {games} games "
-        f"end as the host's; {event.microseconds / 1000:,.1f} ms, busy "
-        f"{100 * busy:.0f} %, {each:.2f} us of a core a question, "
-        f"{answers / event.microseconds:.2f} M questions a second"
+        f"{len(plies)} games of {plies.mean():.1f} moves by {searching} cores and "
+        f"{args.servers} with the network: {event.microseconds / 1000:,.1f} ms, "
+        f"{answers.sum() / event.microseconds:.2f} M questions a second, "
+        f"{program.batch:.1f} of 32 together; busy {100 * busy[:searching].mean():.0f} "
+        f"% and {100 * busy[searching:].mean():.0f} %"
     )
-    sys.exit(0 if same == games else 1)
 
 
 if __name__ == "__main__":

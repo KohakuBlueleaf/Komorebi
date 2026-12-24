@@ -419,10 +419,16 @@ namespace km {
             reply(in[1], in[2]);
         }
 
-        // The same of a question of a batch, its answer of `words` words from word 3.
-        void answered(const uint32_t* question, uint32_t words) {
-            copy(out_ + 2, question + 3, words);
-            reply(question[1], question[2]);
+        // The message that answers the question `in` of a batch, the answer's words to
+        // be set from word 2 on; and that message sent.
+        uint32_t* answering(const volatile uint32_t* in) {
+            asker_ = in[1];
+            out_[1] = in[2];
+            return out_;
+        }
+
+        void answered() {
+            reply(asker_, out_[1]);
         }
 
         void batched(uint32_t questions) {
@@ -771,6 +777,7 @@ namespace km {
         bool asked_ = false;    // the token is on its way
         bool stalled_ = false;  // a thread goes round this rank for want of a unit
         uint32_t units_ = 1;    // a thread needs to go on
+        uint32_t asker_ = 0;    // who gets the answer being made: its rank, its entry
         Starts starts_[kThreadMethods];
         uint32_t out_[kThreadMessageWords] = {};
     };
@@ -829,15 +836,18 @@ namespace km {
             });
         }
 
-        // A batch of `questions` begins; answer its question `question`, its answer's
-        // `words` words from word 3 on; it ends.
+        // A batch of `questions` begins; its answers one by one; it ends.
         void batch(uint32_t questions) {
             batch_began_ = wall();
             threads_.batched(questions);
         }
 
-        void answered(const uint32_t* question, uint32_t words) {
-            threads_.answered(question, words);
+        uint32_t* answering(const volatile uint32_t* in) {
+            return threads_.answering(in);
+        }
+
+        void answered() {
+            threads_.answered();
         }
 
         void batch_end() {

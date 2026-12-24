@@ -2,13 +2,17 @@
 a session's ranks, its state in their L1, run, a fault named by the line it is at."""
 
 import dis
+import math
 import struct
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
 
+from komorebi import formats
 from komorebi.device import mock
 from komorebi.dsl import program as made
+from komorebi.dsl.compile.records import Unfit
 from komorebi.dsl.files import builds, put, text_key
 from komorebi.dsl.front.names import spelling
 from komorebi.dsl.program import constants_given, runtime_kernels
@@ -18,7 +22,7 @@ from komorebi.dsl.threads.moving import STARTS_WORD, Moving, compute_source, low
 from komorebi.dsl.threads.owner import Owner
 from komorebi.dsl.threads.placement import placements
 from komorebi.dsl.threads.report import report
-from komorebi.errors import MessagesGaveUp, ProgramError
+from komorebi.errors import L1BudgetError, MessagesGaveUp, ProgramError
 from komorebi.program import description
 
 # A program's own names, which no state takes.
@@ -82,28 +86,31 @@ class State:
 
 class Weights:
     """A matrix of a made program: read and written whole, between two runs; its values
-    rounded to bfloat16."""
+    as its format keeps them. `every`: its one row is each row of its tiles (a bias)."""
 
-    def __init__(self, session, name, matrix):
-        self.name, self.shape = name, (matrix.rows, matrix.columns)
-        self.padded = np.zeros([32 * n for n in matrix.tiles], np.float32)
-        self.tensor = session.tensor(self.padded, "bfloat16", "tile")
+    def __init__(self, session, name, matrix, every):
+        self.name, self.matrix, self.every = name, matrix, every
+        zeros = np.zeros([32 * n for n in matrix.tiles], np.float32)
+        self.tensor = session.tensor(zeros, matrix.format.dtype, "tile")
 
     def write(self, values):
         values = np.asarray(values, np.float32)
-        if values.shape != self.shape:
+        if values.shape != self.matrix.shape:
             raise ProgramError(
-                f"{self.name}: an array of shape {self.shape}, got {values.shape}"
+                f"{self.name}: an array of shape {self.matrix.shape}, got "
+                f"{values.shape}"
             )
-        bits = values.view(np.uint32)
-        half = (bits + np.uint32(0x7FFF) + (bits >> np.uint32(16) & np.uint32(1))) >> 16
-        self.padded[: self.shape[0], : self.shape[1]] = (
-            half.astype(np.uint32) << np.uint32(16)
-        ).view(np.float32)
-        self.tensor.write(self.padded)
+        values = values.reshape(self.matrix.rows, -1)
+        if self.matrix.format.dtype == "bfloat16":  # half to even
+            values = formats.bf16_values(formats.bf16_bits(values))
+        padded = np.zeros([32 * n for n in self.matrix.tiles], np.float32)
+        rows = 32 if self.every else self.matrix.rows
+        padded[:rows, : self.matrix.columns] = values
+        self.tensor.write(padded)
 
     def read(self):
-        return self.padded[: self.shape[0], : self.shape[1]].copy()
+        rows, columns = self.matrix.rows, self.matrix.columns
+        return self.tensor.read()[:rows, :columns].reshape(self.matrix.shape)
 
 
 def make(
@@ -145,7 +152,8 @@ def make(
     placed = placements(cls.__name__, owner, self.ranks, place, copies or {})
     self.states = {name: State(session, each) for name, each in placed.items()}
     for name, matrix in owner.matrices.items():
-        self.states[name] = Weights(session, name, matrix.type)
+        every = self.lowered.batch is not None and name in self.lowered.batch[1].biases
+        self.states[name] = Weights(session, name, matrix.type, every)
     for name in values:
         if name not in self.states:
             raise ProgramError(
@@ -187,10 +195,35 @@ def make(
         "counters": COUNTERS,
     }
     kernels = threads_program if self.lowered.batch is None else batch_program
-    self.program = kernels(self, folder, given)
+    with l1_told(self):
+        self.program = kernels(self, folder, given)
     self.program.dynamic(self.program.starts, **options)
     for name, state in self.states.items():
         setattr(self, name, state)
+
+
+@contextmanager
+def l1_told(self):
+    """An L1 budget refusal in the words of the class: what it keeps on every core."""
+    try:
+        yield
+    except (L1BudgetError, Unfit) as error:
+        batch = self.lowered.batch
+        kept = [
+            self.states[name].matrix for name in (batch[1].weights if batch else [])
+        ]
+        weights = sum(
+            math.prod(matrix.tiles) * formats.tile_bytes(matrix.format.dtype)
+            for matrix in kept
+        )
+        frame = 4 * self.lowered.frame_words
+        table = getattr(error, "table", error)
+        raise ProgramError(
+            f"{self.name}: a core's L1 does not hold the program. Every core keeps "
+            f"{weights:,} B of matrices and {self.frames} frames of {frame:,} B, "
+            "beside its part of the state; make it with fewer frames=, or with "
+            f"smaller matrices (km.bfp8_b takes about half of km.bf16).\n{table}"
+        ) from error
 
 
 def spans_of(owner, ranks, place):
@@ -297,7 +330,8 @@ def run(self, threads, count, *args):
                 f"{self.name} has no thread {name!r}: {', '.join(self.methods)}"
             )
     words = command(self.methods, names, count, args)
-    loaded = self.session.load(self.program, deadline=self.deadline)
+    with l1_told(self):
+        loaded = self.session.load(self.program, deadline=self.deadline)
     if self.lowered.batch is not None and self.lowered.batch[1].weights:
         _, batch = self.lowered.batch
         span = self.spans.get(batch.name, range(self.ranks))

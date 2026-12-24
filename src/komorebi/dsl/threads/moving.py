@@ -18,6 +18,7 @@ MESSAGE_WORDS = 64  # a message's most
 FRAME_HEAD = 4  # km_threads.hpp kFrameHead, kBoxHead
 BOX_HEAD = 4
 QUESTION_WORDS = 3  # before a question's values: the runtime's, who asks, its frame
+ANSWER_WORDS = 2  # before an answer: the runtime's, the thread's frame
 ENTRIES_MOST = 255  # a handler's number is a byte
 METHODS_MOST = 4  # thread methods of a class: a RUN command's handlers
 FULL_BOX = 0  # a fault's site that is no line: a rank's box is full
@@ -39,6 +40,13 @@ def lowers(thread):
     kinds = [local.type for local in thread.locals.values()]
     kinds += [thread.typing.of(value) for word in words for value in word.values]
     return None not in typed and not any(isinstance(kind, Tiles) for kind in kinds)
+
+
+def taken(kind, name, value):
+    """The C++ line that names a value a word sends: a variable itself, which stays as
+    it is while the word runs, or what an expression gives."""
+    by = "&" if value.isidentifier() else ""
+    return f"const {kind.cxx}{by} {name} = {value};"
 
 
 class Moving:
@@ -144,7 +152,7 @@ class Moving:
             what = f"{name}'s values"
             words = QUESTION_WORDS + sum(kind.bytes for kind in kinds) // 4
             self.carries(lines, node, words, what, "ask with less")
-            self.value(lines, node, method.returns)
+            self.answer(lines, node, name, method.returns)
             self.asked[name] = self.entry(f"a question to {name}"), method
         number, method = self.asked[name]
         kinds = [method.f.locals[a.arg].type for a in method.f.arguments()]
@@ -153,10 +161,9 @@ class Moving:
     def batch_question(self, lines, node, name):
         if self.batch is None:
             batch = Batch(self.owner, name, self.unit)
-            values = max(batch.question.bytes, batch.returns.bytes) // 4
-            words = QUESTION_WORDS + values
+            words = QUESTION_WORDS + batch.question.bytes // 4
             self.carries(lines, node, words, f"{name}'s values", "ask with less")
-            self.value(lines, node, batch.returns)
+            self.answer(lines, node, name, batch.returns)
             self.batch = self.entry(f"a question to {name}"), batch
         number, batch = self.batch
         if batch.name != name:
@@ -166,6 +173,14 @@ class Moving:
                 "give one method both, or make two classes",
             )
         return number, [batch.question], batch.returns, None
+
+    def answer(self, lines, node, name, kind):
+        """Notes an answer of method `name`, a `kind`, that a frame takes."""
+        words = kind.bytes // 4
+        self.value_words = max(self.value_words, words)
+        self.carries(
+            lines, node, ANSWER_WORDS + words, f"{name}'s answer", "return less"
+        )
 
     def value(self, lines, node, kind):
         """Notes a value of type `kind` that a frame or a slot of the box takes."""
@@ -556,7 +571,7 @@ class ThreadLines(Lines):
         )
         self.opened(
             f"const uint32_t {at} = {self.index_of(node, word)};",
-            f"const {kind.cxx} {value} = {given};",
+            taken(kind, value, given),
             f"const uint32_t {to} = {cxx(word.name)}.owner({at}, km_t.rank());",
             f"if ({to} == km_t.rank()) {{",
             f"    merge_{word.name}({at}, {value});",
@@ -606,7 +621,10 @@ class ThreadLines(Lines):
         """The lines that give the word's answer, a `kind` at `km_in`, its name."""
         if word.result is None:
             return []
-        local, name = self.f.locals[word.result], self.temporary()
+        local = self.f.locals[word.result]
+        if local.type == kind:
+            return [f"km::Threads::get(km_in, 0, {cxx(word.result)});"]
+        name = self.temporary()
         text = self.fit(Value(name, kind), local.type, node.statement, word.result)
         return [
             f"{kind.cxx} {name};",
@@ -630,7 +648,7 @@ class ThreadLines(Lines):
             what = f"what {word.name} takes"
             text = self.fit(self.value(argument), kind, argument, what)
             given.append((self.temporary(), kind))
-            self.put(f"const {kind.cxx} {given[-1][0]} = {text};")
+            self.put(taken(kind, given[-1][0], text))
         if local is not None:
             answer = f"{local}({', '.join(name for name, _ in given)})"
             self.put(f"if ({to} == km_t.rank()) {{")
@@ -666,7 +684,7 @@ class ThreadLines(Lines):
         given = self.fit(self.value(word.values[0]), kind, s, "the value")
         self.opened(
             f"const uint32_t {at} = {self.word(word.index, 'an index')};",
-            f"const {kind.cxx} {value} = {given};",
+            taken(kind, value, given),
             f"const uint32_t {to} = home_{word.name}({at});",
             f"if ({to} == km_t.rank()) {{",
             f"    km_t.deliver({pair}, {at}, {self.own_index()}, {value});",

@@ -112,6 +112,7 @@
 1 examples/35_threads/same.py --cores 12
 1 examples/35_threads/product.py
 1 examples/35_threads/tile.py
+1 examples/35_threads/wide.py --ranks 12 --servers 4
 2 examples/01_mapcollect/as_class/islands_class.py --beside
 2 examples/02_merge_tree/islands.py --rounds 20
 2 examples/03_broadcast/islands.py
