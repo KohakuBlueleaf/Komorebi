@@ -278,15 +278,15 @@ namespace km {
             open.mark = mark;
             open.bell = bell;
             open.queued = lines;
-            page(bodies, lines);
+            page(bodies);
             close();
         }
 
-        // Pages whose messages have gone otherwise; `bodies` that left with them.
-        void page(uint32_t bodies = 0, uint32_t pages = 1) {
-            group().pages += pages;
+        // A page whose message has gone otherwise; `bodies` that left with it.
+        void page(uint32_t bodies = 0) {
+            group().pages++;
             group().bodies += bodies;
-            pages_ += pages;
+            pages_++;
         }
 
         void close() {
