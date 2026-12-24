@@ -437,8 +437,12 @@ class Function:
                 compile(ast.Expression(s.annotation), self.file, "eval"), self.names
             )
             kind = type_of(given)
-        except NameError:
-            pass
+        except NameError as error:
+            self.refuse(
+                s,
+                f"{error.name} is no name of the module",
+                f"write {error.name} at the top of the file, not inside a function",
+            )
         if kind is None:
             self.refuse(
                 s,

@@ -8,18 +8,18 @@ import pytest
 from ranks_fixture import in_python, on_ranks
 
 import komorebi as km
-from komorebi.dsl.threads.program import UNITS
+from komorebi.dsl.threads.making.running import UNITS
 
 pytestmark = pytest.mark.skipif(shutil.which("g++") is None, reason="needs g++")
 N = 24
 SCALE = 0.25
 
 
-def same(folder, cls, thread, count, *args, runs=({},), **given):
+def same(cls, thread, count, *args, runs=({},), **given):
     """Runs the threads on the ranks, once a set of make options, and in Python."""
     wanted = in_python(cls, thread, count, *args, **given)
     for run in runs:
-        found = on_ranks(folder, cls, thread, count, *args, **run, **given)
+        found = on_ranks(cls, thread, count, *args, **run, **given)
         for name, values in wanted.items():
             assert np.array_equal(found[name], values), (run, name)
 
@@ -67,9 +67,9 @@ class Arithmetic(km.Program):
         )  # fmt: skip
 
 
-def test_arithmetic_is_pythons(tmp_path):
+def test_arithmetic_is_pythons():
     seeds = np.random.default_rng(3).integers(0, 1 << 32, N, np.uint32)
-    same(tmp_path, Arithmetic, "t", N, 1.5, seeds=seeds)
+    same(Arithmetic, "t", N, 1.5, seeds=seeds)
 
 
 class Walk(km.Program):
@@ -129,19 +129,19 @@ class Stands(km.Program):
 EVERY = ({"ranks": 1}, {"ranks": 3, "quota": 4}, {"ranks": 7, "seed": 2})
 
 
-def test_loops_go_on_where_python_does(tmp_path):
+def test_loops_go_on_where_python_does():
     a = np.arange(N) % 11
-    same(tmp_path, Stands, "loops", N, 5, runs=EVERY, a=a)
+    same(Stands, "loops", N, 5, runs=EVERY, a=a)
 
 
-def test_a_word_read_before_a_go_is_the_one_carried(tmp_path):
-    same(tmp_path, Walk, "carries", N, runs=EVERY, a=np.arange(N) * 3)
+def test_a_word_read_before_a_go_is_the_one_carried():
+    same(Walk, "carries", N, runs=EVERY, a=np.arange(N) * 3)
 
 
-def test_a_view_changes_its_place_and_a_copy_does_not(tmp_path):
+def test_a_view_changes_its_place_and_a_copy_does_not():
     """Half the threads: the places they write are nobody else's."""
     pairs = np.arange(2 * N).reshape(N, 2)
-    same(tmp_path, Walk, "views", N // 2, runs=EVERY, couples=pairs)
+    same(Walk, "views", N // 2, runs=EVERY, couples=pairs)
 
 
 class Merges(km.Program):
@@ -165,12 +165,12 @@ class Merges(km.Program):
         km.emit(self.last[i], turns)
 
 
-def test_values_meet_by_the_homes_rule_with_hardly_a_unit(tmp_path):
+def test_values_meet_by_the_homes_rule_with_hardly_a_unit():
     """Every value of the first home goes to one rank, which must give units back."""
     runs = [{"ranks": 1}, {"ranks": 5, "quota": 4}]
     runs += [{"ranks": 12, "quota": 4, "seed": seed} for seed in (5, 6)]
     runs += [{"ranks": 40, "quota": UNITS}]  # the fewest a make takes
-    same(tmp_path, Merges, "t", N * 40, 4, runs=runs)
+    same(Merges, "t", N * 40, 4, runs=runs)
 
 
 class Placed(km.Program):
@@ -186,7 +186,7 @@ class Placed(km.Program):
         self.out[i] = found
 
 
-def test_state_lives_where_the_make_says(tmp_path):
+def test_state_lives_where_the_make_says():
     table = np.arange(N * 3).reshape(N, 3)
     ranks = np.random.default_rng(1).integers(0, 6, N)
     runs = (
@@ -195,7 +195,7 @@ def test_state_lives_where_the_make_says(tmp_path):
         {"ranks": 7, "copies": {"table": 2}},
         {"ranks": 5, "copies": {"table": 5}},
     )
-    same(tmp_path, Placed, "t", N, runs=runs, table=table)
+    same(Placed, "t", N, runs=runs, table=table)
 
 
 class Faults(km.Program):
@@ -224,10 +224,10 @@ class Faults(km.Program):
         ("divides", 5, ZeroDivisionError, "7 divided by n - i, which is 0"),
     ],
 )
-def test_where_python_would_raise_the_run_does(tmp_path, thread, n, error, said):
+def test_where_python_would_raise_the_run_does(thread, n, error, said):
     count = 19 if thread == "index" else 5 if thread == "element" else 6
     with pytest.raises(error) as raised:
-        on_ranks(tmp_path, Faults, thread, count, n, ranks=1)
+        on_ranks(Faults, thread, count, n, ranks=1)
     assert said in str(raised.value) and "test_ranks.py, line " in str(raised.value)
 
 
@@ -287,13 +287,11 @@ class Asks(km.Program):
 SCALE_TABLE = np.arange(7) * 0.25
 
 
-def test_the_word_read_before_an_ask_is_the_one_used_after(tmp_path):
-    same(
-        tmp_path, Asks, "take", N, runs=EVERY, left=np.arange(N) + 7, scale=SCALE_TABLE
-    )
+def test_the_word_read_before_an_ask_is_the_one_used_after():
+    same(Asks, "take", N, runs=EVERY, left=np.arange(N) + 7, scale=SCALE_TABLE)
 
 
-def test_a_thread_keeps_its_object_while_others_answer(tmp_path):
+def test_a_thread_keeps_its_object_while_others_answer():
     """One frame, or many: the same values, whoever waits meanwhile."""
     runs = (
         {"ranks": 1},
@@ -301,7 +299,7 @@ def test_a_thread_keeps_its_object_while_others_answer(tmp_path):
         {"ranks": 3, "frames": 8, "quota": 5, "seed": 4},
         {"ranks": 11, "frames": 3, "quota": 4, "seed": 5},
     )
-    same(tmp_path, Asks, "holds", N, 9, runs=runs, scale=SCALE_TABLE)
+    same(Asks, "holds", N, 9, runs=runs, scale=SCALE_TABLE)
 
 
 class Meets(km.Program):
@@ -336,32 +334,32 @@ class Meets(km.Program):
         km.emit(self.total[0], part)
 
 
-def test_values_sent_meet_the_threads_that_wait(tmp_path):
+def test_values_sent_meet_the_threads_that_wait():
     runs = (
         {"ranks": 1, "frames": N * 4, "slots": 200},
         {"ranks": 3, "quota": 4, "frames": N * 2, "slots": 99},
         {"ranks": 7, "seed": 3, "frames": 14},
         {"ranks": 40, "seed": 8, "quota": 4, "frames": 8},
     )
-    same(tmp_path, Meets, ["gives", "takes"], N * 4, N * 4, runs=runs)
+    same(Meets, ["gives", "takes"], N * 4, N * 4, runs=runs)
 
 
-def test_a_tree_of_threads_adds_up(tmp_path):
+def test_a_tree_of_threads_adds_up():
     runs = ({"ranks": 1, "frames": 60}, {"ranks": 9, "frames": 6, "quota": 4})
-    same(tmp_path, Meets, "adds", 53, 53, runs=runs)
+    same(Meets, "adds", 53, 53, runs=runs)
 
 
-def test_methods_run_on_the_ranks_they_are_given(tmp_path):
+def test_methods_run_on_the_ranks_they_are_given():
     """The threads that give on some ranks, those that take on others."""
     place = {"gives": range(2), "takes": range(2, 5)}
     runs = ({"ranks": 5, "frames": N * 4, "place": place},)
-    same(tmp_path, Meets, ["gives", "takes"], N * 4, N * 4, runs=runs)
+    same(Meets, ["gives", "takes"], N * 4, N * 4, runs=runs)
     place = {"think": range(3, 4), "take": range(3)}
     runs = ({"ranks": 4, "place": place},)
     left = np.arange(N) + 7
-    same(tmp_path, Asks, "take", N, runs=runs, left=left, scale=SCALE_TABLE)
+    same(Asks, "take", N, runs=runs, left=left, scale=SCALE_TABLE)
     with pytest.raises(km.ProgramError, match="the ranks are 0 to 3"):
-        on_ranks(tmp_path, Quiet, "gives", 9, 4, ranks=4, place={"gives": range(3, 6)})
+        on_ranks(Quiet, "gives", 9, 4, ranks=4, place={"gives": range(3, 6)})
 
 
 class Quiet(km.Program):
@@ -378,26 +376,26 @@ class Quiet(km.Program):
             km.send(self.takes[i], i)
 
 
-def test_a_quiet_end_names_who_waits_for_what(tmp_path):
+def test_a_quiet_end_names_who_waits_for_what():
     with pytest.raises(km.ProgramError) as quiet:
-        on_ranks(tmp_path, Quiet, ["takes", "gives"], 9, 4, ranks=2)
+        on_ranks(Quiet, ["takes", "gives"], 9, 4, ranks=2)
     line = "takes, line {}, `km.wait(self.gives[i])`"
     assert "1 of 18 threads have not ended; 1 wait for a value" in str(quiet.value)
     assert "thread 4 of takes, line " in str(quiet.value)
     assert line.partition("{}")[2] in str(quiet.value)
 
 
-def test_a_quiet_end_for_want_of_frames_says_how_many(tmp_path):
+def test_a_quiet_end_for_want_of_frames_says_how_many():
     """Every thread of the tree but the leaves waits: one frame a rank is too few."""
     with pytest.raises(km.ProgramError, match="frames=1, and 27 is enough for all"):
-        on_ranks(tmp_path, Meets, "adds", 53, 53, ranks=2, frames=1)
+        on_ranks(Meets, "adds", 53, 53, ranks=2, frames=1)
 
 
-def test_a_value_nobody_waits_for_is_told(tmp_path):
+def test_a_value_nobody_waits_for_is_told():
     with pytest.raises(km.ProgramError, match="9 value.s. were sent to threads that"):
-        on_ranks(tmp_path, Quiet, "gives", 9, 20, ranks=2)
+        on_ranks(Quiet, "gives", 9, 20, ranks=2)
 
 
-def test_a_full_box_says_what_to_give(tmp_path):
+def test_a_full_box_says_what_to_give():
     with pytest.raises(km.ProgramError, match="with more, slots="):
-        on_ranks(tmp_path, Quiet, "gives", 9, 20, ranks=2, slots=3)
+        on_ranks(Quiet, "gives", 9, 20, ranks=2, slots=3)
