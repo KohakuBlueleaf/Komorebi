@@ -7,6 +7,8 @@ import pytest
 from cut_fixture import cuts, line_of
 
 import komorebi as km
+from komorebi.dsl.threads.cut import cut_owner
+from komorebi.dsl.threads.owner import Owner
 
 
 class Board:
@@ -17,7 +19,7 @@ class Lines(km.Program):
     """A base with the state the refused threads name."""
 
     keys: km.Home[km.u32, 64]
-    pairs: km.Home[km.Words[2], 64]
+    couples: km.Home[km.Words[2], 64]
     others: km.Home[km.Words[2], 64]
     fixed: km.Copies[km.Words[2], 64]
     rows: km.Home[km.Words[2000], 64]
@@ -31,8 +33,8 @@ class Lines(km.Program):
 class ViewAfterGo(Lines):
     @km.thread
     def t(self, key: km.u32):
-        km.go(self.pairs[key])
-        row = self.pairs[key]
+        km.go(self.couples[key])
+        row = self.couples[key]
         km.go(self.keys[key + 1])  # here
         km.emit(self.keys[0], row[0])
 
@@ -148,17 +150,17 @@ class TwoTypes(Lines):
 class ViewAndValue(Lines):
     @km.thread
     def t(self, key: km.u32):
-        km.go(self.pairs[key])
-        found = self.pairs[key]
+        km.go(self.couples[key])
+        found = self.couples[key]
         found = km.Words[2](1, 2)  # here
-        km.emit(self.pairs[0], found)
+        km.emit(self.couples[0], found)
 
 
 class ViewOfTwo(Lines):
     @km.thread
     def t(self, key: km.u32):
-        km.go(self.pairs[key])
-        found = self.pairs[key]
+        km.go(self.couples[key])
+        found = self.couples[key]
         km.emit(self.keys[0], found[0])
         km.go(self.others[key])
         found = self.others[key]  # here
@@ -183,18 +185,18 @@ class SetInCopiesDirectly(Lines):
 class CopySet(Lines):
     @km.thread
     def t(self, key: km.u32):
-        km.go(self.pairs[key])
-        row: km.Words[2] = self.pairs[key]
+        km.go(self.couples[key])
+        row: km.Words[2] = self.couples[key]
         row[0] += 1  # here
-        km.emit(self.pairs[0], row)
+        km.emit(self.couples[0], row)
 
 
 class CopyThenStore(Lines):
     @km.thread
     def t(self, key: km.u32):
-        km.go(self.pairs[key])
-        row: km.Words[2] = self.pairs[key]
-        self.pairs[key][0] = 5  # here
+        km.go(self.couples[key])
+        row: km.Words[2] = self.couples[key]
+        self.couples[key][0] = 5  # here
         km.emit(self.keys[0], row[0])
 
 
@@ -219,8 +221,8 @@ class TwoObjects(Lines):
 class Unpacked(Lines):
     @km.thread
     def t(self, key: km.u32):
-        km.go(self.pairs[key])
-        one, two = self.pairs[key]  # here
+        km.go(self.couples[key])
+        one, two = self.couples[key]  # here
         km.emit(self.keys[0], one + two)
 
 
@@ -276,14 +278,123 @@ class AskCount(Lines):
         km.emit(self.keys[0], found)
 
 
+def doubled(x: km.u32) -> km.u32:
+    return x * 2
+
+
+def forever(x: km.u32) -> km.u32:
+    return forever(x)  # here
+
+
+def halves(x: km.u32) -> km.u32:
+    return x / 2  # here
+
+
+def sometimes(x: km.u32) -> km.u32:
+    if x > 3:  # here
+        return 1
+
+
+def lends(row: km.Words[2]) -> km.Words[2]:
+    return row  # here
+
+
+def pokes(row: km.Words[2]) -> km.u32:
+    row[0] = 1  # here
+    return row[1]
+
+
+class Negative(Lines):
+    @km.thread
+    def t(self, key: km.u32, by: km.fp32):
+        km.emit(self.keys[0], -1)  # here
+
+
+class Signed(Lines):
+    @km.thread
+    def t(self, key: km.u32, by: km.fp32):
+        km.emit(self.keys[0], -key)  # here
+
+
+class FloatForWord(Lines):
+    @km.thread
+    def t(self, key: km.u32, by: km.fp32):
+        km.emit(self.keys[0], by)  # here
+
+
+class OneOfItsValues(Lines):
+    @km.thread
+    def t(self, key: km.u32, by: km.fp32):
+        km.emit(self.keys[0], key or 5)  # here
+
+
+class TruthOfArray(Lines):
+    @km.thread
+    def t(self, key: km.u32, by: km.fp32):
+        pair = km.Words[2](key, 2)
+        km.emit(self.keys[0], 1 if pair else 2)  # here
+
+
+class SumOfArrays(Lines):
+    @km.thread
+    def t(self, key: km.u32, by: km.fp32):
+        pair = km.Words[2](key, 2)
+        km.emit(self.keys[0], pair + pair)  # here
+
+
+class PastTheEnd(Lines):
+    @km.thread
+    def t(self, key: km.u32, by: km.fp32):
+        pair = km.Words[2](key, 2)
+        km.emit(self.keys[0], pair[2])  # here
+
+
+class ByZero(Lines):
+    @km.thread
+    def t(self, key: km.u32, by: km.fp32):
+        km.emit(self.keys[0], key // 0)  # here
+
+
+class Unknown2(Lines):
+    @km.thread
+    def t(self, key: km.u32, by: km.fp32):
+        pair = km.Words[2](key, 2)
+        km.emit(self.keys[0], len(sorted(pair)))  # here
+
+
+class Keyword(Lines):
+    @km.thread
+    def t(self, key: km.u32, by: km.fp32):
+        km.emit(self.keys[0], doubled(x=key))  # here
+
+
+class TooMany(Lines):
+    @km.thread
+    def t(self, key: km.u32, by: km.fp32):
+        km.emit(self.keys[0], doubled(key, 2))  # here
+
+
+class Contains(Lines):
+    @km.thread
+    def t(self, key: km.u32, by: km.fp32):
+        pair = km.Words[2](key, 2)
+        km.emit(self.keys[0], key in pair)  # here
+
+
+class Power(Lines):
+    @km.thread
+    def t(self, key: km.u32, by: km.fp32):
+        km.emit(self.keys[0], key**2)  # here
+
+
 REFUSED = [
     (
         ViewAfterGo,
-        "row is a view of self.pairs[key]",
-        "row: km.Words[2] = self.pairs[key]",
+        "row is a view of self.couples[key]",
+        "row: km.Words[2] = self.couples[key]",
     ),
     (HeldOverGo, "board (km.Held[Board], 256 B", "finish with board before going"),
-    (TooLarge, "8,004 B would travel, 4,096 at most: row 8,000", "a km.Home"),
+    (TooLarge, "8,004 B would travel, 252 at most: row 8,000", "a km.Home"),
     (ReadElsewhere, "read where the thread does not stand", "km.go(self.keys[key])"),
     (NeverWent, "read where the thread does not stand", "km.go(self.keys[key])"),
     (OneWay, "read where the thread does not stand", "km.go(self.keys[key])"),
@@ -295,14 +406,18 @@ REFUSED = [
     (WritesCopies, "self.table is a km.Copies: read only", "a km.Home"),
     (EmitsToCopies, "self.table is a km.Copies: read only", "km.Home[...]"),
     (GoesEverywhere, "self.sines is on every core", "read it where the thread is"),
-    (Unknown, "self.kyes is not a state", "name one of keys, pairs, others"),
+    (Unknown, "self.kyes is not a state", "name one of keys, couples, others"),
     (TwoTypes, "total is km.u32 at line", "write total: km.fp32 = ..."),
-    (ViewAndValue, "found is a view of self.pairs[key]", "which copies the value"),
+    (ViewAndValue, "found is a view of self.couples[key]", "which copies the value"),
     (ViewOfTwo, "of self.others[key], another state", "two names"),
     (SetInCopies, "self.fixed is a km.Copies: read only", "a km.Home"),
     (SetInCopiesDirectly, "self.fixed is a km.Copies: read only", "a km.Home"),
-    (CopySet, "row is self.pairs[key] in Python", "row = km.Words[2](self.pairs[key])"),
-    (CopyThenStore, "row is read later", "row = km.Words[2](self.pairs[key])"),
+    (
+        CopySet,
+        "row is self.couples[key] in Python",
+        "row = km.Words[2](self.couples[key])",
+    ),
+    (CopyThenStore, "row is read later", "row = km.Words[2](self.couples[key])"),
     (TwoNames, "two and one are one array in Python", "two = km.Words[2](one)"),
     (TwoObjects, "one object under two names", "use the one name"),
     (Unpacked, "without a value each", "write a, b = x, y"),
@@ -312,6 +427,19 @@ REFUSED = [
     (Returns, "a thread has no caller", "km.emit(self.X[i], value)"),
     (StreamHeld, "is inside the loop of line", "loop over a range"),
     (NoIndex, "first parameter is its own index", "i: km.u32"),
+    (Negative, "is no 32-bit word", "x - 1 for x + -1"),
+    (Signed, "a word has no sign", "write 0 - x"),
+    (FloatForWord, "self.keys is a word, and gets a float", "int(...)"),
+    (OneOfItsValues, "is one of its values in Python", "write key != 0"),
+    (TruthOfArray, "pair is km.Words[2], not a number", "one by one"),
+    (SumOfArrays, "pair is km.Words[2], not a number", "one by one"),
+    (PastTheEnd, "2 is no index of 2 elements", "0 to 1"),
+    (ByZero, "divides by zero", "another divisor"),
+    (Unknown2, "sorted is nothing a core can call", "min, max"),
+    (Keyword, "a call by keyword", "in their order"),
+    (TooMany, "doubled takes 1 value(s), 2 given", "give x"),
+    (Contains, "compares no numbers", "use =="),
+    (Power, "is no operation of a thread", "write it out"),
     (AskCount, "f takes 1 value(s) (x), 2 given", "km.ask(self.f[i], x)"),
 ]
 
@@ -322,6 +450,49 @@ def test_the_line_the_cause_and_the_fix(cls, cause, instead):
         cuts(cls)
     text = str(refusal.value)
     assert re.match(rf"{cls.__name__}\.t, line {line_of(cls, '# here')}, `", text)
+    assert cause in text and instead in text.split(cause, 1)[1]
+
+
+class Calls(Lines):
+    @km.thread
+    def recurses(self, key: km.u32):
+        km.emit(self.keys[0], forever(key))
+
+    @km.thread
+    def divides(self, key: km.u32):
+        km.emit(self.keys[0], halves(key))
+
+    @km.thread
+    def ends(self, key: km.u32):
+        km.emit(self.keys[0], sometimes(key))
+
+    @km.thread
+    def borrows(self, key: km.u32):
+        km.emit(self.couples[0], lends(km.Words[2](key, 1)))
+
+    @km.thread
+    def changes(self, key: km.u32):
+        km.emit(self.keys[0], pokes(km.Words[2](key, 1)))
+
+
+@pytest.mark.parametrize(
+    "thread, function, cause, instead",
+    [
+        ("recurses", forever, "forever calls itself", "write a loop"),
+        ("divides", halves, "halves is a word, and gets a float", "int(...)"),
+        ("ends", sometimes, "may end after this line without its km.u32", "a return"),
+        ("borrows", lends, "an array of the caller's", "return km.Words[2](row)"),
+        ("changes", pokes, "changes the caller's row", "km.Words[2](row)"),
+    ],
+)
+def test_a_functions_own_line_is_named(thread, function, cause, instead):
+    owner = Owner(Calls)
+    owner.threads = {thread: owner.threads[thread]}
+    with pytest.raises(km.ProgramError) as refusal:
+        cut_owner(owner)
+    text = str(refusal.value)
+    at = line_of(function, "# here")
+    assert f"test_refused.{function.__name__}, line {at}" in text
     assert cause in text and instead in text.split(cause, 1)[1]
 
 

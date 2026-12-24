@@ -114,7 +114,7 @@ def test_all_holds_its_tensors_until_the_last_then_frees_them():
     ("flips", "code", "said"),
     [
         (((), ()), 0, "card 0: 1 MiB in 1 tensor(s), 0 wrong words"),
-        (([(3, 1, 4)], [(3, 1, 4)]), 1, "reset the card again (tt-smi -r 0)"),
+        (([(3, 1, 4)], [(3, 1, 4)]), 1, "reset it with tt-smi -r 0"),
     ],
 )
 def test_the_command_exits_1_on_any_wrong_word(monkeypatch, capsys, flips, code, said):
@@ -126,3 +126,15 @@ def test_the_command_exits_1_on_any_wrong_word(monkeypatch, capsys, flips, code,
     assert said in out
     if code:
         assert "  bank 3 of 8: 1 wrong words" in out and "bit 2: 2" in out
+
+
+def test_a_galaxy_chip_is_never_told_to_reset_alone(monkeypatch, capsys):
+    session = FakeSession(([(3, 1, 4)], [(3, 1, 4)]))
+    opened = lambda card: contextlib.nullcontext(session)  # noqa: E731
+    monkeypatch.setattr(dram_check.km, "Session", opened, raising=False)
+    monkeypatch.setattr(
+        dram_check.process, "_driver_file", lambda path: "galaxy-wormhole"
+    )
+    assert cli.main(["dram-check", "--card", "7", "--megabytes", "1"]) == 1
+    out = capsys.readouterr().out
+    assert "tt-smi -glx_reset" in out and "tt-smi -r" not in out

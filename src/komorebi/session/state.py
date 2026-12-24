@@ -362,6 +362,8 @@ MESSAGES_WHERES = {
     "Direct": "direct",
     "Quota": "quota",
     "Refused": "refused",
+    "Fetch": "fetch",
+    "Fault": "fault",
 }  # kWhereMessages*
 
 

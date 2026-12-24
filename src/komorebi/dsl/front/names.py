@@ -158,9 +158,22 @@ NAMES = {
     # messages (a dynamic handler: compute alone, the runtime's movers)
     "message": Name(
         "Message",
-        "class Visit(km.Message): a message's named words (int annotations)",
+        "class Visit(km.Message): a message's named words (int annotations) and arrays",
         "message",
     ),
+    "values": Name(
+        "Values", "x: km.Values[km.fp32, 8]: values in a message's words", None
+    ),
+    "body": Name(
+        "Body", "x: km.Body[km.bf16, 512]: values in a message's body", "body"
+    ),
+    "batch": Name(
+        "batch",
+        "for batch in self.arrive(batch=32): a packet's messages together; "
+        "batch.count, self.x.write(batch.array), for row, message in enumerate(batch)",
+        None,
+    ),
+    "batch_count": Name("count", "batch.count: the messages of a batch", None),
     "arrive_messages": Name(
         "arrive",
         "for message in self.arrive(): each message this core is given; the loop's "
@@ -216,7 +229,7 @@ NAMES = {
     "words": Name("Words", "km.Words[n]: n words, a value of a thread", None),
     "floats": Name("Floats", "km.Floats[n]: n floats, a value of a thread", None),
     "tile_values": Name("Tiles", "km.Tiles[n]: n float32 tiles of a core's L1", None),
-    "batch": Name(
+    "batch_questions": Name(
         "batch", "@km.batch(32): an asked method given a packet's questions", None
     ),
     "place_block": Name("block", "place={'x': km.block}: runs of indices a rank", None),
@@ -229,6 +242,13 @@ NAMES = {
         "Row", "def source(self, row: km.Row, k): asked for each row of a tile", None
     ),
     "no_row": Name("outside", "return km.outside: no such row, zeros", None),
+    "fetch": Name(
+        "fetch",
+        "self.fetch(t.pages(i, 1), message, to=Class.handler): the message, on to "
+        "handler here once the pages are in L1 (`for message, page in self.arrive()`); "
+        "page = self.fetch(t.pages(i, 1)): waited for",
+        None,
+    ),
     # a page's words as a table (every CPU of the handler)
     "entry": Name(
         "Entry",

@@ -5,7 +5,7 @@ read by it alike; a line no lowering could make right is refused."""
 import ast
 from dataclasses import dataclass, field
 
-from komorebi.dsl.compile.source import Where, check_name, file_of, refuse, source_of
+from komorebi.dsl.compile.source import Where, file_of, refuse, source_of
 from komorebi.dsl.front.names import spelling
 from komorebi.dsl.threads.front import (
     F32,
@@ -196,7 +196,6 @@ class Function:
     def parameters(self):
         annotations = self.function.__annotations__
         for argument in self.arguments():
-            check_name(self.where, argument, argument.arg)
             kind = type_of(annotations.get(argument.arg))
             if kind is None:
                 self.refuse(
@@ -353,8 +352,6 @@ class Function:
                     "a function, a comprehension or := inside a line",
                     "write a loop, or a method of the class and call it",
                 )
-        for name in names(s, ast.Store):
-            check_name(self.where, s, name)
         for target in s.targets if isinstance(s, ast.Assign) else []:
             pairs = isinstance(target, ast.Tuple) and isinstance(value, ast.Tuple)
             if isinstance(target, ast.Tuple | ast.List | ast.Starred) and not (

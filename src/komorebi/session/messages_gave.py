@@ -16,6 +16,16 @@ WRITE = {
         "or its messages' or body's sizes past a delivery slot)"
     ),
 }
+# A fetch's (km_messages.hpp kFetch*), by the word seen.
+FETCH = {
+    1: "a page's bytes are not a multiple of 64, or the request is larger than "
+    "fetch_bytes: raise it, or ask for fewer pages",
+    2: "past its tensor's last page",
+    3: "a page another island holds: a fetch reads its own island's pages or a copy's",
+    4: "not landed within the wait limit",
+    5: "a second fetch for one message, or one while seeding: a message in hand is "
+    "forwarded, consumed or fetched for, once",
+}
 
 
 def named(result, blocks, h, state=None):
@@ -45,6 +55,8 @@ def named(result, blocks, h, state=None):
         what += f"{WRITE['quota']})"
     elif where == "refused":
         what = f"refused ({WRITE['refused']})"
+    elif where == "fetch":
+        what = f"fetch (page {position}: {FETCH.get(gave.get('seen'), 'unknown')})"
     elif where:
         what = f"{where} (position {position})"
     else:  # no run give-up word (a link core's between commands): its state word

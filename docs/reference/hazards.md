@@ -2272,18 +2272,21 @@ two reads of the same data. All-zero, all-one, alternating and address-in-word d
 back clean, so a test with a fixed pattern does not find it; the chip's DRAM status word
 and its error counters were the same faulty or not. It had not been there before that
 reset, and it was gone after the next one (0 wrong words in 11.8 GB over all 12 views,
-and in every chip of the 32). It reads as a margin of that power-up's training of one
-DRAM channel; two resets are too few to prove that.
+and in every chip of the 32). It came again on 2026-12-24: after a reset two chips that
+had read right before it read bank 1 wrong, 12 and 2 words of 12 GB read twice, one data
+bit each (bit 6, bit 20), and after the next reset every chip read its 12 GB right. It
+reads as a margin of that power-up's training of one DRAM channel.
 
-**The rule.** After a reset, write 256 MB of random data to each chip's DRAM and read it
-back (1.3 s a chip from the host), and reset again if a chip fails. Where a reset is not
+**The rule.** After a reset, check the whole DRAM of each chip with random data (`kmr
+dram-check --card N --all`, 75 s with 31 chips at once), and reset again if a chip fails:
+256 MB of the chip with 2 wrong words read right. Where a reset is not
 possible, leave out the faulty view: with a tensor interleaved over 12 views, that is
 every twelfth page.
 
 **The guard.** No automatic guard: `kmr dram-check --card N` is the check, random data
 written through the host channel and read back twice, wrong words by bank and bit
-([install](../install.md#checking-a-cards-dram)). It is written for Blackhole cards;
-a Wormhole chip has no such check in Komorebi.
+([install](../install.md#checking-a-cards-dram)). It runs on Wormhole chips too, and
+names the reset that is right for the machine.
 
 ### A completion word sent after its data over an Ethernet link
 

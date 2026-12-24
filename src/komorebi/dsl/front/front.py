@@ -392,23 +392,77 @@ class L1:
         return Field(format_, tuple(shape))
 
 
-class Message:
-    """`class Visit(km.Message)` with int annotations: a dynamic handler's message,
-    its named words 1, 2, ... in order (word 0 is the runtime's mark)."""
+@dataclass(frozen=True)
+class Array:
+    """An array of a message: `count` values of `format`, in the message's words
+    (km.Values) or in its body (km.Body)."""
 
-    words = {}  # name -> its word
+    format: Format
+    count: int
+    body: bool
+
+    @property
+    def size(self):
+        """Its words."""
+        return self.count * self.format.itemsize // 4
+
+
+def array_annotation(kind, body):
+    """km.Values or km.Body: `[format, n]`, n values of a message, whole words."""
+
+    def item(cls, key):
+        name = f"km.{spelling(kind)}"
+        format_, count = key if isinstance(key, tuple) and len(key) == 2 else (None, 0)
+        if format_ not in (FORMATS["fp32"], FORMATS["bf16"], FORMATS["u32"]):
+            raise ProgramError(f"{name}[format, n]: km.fp32, km.bf16 or km.u32, then n")
+        if not isinstance(count, int) or count < 1 or count * format_.itemsize % 4:
+            raise ProgramError(f"{name}[format, {count!r}]: a count of whole words")
+        return Array(format_, count, body)
+
+    text = f"`km.{spelling(kind)}[format, n]`: an array of a km.Message's values."
+    return type(spelling(kind), (), {"__class_getitem__": item, "__doc__": text})
+
+
+class Message:
+    """`class Visit(km.Message)`: a dynamic handler's message, its ints and km.Values
+    arrays in words 1 up in order (word 0 is the runtime's mark; 2 up in one with a
+    km.Body array, whose bytes are word 1)."""
+
+    words = {}  # name -> its first word; a body's array is not among them
+    arrays = {}  # name -> its Array
+    line_words = 16  # the message's words: whole 64-byte lines
+    body_bytes = 0  # the most bytes its km.Body arrays take (each is the whole body)
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
-        names = list(inspect.get_annotations(cls))
-        if not all(inspect.get_annotations(cls)[name] is int for name in names):
-            raise ProgramError(f"{cls.__name__}: a message's words are ints")
-        if not 1 <= len(names) <= MESSAGE_WORDS - 1:
+        given = inspect.get_annotations(cls)
+        if not all(kind is int or isinstance(kind, Array) for kind in given.values()):
             raise ProgramError(
-                f"{cls.__name__}: 1 to {MESSAGE_WORDS - 1} named words, "
-                f"{len(names)} given"
+                f"{cls.__name__}: a message's words are ints, "
+                f"km.{spelling('values')}[format, n] or "
+                f"km.{spelling('body')}[format, n]"
             )
-        cls.words = {name: word for word, name in enumerate(names, start=1)}
+        cls.arrays = {n: kind for n, kind in given.items() if isinstance(kind, Array)}
+        bodies = [kind.size * 4 for kind in cls.arrays.values() if kind.body]
+        cls.body_bytes = -(-max(bodies, default=0) // 64) * 64
+        cls.words, word = {}, 2 if bodies else 1
+        for name, kind in given.items():
+            if kind is int or not kind.body:
+                cls.words[name] = word
+                word += 1 if kind is int else kind.size
+        cls.line_words = -(-word // MESSAGE_WORDS) * MESSAGE_WORDS
+        if not cls.words or cls.line_words > MESSAGE_WORDS_MOST:
+            most = MESSAGE_WORDS_MOST - (2 if bodies else 1)
+            raise ProgramError(
+                f"{cls.__name__}: 1 to {most} words in its ints and arrays, "
+                f"{word - (2 if bodies else 1)} given; a longer array is a "
+                f"km.{spelling('body')}"
+            )
+        if cls.body_bytes > MESSAGE_BODY_MOST:
+            raise ProgramError(
+                f"{cls.__name__}: a body of {cls.body_bytes} B, at most "
+                f"{MESSAGE_BODY_MOST}"
+            )
 
     def __init__(self, **words):
         raise ProgramError(
@@ -418,6 +472,8 @@ class Message:
 
 
 MESSAGE_WORDS = 16  # a message of 64 bytes, the runtime's default
+MESSAGE_WORDS_MOST = 64  # 256 bytes (kMessagesMessageMax)
+MESSAGE_BODY_MOST = 4096  # bytes (kMessagesBodyMax)
 
 
 class Entry:
@@ -1297,6 +1353,8 @@ def exports():
         "all_gather": all_gather,
         "tile_function": tile_function,
         "message": Message,
+        "values": array_annotation("values", False),
+        "body": array_annotation("body", True),
         "entry": Entry,
         "field": L1,
         "symbol": symbol,

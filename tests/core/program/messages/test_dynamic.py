@@ -26,6 +26,9 @@ def test_queue_pages_are_consecutive_per_core():
         {"counters": 5},
         {"body_bytes": 100},
         {"body_bytes": 8192},
+        {"body_packet": 33},
+        {"fetch_pages": 33},
+        {"fetch_bytes": 100},
     ],
 )
 def test_bad_options_are_rejected(options):
@@ -97,3 +100,26 @@ def test_counter_tiles_are_the_last_k_cores_and_core_c_reserves_on_c_mod_k():
     for first, count, counter_count in ((0, 2, 2), (0, 9, 0), (0, 9, 5)):
         with pytest.raises(ValueError):
             counter_tiles(first, count, counter_count)
+
+
+def test_fetches_add_an_area_after_the_bins_and_their_defines():
+    plain, asks = Dynamic(handler=1), Dynamic(handler=1, fetch_pages=8)
+    assert plain.fetch_area() == 0 and plain.defines() == []
+    # five lines, 128 requests of 16 bytes and their messages, 8 slots and one more
+    assert asks.fetch_area() == 128 + 128 * (16 + 64) + 9 * 4096
+    bins, held = plain.buffers()[2], asks.buffers()[2]
+    assert held.page_bytes == bins.page_bytes + asks.fetch_area()
+    assert dict(asks.defines()) == {
+        "KM_MESSAGES_FETCH": "8",
+        "KM_MESSAGES_FETCH_BYTES": "4096",
+        "KM_MESSAGES_FETCH_AT": str(bins.page_bytes),
+    }
+
+
+def test_the_bodies_of_a_packet_size_its_page():
+    four = Dynamic(handler=1, body_bytes=256)
+    many = Dynamic(handler=1, body_bytes=256, body_packet=32)
+    assert four.defines() == []
+    assert many.defines() == [("KM_MESSAGES_BODY_PACKET", "32")]
+    pages = [one.buffers()[0].page_bytes for one in (four, many)]
+    assert pages[1] - pages[0] == 28 * 256
