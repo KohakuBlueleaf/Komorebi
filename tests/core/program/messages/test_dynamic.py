@@ -120,6 +120,12 @@ def test_fetches_add_an_area_and_their_defines():
     }
 
 
+def test_full_packets_are_a_define_of_the_reader():
+    assert Dynamic(handler=1, full_packets=True).defines() == [
+        ("KM_MESSAGES_FULL", "1")
+    ]
+
+
 def test_the_bodies_of_a_packet_size_its_page():
     four = Dynamic(handler=1, body_bytes=256)
     many = Dynamic(handler=1, body_bytes=256, body_packet=32)

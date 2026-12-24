@@ -23,6 +23,7 @@ class Wide(km.Program):
     QUESTIONS = km.constant(1024)
     questions: km.Home[km.Words[WORDS], QUESTIONS]
     answers: km.Home[km.Floats[OUTPUTS], QUESTIONS]
+    best: km.Home[km.u32, QUESTIONS]  # the place of an answer's largest value
     w1: km.Copies[km.bfp8_b, INPUTS, HIDDEN]
     w2: km.Copies[km.bfp8_b, HIDDEN, HIDDEN]
     w3: km.Copies[km.bfp8_b, HIDDEN, HIDDEN]
@@ -45,6 +46,11 @@ class Wide(km.Program):
         km.go(self.questions[i])
         question: km.Words[WORDS] = self.questions[i]
         answer: km.Floats[OUTPUTS] = km.ask(self.network[i], question)
+        best = 0
+        for place in range(OUTPUTS):
+            if answer[place] > answer[best]:
+                best = place
+        km.emit(self.best[i], best)
         km.emit(self.answers[i], answer)
 
 
@@ -104,6 +110,7 @@ def main():
                     "network": range(askers, ranks),
                     "questions": own,
                     "answers": own,
+                    "best": own,
                 },
                 frames=args.frames,
                 QUESTIONS=count,
@@ -112,9 +119,11 @@ def main():
             )
             event = program.run(Wide.asks, count)
             wanted = answers(questions, given)
-            error = program.answers.read() - wanted
+            found = program.answers.read()
+            error = found - wanted
             relative = np.sqrt((error**2).mean() / (wanted**2).mean())
             good = good and (not error.any() if exact else relative < 0.02)
+            good = good and bool((program.best.read() == found.argmax(1)).all())
             print(
                 f"{askers} cores ask {count:,} questions of {args.servers}: "
                 f"{count / event.microseconds:.2f} million a second, "

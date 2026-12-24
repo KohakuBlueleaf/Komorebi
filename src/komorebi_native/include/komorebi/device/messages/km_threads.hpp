@@ -114,10 +114,26 @@ namespace km {
         return b > a ? b : a;
     }
 
+    // A word of a value of any type. The attribute is lost where a template deduces
+    // the type, so what copies values names Word itself.
+    using Word __attribute__((may_alias)) = uint32_t;
+
+    inline void copy(Word* to, const Word* from, uint32_t words) {
+        for (uint32_t k = 0; k < words; k++) {
+            to[k] = from[k];
+        }
+    }
+
+    inline void copy(Word* to, const volatile Word* from, uint32_t words) {
+        for (uint32_t k = 0; k < words; k++) {
+            to[k] = from[k];
+        }
+    }
+
     // A held object before its __init__: every field 0.
     template <typename T>
     inline void clear(T& object) {
-        uint32_t* words = reinterpret_cast<uint32_t*>(&object);
+        Word* words = reinterpret_cast<Word*>(&object);
         for (uint32_t word = 0; word < sizeof(T) / 4; word++) {
             words[word] = 0;
         }
@@ -652,19 +668,10 @@ namespace km {
         }
 
     private:
-        using Word __attribute__((may_alias)) = uint32_t;
-
         struct Starts {
             uint32_t next = 0, count = 0;
             bool framed = false;
         };
-
-        template <typename To, typename From>
-        static void copy(To* to, const From* from, uint32_t words) {
-            for (uint32_t k = 0; k < words; k++) {
-                to[k] = from[k];
-            }
-        }
 
         uint32_t after() const {
             return rank() + 1 < messages_.count() ? rank() + 1 : 0;

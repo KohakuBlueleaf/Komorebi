@@ -109,6 +109,12 @@ namespace km {
 #else
 #define KM_MBODY_PACKET() kMessagesBodyPacket
 #endif
+// Whether a packet waits to be full while compute works (Dynamic's full_packets=).
+#if defined(KM_MESSAGES_FULL)
+#define KM_MFULL() true
+#else
+#define KM_MFULL() false
+#endif
     constexpr uint32_t kMessagesBodyWord = 1;
     // Word 1 of an outgoing message: the bytes, the body's L1 address / 64 above.
     constexpr uint32_t kMessagesOutBodyShift = 16;
@@ -965,6 +971,7 @@ namespace km {
             );
         };
         bool idle_shown = false, busy = true, armed = false, queue_turn = false;
+        uint32_t open = 0;  // messages in the packet at the page, not compute's yet
         uint32_t looks = 0;
         uint32_t key[2] = {0, 0};
         uint64_t since = 0, waiting_from = 0, held_from = 0;
@@ -1012,6 +1019,7 @@ namespace km {
             invalidate_l1_cache();  // a fence: the packet before its push
             cb_push_back(kCbMessagesIn, 1);
             pushed++;
+            open = 0;
 #if defined(KM_MESSAGE_HANDLERS)
             if (!message_loads(reader, page)) {
                 where = kWhereMessagesLoad;
@@ -1048,7 +1056,24 @@ namespace km {
             held_from = 0;
             const uint32_t page = get_write_ptr(kCbMessagesIn);
             volatile tt_l1_ptr uint32_t* addresses = l1(page + kMessagesAddresses);
-            given[pushed % kMessagesPackets].count = 0;
+            const uint32_t packet = (
+                messages_arguments.body_bytes != 0 ? KM_MBODY_PACKET() : kMessagesPacket
+            );
+            if (open == 0) {
+                given[pushed % kMessagesPackets].count = 0;
+            } else {  // compute's when it is full, or compute has none, or a source
+                      // that fills a packet of its own has something
+                bool own = arrived() != 0 || direct_arrived() != 0;
+#if defined(KM_MESSAGES_FETCH)
+                own = own || fetches.ready() != 0;
+#endif
+                if (open == packet || pushed == left || own) {
+                    if (!push(page, open)) {
+                        break;
+                    }
+                    continue;
+                }
+            }
 #if defined(KM_MESSAGES_FETCH)
             // Landed pages and the messages take turns while both are here.
             if (fetches.ready() != 0 && !fetches.gave_pages) {
@@ -1073,6 +1098,9 @@ namespace km {
                     continue;  // a message is looked for more often than the end
                 }
                 slots.settle(reader);
+                if (open != 0) {
+                    continue;  // the packet goes to compute before the end
+                }
 #if defined(KM_MESSAGES_FETCH)
                 if (!fetches.quiet()) {
                     armed = false;
@@ -1267,21 +1295,23 @@ namespace km {
                 }
                 continue;
             }
-            const uint32_t packet = (
-                messages_arguments.body_bytes != 0 ? KM_MBODY_PACKET() : kMessagesPacket
-            );
             // The slots and the queue take turns while both have messages.
             queue_turn = *queued != head && !queue_turn;
             if (!queue_turn) {
                 Given& now = given[pushed % kMessagesPackets];
-                now.count = slots.take(addresses, now.senders, packet);
-                if (now.count != 0 && !push(page, now.count)) {
+                const uint32_t taken = (
+                    slots.take(addresses + open, now.senders + now.count, packet - open)
+                );
+                now.count += taken;
+                open += taken;
+                if (!KM_MFULL() && open != 0 && !push(page, open)) {
                     break;
                 }
                 continue;
             }
-            const uint32_t behind = *queued - head;
-            const uint32_t batch = behind < packet ? behind : packet;
+            const uint32_t behind = *queued - head, room = packet - open;
+            const uint32_t batch = behind < room ? behind : room;
+            const uint32_t lines = page + kMessagesLines + open * message_bytes;
             KM_MSTAMP(const uint32_t read_at = wall());
             for (uint32_t i = 0; i < batch;) {
                 const uint32_t position = (head + i) & (messages_arguments.cap - 1);
@@ -1293,7 +1323,7 @@ namespace km {
                         messages_page(arguments.me, position, messages_arguments.cap),
                         in_page * message_bytes
                     ),
-                    page + kMessagesLines + i * message_bytes,
+                    lines + i * message_bytes,
                     chunk * message_bytes
                 );
                 i += chunk;
@@ -1311,12 +1341,10 @@ namespace km {
             // The prefix of valid marks: a message's is written once it has landed.
             while (
                 valid < batch &&
-                (
-                    l1(page + kMessagesLines + valid * message_bytes)[0] &
-                    kMessagesMarkMask
-                ) == marks(valid)
+                (l1(lines + valid * message_bytes)[0] & kMessagesMarkMask) ==
+                    marks(valid)
             ) {
-                addresses[valid] = page + kMessagesLines + valid * message_bytes;
+                addresses[open + valid] = lines + valid * message_bytes;
                 valid++;
             }
             if (valid == 0) {  // the message at head has not landed yet
@@ -1339,7 +1367,8 @@ namespace km {
                     page + kMessagesLines + kMessagesPacket * message_bytes
                 );
                 for (uint32_t index = 0; index < valid && where == 0; index++) {
-                    const uint32_t bytes = l1(addresses[index])[kMessagesBodyWord];
+                    const uint32_t place = open + index;
+                    const uint32_t bytes = l1(addresses[place])[kMessagesBodyWord];
                     if (bytes > messages_arguments.body_bytes) {
                         where = kWhereMessagesBody;
                     } else if (bytes != 0) {
@@ -1347,7 +1376,7 @@ namespace km {
                             body_addresses.get_noc_addr(messages_body_page(
                                 arguments.me, head + index, messages_arguments.cap
                             )),
-                            bodies + index * messages_arguments.body_bytes,
+                            bodies + place * messages_arguments.body_bytes,
                             messages_body_lines(bytes)
                         );
                     }
@@ -1363,7 +1392,8 @@ namespace km {
                 }
                 invalidate_l1_cache();
             }
-            if (!push(page, valid)) {
+            open += valid;
+            if (!KM_MFULL() && !push(page, open)) {
                 break;
             }
             head += valid;
