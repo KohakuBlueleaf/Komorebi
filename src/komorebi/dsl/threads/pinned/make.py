@@ -15,12 +15,13 @@ from komorebi.dsl.program import constants_given
 from komorebi.dsl.threads import report as reports
 from komorebi.dsl.threads.cut import cut_owner
 from komorebi.dsl.threads.front import NAME_OF, Tiles
+from komorebi.dsl.threads.making.running import spans_of
 from komorebi.dsl.threads.owner import Owner, km_name
 from komorebi.dsl.threads.pinned.order import order
 from komorebi.dsl.threads.pinned.place import RING, Placed
 from komorebi.dsl.threads.pinned.record import Tensor, record, recording
 from komorebi.dsl.threads.pinned.source import Source, field, rounded
-from komorebi.dsl.threads.program import read, spans_of
+from komorebi.dsl.threads.program import read
 from komorebi.errors import ProgramError
 
 SPARE = 96 * 1024  # of a core's L1, left for its lists and small buffers

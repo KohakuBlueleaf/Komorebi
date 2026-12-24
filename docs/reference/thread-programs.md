@@ -201,6 +201,19 @@ later run costs one or two milliseconds beside its own time. Another program's r
 load, a new tensor and a write of a matrix unload it, and the next run loads it again.
 Threads run on one card.
 
+**Without a card** the same class runs on the host: `Lookup.on_host(...)` takes the
+make's keywords without a session and gives a program with the same `run`, states and
+errors. It is the C++ a core would run, for `ranks` ranks (default 8) in one process,
+their messages in an order that `seed=` changes. It has no times of a card, no `busy` and
+no `batch`. A batch method's products need a core: derive a class that writes the method
+as a plain one, a question to its answer. Building it takes g++ or clang++.
+
+```python
+program = Lookup.on_host(table=table, values=values)
+program.run(Lookup.query, 10000, 43)
+totals = program.totals.read()
+```
+
 | Keyword of the make | What it is |
 |---|---|
 | a state's name | its values; a home not given starts at 0 |
@@ -224,7 +237,10 @@ held objects, which are never copied; its core goes on with other threads. A thr
 waits, asks or holds an object starts when a frame is free; one that comes to a core by a
 `go` and waits there must find one, or the run ends saying so. More frames fill a core's
 time ([self-play](../../examples/35_threads/README.md#measured): 42 % busy with one game
-a core, 84 % with eight) and cost L1.
+a core, 84 % with eight) and cost L1: every core sets aside `frames` times the largest
+frame, a held object's fields included, whether it runs such a thread or not. A held
+object may be as large as the L1 allows, about 1.2 MB with one frame and no other state
+(1,240 KiB runs, 1,300 KiB is refused).
 
 A value sent and the `wait` for it meet on the receiver's rank, whichever is there first;
 values of one thread to another arrive in the order they were sent. When every core is
