@@ -168,7 +168,9 @@ A thread is **pinned** when it has no `go` and no `ask`, and its sends and waits
 threads of its own method by its index, constants and loops: one thread a rank, thread j
 on rank j. Every other thread is **moving**; the report says which line makes it so.
 
-A pinned thread that reads tensors is a [regular thread](#regular-threads).
+A pinned thread that reads tensors is a [regular thread](#regular-threads); a class whose
+threads work on tiles and never `go` or `ask` runs as [pinned threads of
+tiles](#pinned-threads-of-tiles).
 
 ## Making and running it
 
@@ -200,8 +202,8 @@ questions a batch method had together, on average. A state is an attribute: `rea
 A moving thread runs on its core's pack CPU, compiled from its lines: a `go` to a core's
 own index costs a test, one to another core a message of 64 to 256 bytes. Thread i starts
 on rank i mod the ranks its method has, as soon as that rank may send, and
-`km.ask(self.f[i], x)` runs f on rank i mod f's. Threads that work on tiles have a report
-but are not lowered yet. A class has one batch method.
+`km.ask(self.f[i], x)` runs f on rank i mod f's. Moving threads that work on tiles have
+a report but are not lowered yet. A class has one batch method.
 
 A thread at a `wait` or an `ask` keeps its state in a **frame** of its core's L1, with its
 held objects, which are never copied; its core goes on with other threads. A thread that
@@ -231,6 +233,48 @@ A thread's words and functions are Python's: arithmetic, comparisons, `and`, `or
 `a if c else b`, `min`, `max`, `abs`, `int`, `float`, `len`, `math.sqrt`, `floor`, `exp`,
 `log`, `sin` and `cos`, and calls of Python functions with typed parameters and a typed
 result (`def mix(x: km.u32) -> km.u32`).
+
+## Pinned threads of tiles
+
+A class whose threads never `go` or `ask`, with a state of `km.Tiles` or a `km.Tensor`
+argument, keeps every thread on its core from its start to its end: thread i of each
+method on rank i mod the ranks. Its make and run are the ones above
+([product.py](../../examples/35_threads/product.py),
+[tile.py](../../examples/35_threads/tile.py)):
+
+```python
+program = Screen(session, ranks=12, rays=rays, paint=paint)
+event = program.run([Screen.tile, Screen.shadow], 64)
+picture = program.display.read()  # [64, 1, 32, 32]
+```
+
+Which lines such a thread runs, and whom it meets, follows from its index, its arguments
+and the class's constants. So `run` goes through each thread's lines once on the host,
+with Python's own numbers, tests and loops, and gives every core the list of its tile
+work: mover A its reads and arrivals, compute its steps, mover B its sends and writes.
+
+- A core runs its threads in turn, each until it stands at a `wait` nobody has answered;
+  its values stay in L1 meanwhile. A value sent to a thread of the same core is not
+  moved; one to another core is written into its own place there, then a word that says
+  so.
+- `part += self.times(xb, wb)` adds a product of blocks, `part += value` a value; any
+  other arithmetic, and `km.sqrt` and its like, is a tile function of the tiles it names.
+- `km.Stream(x.tiles[r0:r1, c0:c1], block=n)` gives the tiles of a tensor argument: the
+  columns of one row, or whole rows.
+- A state is `km.Tiles`, kept in DRAM: float32, `read()` and `write()` as
+  `[count, n, 32, 32]`. An `emit` stores.
+- Values are float32 tiles, 4,096 B each. Threads whose values do not fit a core's L1 at
+  once are refused with their bytes: run fewer at a time, or on more cores.
+
+Refused before a core runs, by the thread and its line: a thread that would wait for a
+value nobody gives (two that wait for each other, or a method that was not started), a
+value nobody waits for, an index past its state (`IndexError`), and a test of a tile's
+value:
+
+```text
+ProgramError: Net: 1 of 2 threads would wait for a value nobody gives: thread 0 of takes
+stands at line 79, km.wait(self.gives[0]), a thread that was not started
+```
 
 ## Regular threads
 

@@ -344,7 +344,7 @@ def test_a_thread_its_data_lead_is_moving(cls, why):
         ("selfplay", ["moving"]),
         ("ask", ["moving"]),
         ("path", ["moving"]),
-        ("tile", ["moving", "moving"]),
+        ("tile", ["pinned", "pinned"]),
         ("product", ["pinned"]),
     ],
 )
