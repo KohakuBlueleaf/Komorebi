@@ -1,5 +1,6 @@
 """Transfers through the host channel on a card (KMR_CARD=1): pages pushed and pulled
-exact without a run and inside one, and a bound the kernel refuses before it writes."""
+exact without a run and inside one, L1 rows of any width too, and a bound the kernel
+refuses before it writes."""
 
 from pathlib import Path
 
@@ -54,10 +55,40 @@ def test_the_kernel_refuses_a_transfer_past_the_region_before_it_writes(session)
     tensor.free()
 
 
-def test_pages_go_both_ways_exact_inside_a_run(session):
-    data, other = pages(3), pages(4)
-    tensor = session.tensor(data, "uint8", "row")
-    program = km.Program(
+def rows(session, words, seed):
+    cores = session.grid[0] * session.grid[1]
+    rng = np.random.default_rng(seed)
+    return rng.integers(0, 1 << 32, (cores, words), np.uint32)
+
+
+def held(session, tensor):
+    """An L1 tensor's rows by the device API, past the channel."""
+    (raw,) = session._read_device([tensor], 0, None)
+    return raw.copy().view(np.uint32)
+
+
+WIDTHS = 450, 452, 454, 456, 554, 1164, 1166, 512  # words: not all in whole 64 B
+
+
+def test_l1_rows_of_any_width_go_both_ways_exact(session):
+    data = [rows(session, words, words) for words in WIDTHS]
+    kept = [session.tensor(each, "uint32", shard_grid=session.grid) for each in data]
+    for tensor, each in zip(kept, data):
+        assert np.array_equal(held(session, tensor), each)
+        assert np.array_equal(tensor.read(), each)
+    run = session.load(mapcollect())
+    again = [rows(session, words, words + 1) for words in WIDTHS]
+    for tensor, each in zip(kept, again):
+        session.write(tensor, each.view(np.uint8))
+        assert np.array_equal(session.read(tensor)[0].copy().view(np.uint32), each)
+    run.stop()
+    for tensor, each in zip(kept, again):
+        assert np.array_equal(held(session, tensor), each)
+        tensor.free()
+
+
+def mapcollect():
+    return km.Program(
         "mapcollect",
         kernels=KERNELS,
         buffers=[
@@ -68,7 +99,12 @@ def test_pages_go_both_ways_exact_inside_a_run(session):
         compute={"math_fidelity": "HiFi4", "fp32_dest_acc_en": True},
         handlers=KERNELS / "mapcollect.h",
     )
-    run = session.load(program)
+
+
+def test_pages_go_both_ways_exact_inside_a_run(session):
+    data, other = pages(3), pages(4)
+    tensor = session.tensor(data, "uint8", "row")
+    run = session.load(mapcollect())
     run.wait(run.submit(0, (0, 8)))
     assert np.array_equal(session.read(tensor)[0], data)
     session.write(tensor, other[:10], first=20)
