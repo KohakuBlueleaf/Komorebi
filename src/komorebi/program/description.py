@@ -674,6 +674,7 @@ class Dynamic:
     stamps: bool = False
     hold_links: bool = False
     body_packet: int = 4
+    full_packets: bool = False
     fetch_pages: int = 0
     fetch_bytes: int = 4096
 
@@ -890,6 +891,8 @@ class Dynamic:
         options = [("KM_MESSAGES_STAMPS", "1")] if self.stamps else []
         if self.body_packet != messages_header()[0]["kMessagesBodyPacket"]:
             options += [("KM_MESSAGES_BODY_PACKET", str(self.body_packet))]
+        if self.full_packets:
+            options.append(("KM_MESSAGES_FULL", "1"))
         if self.fetch_pages:
             options += [
                 ("KM_MESSAGES_FETCH", str(self.fetch_pages)),

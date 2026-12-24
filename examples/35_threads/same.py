@@ -155,15 +155,7 @@ def measured(session, name, cores, args):
     program = made(session, K=k, cores=cores, fidelity=args.fidelity, **tensors)
     if args.report:
         print(program.report())
-    loaded, times = session.load(program.lowered, deadline=5.0), []
-    for _ in range(args.repeat):
-        event = loaded.wait(
-            loaded.submit(program.handler, program.group, args=program.arguments)
-        )
-        if event.kind != "done":
-            raise SystemExit(f"{name}: {event}")
-        times.append(event.microseconds)
-    loaded.stop()
+    times = [program.run().microseconds for _ in range(args.repeat)]
     got = tensors["y"].read()[: y.shape[0], : y.shape[1]].astype(np.float64)
     error = np.sqrt(((got - y) ** 2).mean() / (y**2).mean())
     shape = program.plan.shape

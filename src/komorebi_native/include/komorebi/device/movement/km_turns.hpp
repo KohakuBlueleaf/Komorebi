@@ -17,7 +17,10 @@ namespace km {
     constexpr uint32_t kTurnsBlocks = 20;  // each of its blocks: first read, reads,
     constexpr uint32_t kTurnsBlockWords = 4;  // first copy, copies (words of the plan)
 
-    // A read: a page, then its tile of the block, or its place among the staged rows.
+    // A read: a page, then its tile of the block, or its place among the staged rows
+    // (those come first), then the copies that can be made once it and those before
+    // it have landed.
+    constexpr uint32_t kTurnsReadWords = 3;
     constexpr uint32_t kTurnsStaged = 1u << 31;  // ... | half planes << 16 | row tile
     // A copy, of rows r.. of a tile's face pair: to in rows | rows << 16, then from in
     // rows | the step between two of them << 20. Zeros: no source.
@@ -61,8 +64,12 @@ namespace km {
                 return false;
             }
             const uint32_t ranks = args_.receivers + 1;
+            // until the first block has come nothing else waits for this core's
             const auto work = [&] {
-                make(mover, command, tensor);
+                make(mover, command, tensor, block == 0 ? kFirst : kBeside);
+            };
+            const auto alone = [&] {
+                make(mover, command, tensor, kAlone);
             };
             if (block == 0) {
                 invalidate_l1_cache();  // the plan, as the host wrote it
@@ -89,9 +96,9 @@ namespace km {
                 !waited_for(
                     kWhereBroadcastDone,
                     block,
-                    work,
+                    alone,
                     [&] {
-                        return stage_ == kMade;
+                        return made_whole_;
                     }
                 ) ||
                 !waited_for(
@@ -107,8 +114,8 @@ namespace km {
                 return false;
             } else {
                 next_ = block + ranks;
-                stage_ = kReads;
-                at_ = 0;
+                made_whole_ = false;
+                asked_ = landed_ = ready_ = copied_ = 0;
             }
             cb_reserve_back(args_.cb, args_.pages);
             core_.produce(args_.cb);
@@ -131,8 +138,6 @@ namespace km {
         }
 
     private:
-        enum Stage : uint32_t { kReads, kLanding, kCopies, kSettling, kMade };
-
         // The word by which a rank says its slot is free, beside OUT's VALID and at the
         // same place of its 16 bytes at the caster, as the NoC asks.
         static constexpr uint32_t kFree = 4 * KM_BROADCAST_ARRIVED;
@@ -239,52 +244,80 @@ namespace km {
             return true;
         }
 
-        // A piece of this core's next block: a few reads of DRAM, or a few copies of
-        // staged rows into its tiles.
+        // A piece of this core's next block: a few reads of DRAM, then a few copies of
+        // the rows whose pages have landed into its tiles, `most` at most.
         template <typename Mover, typename Tensor>
         void make(
-            const Mover& mover, const km_command_t& command, const Tensor& tensor
+            const Mover& mover,
+            const km_command_t& command,
+            const Tensor& tensor,
+            uint32_t most
         ) {
-            if (stage_ == kMade || next_ >= plan_[kTurnsCount]) {
+            if (made_whole_ || next_ >= plan_[kTurnsCount]) {
                 return;
             }
             const uint32_t turn = next_ / (args_.receivers + 1);
             const volatile tt_l1_ptr uint32_t*
                 words = (plan_ + kTurnsBlocks + kTurnsBlockWords * turn);
-            if (stage_ == kReads) {
-                const uint32_t last = at_ + 4 < words[1] ? at_ + 4 : words[1];
-                for (; at_ < last; at_++) {
-                    const uint32_t page = plan_[words[0] + 2 * at_];
-                    const uint32_t to = plan_[words[0] + 2 * at_ + 1];
-                    if (to & kTurnsStaged) {
-                        staged(tensor, page, to & ~kTurnsStaged);
+            const uint32_t reads = words[1], copies = words[3];
+            if (asked_ < reads) {
+                const uint32_t last = asked_ + 4 < reads ? asked_ + 4 : reads;
+                for (; asked_ < last; asked_++) {
+                    const volatile tt_l1_ptr uint32_t* read = read_of(words, asked_);
+                    if (read[1] & kTurnsStaged) {
+                        noc_async_read_set_trid(tag(asked_));
+                        staged(tensor, read[0], read[1] & ~kTurnsStaged);
                     } else if (!read_pages(
                         mover,
                         command,
                         tensor,
-                        page,
+                        read[0],
                         1,
-                        made_ + to * tile_bytes_
+                        made_ + read[1] * tile_bytes_
                     )) {
                         ok_ = false;
                         return;
                     }
                 }
-                if (at_ == words[1]) {
-                    stage_ = kLanding;
-                }
-            } else if (stage_ == kCopies) {
-                const uint32_t last = at_ + 4 < words[3] ? at_ + 4 : words[3];
-                for (; at_ < last; at_++) {
-                    copied(plan_[words[2] + 2 * at_], plan_[words[2] + 2 * at_ + 1]);
-                }
-                if (at_ == words[3]) {
-                    stage_ = kSettling;
-                }
-            } else if (ncrisc_noc_reads_flushed(noc_index)) {
-                stage_ = stage_ == kLanding && words[3] != 0 ? kCopies : kMade;
-                at_ = 0;
+                noc_async_read_set_trid(0);
             }
+            for (; landed_ < asked_; landed_++) {
+                const volatile tt_l1_ptr uint32_t* read = read_of(words, landed_);
+                if (read[1] & kTurnsStaged) {
+                    if (!ncrisc_noc_read_with_transaction_id_flushed(
+                        noc_index, tag(landed_)
+                    )) {
+                        break;
+                    }
+                    ready_ = read[2];
+                }
+            }
+            if (landed_ == reads) {
+                ready_ = copies;
+            }
+            const uint32_t last = copied_ + most < ready_ ? copied_ + most : ready_;
+            copy_bytes_ = 0;  // the wait between may have read something else
+            for (; copied_ < last; copied_++) {
+                copied(
+                    plan_[words[2] + 2 * copied_], plan_[words[2] + 2 * copied_ + 1]
+                );
+            }
+            made_whole_ = (
+                asked_ == reads && copied_ == copies &&
+                ncrisc_noc_reads_flushed(noc_index)
+            );
+        }
+
+        const volatile tt_l1_ptr uint32_t* read_of(
+            const volatile tt_l1_ptr uint32_t* words, uint32_t read
+        ) const {
+            return plan_ + words[0] + kTurnsReadWords * read;
+        }
+
+        // The transaction id of a read of staged rows: 0 is every other read's. Two
+        // that share one have both landed when the first is said to have.
+        static uint32_t tag(uint32_t read) {
+            return 1 + read % 15;
         }
 
         // A tile's four faces into the planes of its two half channel tiles, whose
@@ -311,29 +344,37 @@ namespace km {
             const uint32_t to = made_ + (where & 0xFFFFu) * row_bytes_;
             const uint32_t right = kTurnsFace * row_bytes_;
             if (where & kTurnsZeros) {
-                noc_async_read(get_noc_addr(MEM_ZEROS_BASE), to, rows * row_bytes_);
-                noc_async_read(
-                    get_noc_addr(MEM_ZEROS_BASE), to + right, rows * row_bytes_
-                );
+                copied_bytes(MEM_ZEROS_BASE, to, rows * row_bytes_);
+                copied_bytes(MEM_ZEROS_BASE, to + right, rows * row_bytes_);
                 return;
             }
-            const uint32_t source = rows_ + (from & 0xFFFFFu) * row_bytes_;
+            const uint32_t plane = plan_[kTurnsPlane];
             const int32_t step = static_cast<int32_t>(from) >> 20;
             const uint32_t run = step == 1 ? rows : 1;
+            const uint32_t bytes = run * row_bytes_;
+            const int32_t apart = step * static_cast<int32_t>(row_bytes_);
+            uint32_t at = rows_ + (from & 0xFFFFFu) * row_bytes_;
             for (uint32_t row = 0; row < rows; row += run) {
-                const uint32_t at = (
-                    source +
-                    static_cast<int32_t>(row) * step * static_cast<int32_t>(row_bytes_)
-                );
-                const uint32_t bytes = run * row_bytes_;
-                noc_async_read(get_noc_addr(at), to + row * row_bytes_, bytes);
-                noc_async_read(
-                    get_noc_addr(at + plan_[kTurnsPlane]),
-                    to + right + row * row_bytes_,
-                    bytes
-                );
+                const uint32_t left = to + row * row_bytes_;
+                copied_bytes(at, left, bytes);
+                copied_bytes(at + plane, left + right, bytes);
+                at += apart;
             }
         }
+
+        // Bytes of this L1, by its NoC; the core and the length are told once for the
+        // copies of one length that follow each other.
+        void copied_bytes(uint32_t from, uint32_t to, uint32_t bytes) {
+            if (bytes != copy_bytes_) {
+                noc_async_read_one_packet_set_state(get_noc_addr(from), bytes);
+                copy_bytes_ = bytes;
+            }
+            noc_async_read_one_packet_with_state(from, to);
+        }
+
+        // Copies in a piece of work: beside others' casts, before the first of them,
+        // and when the line waits for this core's block.
+        static constexpr uint32_t kBeside = 4, kFirst = 16, kAlone = 32;
 
         const volatile tt_l1_ptr uint32_t* plan_;
         const uint32_t made_;
@@ -341,8 +382,11 @@ namespace km {
         uint32_t tile_bytes_ = 0;
         uint32_t row_bytes_ = 0;
         uint32_t next_ = 0;  // the block this core casts next
-        uint32_t at_ = 0;    // reads or copies of it done
-        Stage stage_ = kReads;
+        // of that block: reads asked for and landed, copies whose rows are here and
+        // made
+        uint32_t asked_ = 0, landed_ = 0, ready_ = 0, copied_ = 0;
+        bool made_whole_ = false;
+        uint32_t copy_bytes_ = 0;  // the length the read registers hold
     };
 
 }  // namespace km

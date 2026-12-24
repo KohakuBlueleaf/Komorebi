@@ -4,6 +4,7 @@ python projects/selfplay/othello.py NETWORK.npz"""
 
 import argparse
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -29,6 +30,7 @@ ZERO = 1 << 15  # a signed number x is kept as ZERO + x, a word
 UNVISITED = ONE // 5
 EXPLORE = 589824  # (1.5 * 2^9)^2: PUCT's constant is 1.5
 MOST_EXPLORED = 7281  # visits whose product with it is a word
+PAGES = 16  # of 64 bytes, a game's record at most
 SAMPLED = 16  # plies drawn in proportion to visits
 
 
@@ -211,6 +213,10 @@ class Tree:
     plies: km.u32
     answers: km.u32
     noise: km.u32  # whether the root's priors get some
+    page: km.Words[16]  # the record's last 64 bytes
+    noted: km.u32  # its bytes so far
+    cut: km.u32  # moves whose search stopped for want of room
+    chosen: km.u32  # the root's edge to play
 
     def __init__(self, game: km.u32):
         self.random = 2 * game + 1
@@ -427,9 +433,26 @@ class Tree:
         else:
             self.begin(play(self.position(0), move))
 
+    def decide(self, simulations: km.u32) -> km.u32:
+        """Chooses the root's edge to play; returns the bytes of the turn's record."""
+        self.cut += self.seen[0] & LOW < simulations
+        self.chosen = self.choose()
+        return 1 + (self.edges[0] >> 8 & 0xFF)
+
+    def note(self, at: km.u32) -> km.u32:
+        """Adds the turn's byte `at` to the record; returns the page this fills, or
+        PAGES."""
+        first = self.edges[0] >> 16
+        byte = self.tried[first + at - 1] & LOW if at else self.chosen - first
+        word = self.noted // 4 % 16
+        shift = self.noted % 4 * 8
+        self.page[word] = byte << shift | (self.page[word] if shift else 0)
+        self.noted += 1
+        return PAGES if self.noted % 64 else min(self.noted // 64 - 1, PAGES)
+
     def play(self):
-        """Plays the search's move, and the other player's pass when it must."""
-        edge = self.choose()
+        """Plays the chosen edge's move, and the other player's pass when it must."""
+        edge = self.chosen
         move = self.worth[edge] >> 16
         self.plies += 1
         self.go_on(edge, move)
@@ -507,9 +530,13 @@ def relu(x):
 class Othello(km.Program):
     SIMULATIONS = km.constant(128)  # visits a root gets before its move
     TREES = km.constant(64)  # threads of a run at most
-    results: km.Home[km.Words[3], TREES]  # a game's plies, questions, discs
+    RECORDS = km.constant(1024)  # PAGES of each
+    # a game's plies, questions, discs, bytes of its record, searches cut short
+    results: km.Home[km.Words[5], TREES]
+    # a turn's bytes: which legal move was played, then the visits of each
+    record: km.Home[km.Words[16], RECORDS]
 
-    positions: km.Everywhere[km.Words[4], TREES]  # what each tree of `think` searches
+    positions: km.Home[km.Words[4], TREES]  # what each tree of `think` searches
     votes: km.Home[km.u32, 64] = km.home(merge=km.add)  # a move's visits, every tree's
     thoughts: km.Home[km.Words[4], TREES]  # a tree's move, its visits, all, outlook
 
@@ -534,10 +561,11 @@ class Othello(km.Program):
         return layer(third, self.w4, self.b4)
 
     @km.thread
-    def game(self, number: km.u32):
-        """A whole game against itself."""
+    def game(self, number: km.u32, seed: km.u32):
+        """A whole game against itself, and its record."""
         tree: km.Held[Tree] = Tree(number)
         tree.noise = 1
+        tree.random = step((seed + 2 * number) * 2654435769 & WORD | 1)
         while not tree.over:
             while tree.searching(self.SIMULATIONS):
                 if tree.select():
@@ -545,19 +573,27 @@ class Othello(km.Program):
                     where = number + tree.answers
                     answer: km.Floats[61] = km.ask(self.evaluate[where], position)
                     tree.expand(answer)
+            for at in range(tree.decide(self.SIMULATIONS)):
+                page = tree.note(at)
+                if page < PAGES:
+                    km.emit(self.record[PAGES * number + page], tree.page)
             tree.play()
+        if tree.noted < 64 * PAGES:
+            km.emit(self.record[PAGES * number + tree.noted // 64], tree.page)
         km.emit(
-            self.results[number], km.Words[3](tree.plies, tree.answers, tree.discs())
+            self.results[number],
+            km.Words[5](tree.plies, tree.answers, tree.discs(), tree.noted, tree.cut),
         )
 
     @km.thread
     def think(self, number: km.u32, simulations: km.u32, seed: km.u32):
         """The search of one position; seed 0: without noise. Its visits go to the
         votes, which are of use when every tree has the same position."""
+        km.go(self.positions[number])
+        start: km.Words[4] = self.positions[number]
         tree: km.Held[Tree] = Tree(number)
         tree.noise = seed != 0
         tree.random = step((seed + 2 * number) * 2654435769 & WORD | 1)
-        start: km.Words[4] = self.positions[number]
         tree.begin(start)
         while tree.searching(simulations):
             if tree.select():
@@ -589,7 +625,7 @@ def weights(network):
     }
 
 
-def make(session, network, servers=40, frames=8, **constants):
+def make(session, network, servers=24, frames=8, **constants):
     """The program with a saved network on `servers` cores; every other one but the two
     that count messages keeps `frames` trees. Its `searching` is how many
     those are, its `trees` how many they keep."""
@@ -600,14 +636,38 @@ def make(session, network, servers=40, frames=8, **constants):
         session,
         ranks=ranks,
         frames=frames,
-        place={"evaluate": range(searching, ranks)},
+        place={
+            "evaluate": range(searching, ranks),
+            "positions": [number % searching for number in range(trees)],
+        },
         TREES=trees,
-        positions=np.zeros((trees, 4), np.uint32),
+        RECORDS=PAGES * trees,
         **weights(network),
         **constants,
     )
     program.searching, program.trees = searching, trees
     return program
+
+
+def put(program, network):
+    """Gives a made program other weights."""
+    for name, values in weights(network).items():
+        getattr(program, name).write(values)
+
+
+def play_games(program, games, seed):
+    """`games` whole games of self-play or a few more, `program.trees` a run: the runs'
+    events, each game's results and record (Othello.results, .record), and the seconds
+    of reading."""
+    events, results, records, reading = [], [], [], 0
+    for first in range(0, games, program.trees):
+        event = program.run(Othello.game, program.trees, 1 + seed + 2 * first)
+        events.append(event)
+        began = time.perf_counter()
+        results.append(program.results.read())
+        records.append(program.record.read().reshape(program.trees, -1))
+        reading += time.perf_counter() - began
+    return events, np.concatenate(results), np.concatenate(records), reading
 
 
 def think(program, positions, simulations, seed=0):
@@ -624,27 +684,38 @@ def think(program, positions, simulations, seed=0):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("network", help="a network of train/run.py --size large")
-    parser.add_argument("--servers", type=int, default=40, help="cores with a network")
-    parser.add_argument("--frames", type=int, default=8, help="games a core at once")
-    parser.add_argument("--simulations", type=int, default=128)
+    parser.add_argument("--servers", type=int, default=24, help="cores with a network")
+    parser.add_argument("--games", type=int, help="at least (default: one run)")
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--out", help="a file for the games, as train/loop.py reads it")
     args = parser.parse_args()
+    started, began = time.time(), time.perf_counter()
     with km.Session() as session:
-        program = make(
-            session,
-            args.network,
-            args.servers,
-            args.frames,
-            SIMULATIONS=args.simulations,
+        program = make(session, args.network, args.servers)
+        made = time.perf_counter()
+        events, results, records, reading = play_games(
+            program, args.games or program.trees, args.seed
         )
-        event = program.run(Othello.game, program.trees)
-        plies, answers, _ = program.results.read().astype(np.int64).T
-    busy, searching = program.busy, program.searching
+        ended = time.perf_counter()
+        busy, together = program.busy, program.batch
+    seconds = {
+        "open": made - began,
+        "play": sum(event.microseconds for event in events) / 1e6,
+        "read": reading,
+    }
+    seconds["runs"] = ended - made - seconds["play"] - reading
+    if args.out:
+        np.savez(args.out, results=results, records=records, started=started, **seconds)
+    plies, answers, _, noted, cut = results.astype(np.int64).T
+    searching = program.searching
     print(
-        f"{len(plies)} games of {plies.mean():.1f} moves by {searching} cores and "
-        f"{args.servers} with the network: {event.microseconds / 1000:,.1f} ms, "
-        f"{answers.sum() / event.microseconds:.2f} M questions a second, "
-        f"{program.batch:.1f} of 32 together; busy {100 * busy[:searching].mean():.0f} "
-        f"% and {100 * busy[searching:].mean():.0f} %"
+        f"{len(plies):,} games of {plies.mean():.1f} moves in {len(events)} runs by "
+        f"{searching} cores and {args.servers} with the network: "
+        f"{answers.sum() / seconds['play'] / 1e6:.2f} M questions a second, "
+        f"{together:.1f} of 32 together; busy {100 * busy[:searching].mean():.0f} % "
+        f"and {100 * busy[searching:].mean():.0f} %; {cut.sum()} searches cut short; "
+        f"records of {noted.mean():.0f} bytes, {noted.max()} at most; seconds: "
+        + ", ".join(f"{name} {spent:.2f}" for name, spent in seconds.items())
     )
 
 

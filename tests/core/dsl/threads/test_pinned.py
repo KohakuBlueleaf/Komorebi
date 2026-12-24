@@ -22,7 +22,7 @@ def lists_of(cls, starts, ranks, *args):
             for name, count in starts.items()
             for number in range(count)
         }
-    return order(owner, steps, ranks)
+    return order(owner, steps, lambda thread: thread[1] % ranks)
 
 
 class Tree(km.Program):
@@ -44,10 +44,12 @@ class Tree(km.Program):
         km.emit(self.out[0], part)
 
 
+@pytest.mark.parametrize("direct", [True, False])
 @pytest.mark.parametrize("ranks", [1, 3, 16])
-def test_values_held_at_once_share_no_slot(ranks):
+def test_values_held_at_once_share_no_slot(ranks, direct):
     lists = lists_of(Tree, {"add": 16}, ranks, 16)
-    placed = Placed(lists, ranks, {"paint": "float32", "out": "float32"})
+    dtypes = {"paint": "float32", "out": "float32"}
+    placed = Placed(lists, lambda thread: thread[1] % ranks, dtypes, direct)
     assert placed.sent == sum((j - (j & -j)) % ranks != j % ranks for j in range(1, 16))
     for rank, steps in lists.items():
         core, lives = placed.cores[rank], {}
@@ -58,7 +60,9 @@ def test_values_held_at_once_share_no_slot(ranks):
                 lives[id(step.out)] = [at, at, step.out.count]
             for value in step.takes:
                 if isinstance(value, Value):
-                    lives[id(root(value))][1] = at
+                    left = direct and step.kind in ("send", "emit")
+                    life = lives[id(root(value))]
+                    life[1] = max(life[1], len(steps) if left else at)
         held = [(core.slots[key], *life) for key, life in lives.items()]
         for n, (slot, first, last, count) in enumerate(held):
             for other, start, end, tiles in held[:n]:

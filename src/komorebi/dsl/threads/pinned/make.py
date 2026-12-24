@@ -15,11 +15,13 @@ from komorebi.dsl.program import constants_given
 from komorebi.dsl.threads import report as reports
 from komorebi.dsl.threads.cut import cut_owner
 from komorebi.dsl.threads.front import NAME_OF, Tiles
+from komorebi.dsl.threads.making.running import spans_of
 from komorebi.dsl.threads.owner import Owner, km_name
 from komorebi.dsl.threads.pinned.order import order
-from komorebi.dsl.threads.pinned.place import Placed
+from komorebi.dsl.threads.pinned.place import RING, Placed
 from komorebi.dsl.threads.pinned.record import Tensor, record, recording
-from komorebi.dsl.threads.pinned.source import Source, rounded
+from komorebi.dsl.threads.pinned.source import Source, field, rounded
+from komorebi.dsl.threads.program import read
 from komorebi.errors import ProgramError
 
 SPARE = 96 * 1024  # of a core's L1, left for its lists and small buffers
@@ -34,6 +36,7 @@ def prepare(cls):
         return False
     cls.__init__ = make
     cls.run = run
+    cls.rank_of = rank_of
     cls.report = classmethod(lambda cls: report(cut_owner(Owner(cls))))
     return True
 
@@ -81,13 +84,15 @@ class State:
         self.session.write(self.tensor, raw.reshape(self.tensor.pages, -1))
 
     def read(self):
-        rows = self.tensor.read().reshape(self.count, 32, self.tiles, 32)
+        rows = read(self.session, self.tensor)
+        rows = rows.reshape(self.count, 32, self.tiles, 32)
         return rows.transpose(0, 2, 1, 3)
 
 
-def make(self, session, ranks=None, deadline=30.0, log=None, **given):
+def make(self, session, ranks=None, place=None, deadline=30.0, log=None, **given):
     """Makes the class for `ranks` cores of `session` (default: every one), `given` its
-    constants and states by name; `deadline`: seconds a run may take."""
+    constants and states by name; `place`: {method: the range of ranks its threads run
+    on}; `deadline`: seconds a run may take."""
     cls = type(self)
     constants, values = constants_given(cls, {}, given)
     self.owner = owner = Owner(cls, constants)
@@ -98,6 +103,13 @@ def make(self, session, ranks=None, deadline=30.0, log=None, **given):
             f"{cls.__name__}: ranks={ranks}; the session has {session.ranks}"
         )
     self.methods, self.made = cut_owner(owner), {}
+    place = dict(place or {})
+    self.spans = spans_of(owner, self.ranks, place)
+    if place:
+        raise ProgramError(
+            f"{cls.__name__}: place of {', '.join(place)}: a state of tiles is in "
+            f"DRAM; place the threads, {', '.join(self.methods)}"
+        )
     unknown = [name for name in values if name not in owner.placed]
     if unknown:
         raise ProgramError(
@@ -129,6 +141,12 @@ def make(self, session, ranks=None, deadline=30.0, log=None, **given):
     self.report = lambda: made_report(self)
 
 
+def rank_of(self, thread):
+    """The rank thread (method, number) runs on: its number mod its method's ranks."""
+    span = self.spans.get(thread[0], range(self.ranks))
+    return span[thread[1] % len(span)]
+
+
 def run(self, threads, count, *args):
     """Runs threads 0 to count - 1 of a thread method, or of each of a list of them, all
     with `args`, to their end; returns the run's event (`.microseconds`)."""
@@ -144,7 +162,7 @@ def run(self, threads, count, *args):
     if key not in self.made:
         self.made[key] = Run(self, names, count, args)
     self.last = made = self.made[key]
-    loaded = self.session.load(made.lowered, deadline=self.deadline)
+    loaded, _ = self.session.load_kept(made.lowered, deadline=self.deadline)
     mark = secrets.randbits(31) + 1  # no flag of a run before says this one's
     event = loaded.wait(
         loaded.submit(
@@ -154,9 +172,10 @@ def run(self, threads, count, *args):
             exclusive=True,
         )
     )
-    loaded.stop()
     if event.kind != "done":
+        loaded.stop()
         raise ProgramError(f"{type(self).__name__}: {event}")
+    self.session.keep(loaded)
     return event
 
 
@@ -174,16 +193,16 @@ class Run:
                 for number in range(count):
                     steps[name, number] = record(owner, thread, number, given)
         dtypes = {name: tensor.dtype for name, tensor in tensors.items()}
-        lists = order(owner, steps, program.ranks)
-        self.threads, self.placed = len(steps), Placed(lists, program.ranks, dtypes)
-        placed = self.placed
+        lists = order(owner, steps, program.rank_of)
+        self.threads = len(steps)
+        for direct in (True, False):  # a value's slots kept until it left, or a copy
+            self.placed = placed = Placed(lists, program.rank_of, dtypes, direct)
+            room = self.room(session)
+            if self.slots * TILE <= room:
+                break
         used = [name for name, _ in placed.sources] + placed.sinks
         used = [name for name in tensors if name in used]
         self.tensors = tuple(tensors[name] for name in used)
-        self.slots = max(core.most for core in placed.cores.values())
-        self.slots = max(self.slots, 1)
-        rings = 4 * sum(ring.tiles for ring in placed.rings) * TILE
-        room = session.l1()[1] - SPARE - rings - 2 * placed.most_out * TILE
         if self.slots * TILE > room:
             raise ProgramError(
                 f"{owner.cls.__name__}: {count} threads on {program.ranks} cores hold "
@@ -207,9 +226,16 @@ class Run:
         self.lowered = space[source.name](
             session=session,
             log=program.log or (lambda line: None),
-            **dict(zip(used, self.tensors)),
+            **dict(zip(map(field, used), self.tensors)),
         )
         self.folder = folder
+
+    def room(self, session):
+        """The bytes of a core's L1 left for values, `slots` tiles of them."""
+        placed = self.placed
+        self.slots = max(1, *(core.most for core in placed.cores.values()))
+        rings = RING * sum(ring.tiles for ring in placed.rings) * TILE
+        return session.l1()[1] - SPARE - rings - 2 * placed.most_out * TILE
 
 
 def arguments(thread, args, tensors):
