@@ -66,3 +66,16 @@ threads a rank, and 91 % with 34. The class form gives 78.7, 86.1, 87.9 and 93.6
 | 34 threads, a move after every page (`--steps 400 --moves 1`) | exact; 62 M pages a second |
 | 16 threads, 1 slot (`--steps 400 --slots 1`) | exact; 83 M pages a second: one slot is about a thread alone |
 | pages past the table's end (`--past-end`) | the run given up: `fetch (page 37056: past its tensor's last page)` |
+
+A program that asks for no page builds the kernels it built before, byte for byte
+(examples 05, 14, 20, 23 and 24, and the two-card forms of 05, 23 and 24). Their times
+on one card before and after, two rounds in turn, every run exact:
+
+| Example | Before | After |
+|---|---|---|
+| 05, 10^6 forwards, the median of 10 runs | 12.30, 12.28 ms | 12.29, 12.26 ms |
+| 14, 1,013,360 messages, of 10 | 11.18, 11.14 ms | 11.14, 11.17 ms |
+| 20, the same as parts, of 10 | 11.12, 11.10 ms | 11.07, 11.12 ms |
+| 23, a hop of 12 cores without a body, of 3 | 2.08, 2.08 µs | 2.08, 2.08 µs |
+| 23, a hop with 4 KiB changed, of 3 | 7.18, 7.19 µs | 7.18, 7.19 µs |
+| 24, 12 cores and 4 X280 ranks, one run, on the host's clock | 14.7, 22.1 ms | 14.5, 15.4 ms |
