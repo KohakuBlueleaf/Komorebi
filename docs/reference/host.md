@@ -756,6 +756,9 @@ What still goes through the device API, and why: a read of less than 80 KiB with
 a run, because a launch costs more than the device API's read; and an L1 tensor in a
 run where one of its cores holds no program, because no core would serve its page.
 
+An L1 tensor's pages may be any whole 16 B; in the region each starts on a 64 B line,
+because a read over PCIe keeps the low 6 bits of its address.
+
 Every offset is checked twice before anything moves: on the host (`km.ChannelError`)
 and in the kernel, against the region and the core's L1; an L1 tensor's page must also
 lie above the firmware's part of L1 and apart from the core's word slot (that floor is
