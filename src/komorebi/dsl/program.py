@@ -1733,7 +1733,8 @@ def summary(compiled, folder, files, l1):
             f"{b.name} {size} B ({b.dtype}, {b.what})" for size, b in sizes[:4]
         )
         raise Unfit(
-            f"{compiled.name}: its buffers take {total} B, {l1} B left: "
+            f"{compiled.name}: its buffers take {total} B, {l1} B left, "
+            f"{total - l1} B too many: "
             f"give smaller blocks in the plan, or smaller fields; the largest: "
             f"{largest}"
         )

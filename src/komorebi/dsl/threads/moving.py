@@ -42,6 +42,13 @@ def lowers(thread):
     return None not in typed and not any(isinstance(kind, Tiles) for kind in kinds)
 
 
+def taken(kind, name, value):
+    """The C++ line that names a value a word sends: a variable itself, which stays as
+    it is while the word runs, or what an expression gives."""
+    by = "&" if value.isidentifier() else ""
+    return f"const {kind.cxx}{by} {name} = {value};"
+
+
 class Moving:
     """A class's moving threads lowered, for any number of ranks: `entries`, the sites
     of the lines the card may stop at, the words of the longest message and of a frame.
@@ -564,7 +571,7 @@ class ThreadLines(Lines):
         )
         self.opened(
             f"const uint32_t {at} = {self.index_of(node, word)};",
-            f"const {kind.cxx} {value} = {given};",
+            taken(kind, value, given),
             f"const uint32_t {to} = {cxx(word.name)}.owner({at}, km_t.rank());",
             f"if ({to} == km_t.rank()) {{",
             f"    merge_{word.name}({at}, {value});",
@@ -641,7 +648,7 @@ class ThreadLines(Lines):
             what = f"what {word.name} takes"
             text = self.fit(self.value(argument), kind, argument, what)
             given.append((self.temporary(), kind))
-            self.put(f"const {kind.cxx} {given[-1][0]} = {text};")
+            self.put(taken(kind, given[-1][0], text))
         if local is not None:
             answer = f"{local}({', '.join(name for name, _ in given)})"
             self.put(f"if ({to} == km_t.rank()) {{")
@@ -677,7 +684,7 @@ class ThreadLines(Lines):
         given = self.fit(self.value(word.values[0]), kind, s, "the value")
         self.opened(
             f"const uint32_t {at} = {self.word(word.index, 'an index')};",
-            f"const {kind.cxx} {value} = {given};",
+            taken(kind, value, given),
             f"const uint32_t {to} = home_{word.name}({at});",
             f"if ({to} == km_t.rank()) {{",
             f"    km_t.deliver({pair}, {at}, {self.own_index()}, {value});",

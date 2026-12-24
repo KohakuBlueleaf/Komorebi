@@ -2048,6 +2048,12 @@ def mlp(self, x: km.Tensor, w2: km.Tensor, y: km.Tensor, rows: int):
         y.pages(row * N, N).write(out)
 ```
 
+A product wider than DST's 8 tiles is made a window of columns at a time, a and b ints
+the build knows: `out += f(self.h, self.w[:, a:b])` takes those columns of self.w, and
+`self.y[:, a:b].write(g(out))` packs them into a field, its windows in order.
+`out = self.b[:, a:b]` in place of the zeros starts the sums from a filled field of one
+row of tiles.
+
 Refused at the line: inside a stream loop, self.h not written above in the handler,
 self.w2 not filled (here or by another handler), shapes that disagree (both named),
 operands of two format families (as any product), and a marked operand (it is built

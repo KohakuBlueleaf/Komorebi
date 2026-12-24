@@ -59,13 +59,20 @@ namespace km {
         };
     }
 
+    // The bytes from one page of an L1 tensor to the next in the channel: whole lines,
+    // as a read over PCIe keeps the low bits of its address (channel.l1_stride).
+    inline uint32_t l1_stride(const Transfer& t) {
+        return (t.page + KM_COPY_ALIGN - 1) & ~(KM_COPY_ALIGN - 1);
+    }
+
     // Every bound of a transfer by `count` ranks before anything is issued (the host's
     // channel.bound names each): DRAM in whole lines in its banks, L1 past the slot.
     inline __attribute__((noinline)) bool transfer_fits(
         const Transfer& t, uint32_t count
     ) {
+        const uint32_t stride = t.chunk == KM_TRANSFER_L1 ? l1_stride(t) : t.page;
         const uint64_t end = static_cast<uint64_t>(t.offset) +
-            uint64_t{t.pages} * t.page;
+            uint64_t{t.pages} * stride;
         const uint64_t words_end = static_cast<uint64_t>(t.words) +
             uint64_t{count} * KM_TRANSFER_WORD_BYTES;
         const uint64_t page_end = uint64_t{t.address} + t.page;
@@ -73,7 +80,8 @@ namespace km {
         bool ok = count >= 1 && count <= KM_CORES_MAX && t.pages >= 1;
         ok = ok && t.page >= 16 && t.page % 16 == 0;
         if (t.chunk == KM_TRANSFER_L1) {
-            ok = ok && t.pages == count && t.address % 16 == 0;
+            ok = ok && t.pages == count;
+            ok = ok && ((t.address | t.offset) % KM_COPY_ALIGN) == 0;
             ok = ok && t.address >= MEM_MAP_END && page_end <= MEM_L1_SIZE;
             ok = ok && (page_end <= t.buffer || slot_end <= t.address);
         } else {
@@ -140,7 +148,7 @@ namespace km {
     __attribute__((noinline)) uint32_t
     move_l1(const Transfer& t, uint32_t rank, bool push, Wait wait) {
         const uint64_t start = wall64();
-        const uint32_t at = t.offset + rank * t.page;
+        const uint32_t at = t.offset + rank * l1_stride(t);
         uint32_t status = kTransferDone;
         if (push) {
             noc_async_write_set_pcie_state(pcie_noc() | at);

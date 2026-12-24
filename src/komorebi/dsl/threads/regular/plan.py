@@ -331,8 +331,7 @@ class Plan:
         """The words of every core for operand `name`, a row a core."""
         words = self.sides[name].words
         wide = max(len(each) for each in words.values())
-        # whole 64 B: an L1 tensor of another row can read back wrong
-        table = np.zeros((cores, math.ceil(wide / 16) * 16), np.uint32)
+        table = np.zeros((cores, wide), np.uint32)
         for core, each in words.items():
             table[core, : len(each)] = each
         return table

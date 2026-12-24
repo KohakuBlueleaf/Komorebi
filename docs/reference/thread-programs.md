@@ -61,7 +61,8 @@ The class declares its state; an index says which part of it.
 | `km.Home[T, n]` | one owner an index, read and written only there |
 | `km.Copies[T, n]` | read only, on one core or several; a go takes a holder, itself first |
 | `km.Everywhere[T, n]` | read only, on every core |
-| `km.Copies[km.bf16, rows, columns]` | a matrix, read only, on the cores of the batch method that reads it |
+| `km.Copies[km.bf16, rows, columns]` | a matrix, read only, of a batch method; `km.bfp8_b` for `km.bf16`: half the L1 |
+| `km.Copies[km.bf16, columns]` | a row that a batch method adds to every row: a bias |
 
 How an emitted value meets a home is the class's:
 `film: km.Home[km.Floats[3], PIXELS] = km.home(merge=km.add)`, one of `km.add`, `km.min`,
@@ -137,13 +138,21 @@ Its types are one question's and one answer's. The thread that asks does not kno
 | `x = km.rows(f(q) for q in questions)` | row i the floats f makes of question i, once a method |
 | `x = km.rows(questions)` | the same of questions that are `km.Floats[n]` |
 | `y = f(g(x, self.w))` | g a product (`return a @ w`), f any [tile functions](classes.md) of one matrix |
+| `y = f(g(x, self.w, self.b))` | the same with g `return a @ w + b`, b a row |
 | `return y` | row i is question i's answer: as many columns as the answer has floats |
 
 Shapes are numpy's, and a wrong one is refused with both numbers. What a product reads is
 kept in bfloat16: rows and weights rounded half to even, a matrix between two lines half
 away from zero; the answers are float32. The matrix unit adds terms of one size exactly;
 terms of different sizes lose low bits (the largest error of a random network of two
-layers is 2 in 10,000 of its largest answer). A product gives at most 256 columns.
+layers is 2 in 10,000 of its largest answer). A product at `fidelity="HiFi2"` takes half
+the matrix unit's time of HiFi4 and reads the first 7 of the 8 bits of x.
+
+A question has at most 61 words, an answer 62: a message is 256 bytes. When an answer is
+wider, return fewer values, or ask twice.
+
+Every core keeps room for the matrices and for `frames` frames, whether it answers or
+asks; a program too large for the L1 is refused with the bytes that are too many.
 
 ## The cut
 

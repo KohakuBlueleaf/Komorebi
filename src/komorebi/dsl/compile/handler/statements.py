@@ -80,6 +80,9 @@ def assign(frame, node):
         return [], []
     if scope.field_name(frame, value) is not None:  # a DST tile of a field's
         return dst_tiles.from_field(frame, node, name, scope.field_name(frame, value))
+    window = expressions.field_columns(frame, value)
+    if window is not None:  # sums that start from a row of a field's tiles
+        return products.from_window(frame, node, name, *window)
     value = functions.tile_expression(frame, node, value) or value
     if steps.step_of_field(frame, value):
         return steps.started_from_field(frame, node, name, value)

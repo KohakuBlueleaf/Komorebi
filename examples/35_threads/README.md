@@ -12,13 +12,14 @@ travels or stays there and its bytes.
 | [selfplay.py](selfplay.py) with [connect.py](connect.py) | connect four against itself | a game keeps its tree and asks what a position is worth |
 | [ask.py](ask.py) | example 37's pool: a network on a few cores | one a question, answered up to 32 together |
 | [same.py](same.py) | a matrix product, and a convolution of 1, 2 or 3 dimensions: one thread body, another `source` | one a tile of the output; what they share is cast |
+| [wide.py](wide.py) | the same of a network of 512, 512, 512 with biases | one a question |
 | [product.py](product.py) | a matrix product split over K | one a rank, their shares added up a tree |
 | [tile.py](tile.py) | a renderer's tile in five steps | its planes stay, one wait for its shadow |
 | [path.py](path.py) | plain path tracing in a grid of cells | one a path, one loop over its bounces |
 
-`lookup.py`, `handlers.py`, `selfplay.py`, `ask.py` and `same.py` run on the cards; the
-others print their report. The
-[reference page](../../docs/reference/thread-programs.md) has the language.
+`lookup.py`, `handlers.py`, `selfplay.py`, `ask.py`, `wide.py` and `same.py` run on the
+cards; the others print their report. The [reference
+page](../../docs/reference/thread-programs.md) has the language.
 
 ```
 python lookup.py                 # 10000 threads of 43 steps on every core, checked
@@ -27,6 +28,7 @@ python handlers.py --repeat 5    # example 14's threads, checked by its replay
 python selfplay.py               # 944 games, with 1, 4 and 8 a core at once
 python selfplay.py --network 8   # a position's worth by a network on the last 8 cores
 python ask.py                    # example 37's questions, asked of 1, 4 and 16 cores
+python wide.py                   # the same of a wide network on 12 cores
 python same.py                   # small products and convolutions on 1, 12 and more cores
 python same.py conv512 --cores all --report
 ```
@@ -84,6 +86,13 @@ where the network is; example 37 sends its 128 inputs as bfloat16.
 | 1 | 0.71 | 0.78 |
 | 4 | 2.78 | 2.99 |
 | 16 | 10.26 | 10.14 |
+
+`wide.py`: 128 inputs, three hidden layers of 512 with biases, 61 answers, weights in
+bfp8_b at HiFi2 (0.76 MB of matrices on a core), on 12 cores, asked by 106: 4.19 million
+questions a second, 30.6 together. With weights whose sums need no rounding all 620,736
+answers are exact; with random ones the error against float64 is 1.3 % of the answers'
+root mean square, most of it bfp8_b's own rounding of the weights (at HiFi4 it is 1.1 %,
+and 3.56 million a second).
 
 ### One body, products and convolutions
 

@@ -419,6 +419,39 @@ def folded_int(frame, node):
     return known_int(frame, node)
 
 
+def field_columns(frame, node):
+    """(field, first column, columns) of `self.f[:, a:b]`, a and b ints the build
+    knows; None when `node` is no field's window."""
+    if (
+        not isinstance(node, ast.Subscript)
+        or not isinstance(node.slice, ast.Tuple)
+        or len(node.slice.elts) != 2
+        or (field_ := scope.field_name(frame, node.value)) is None
+    ):
+        return None
+    rows, columns = node.slice.elts
+    whole = isinstance(rows, ast.Slice) and rows.lower is rows.upper is rows.step
+    sides = (
+        [known_int(frame, side) for side in (columns.lower, columns.upper)]
+        if whole
+        and isinstance(columns, ast.Slice)
+        and columns.step is None
+        and columns.lower is not None
+        and columns.upper is not None
+        else [None, None]
+    )
+    width = frame.compiled.fields[field_].shape[-3]
+    if None in sides or not 0 <= sides[0] < sides[1] <= width:
+        refuse(
+            frame.where,
+            node,
+            f"{ast.unparse(node)} is no window of self.{field_}'s {width} columns of "
+            "tiles",
+            f"write self.{field_}[:, a:b], a and b ints of 0 to {width}",
+        )
+    return field_, sides[0], sides[1] - sides[0]
+
+
 def known_int(frame, node):
     """An int the build knows (a literal, a module constant, a plan value), or
     None."""

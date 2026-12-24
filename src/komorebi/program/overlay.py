@@ -1263,5 +1263,6 @@ def budget(free, rows):
     fit the `free` bytes the runtime leaves for buffers."""
     used = sum(size for _, size in rows)
     lines = [f"  {name:<40} {size:>9,} B" for name, size in rows]
-    lines.append(f"  {'total':<40} {used:>9,} B of {free:,} B")
+    over = f", {used - free:,} B too many" if used > free else ""
+    lines.append(f"  {'total':<40} {used:>9,} B of {free:,} B{over}")
     return "\n".join(lines), used <= free

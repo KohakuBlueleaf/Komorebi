@@ -126,6 +126,12 @@ def chunk_for(page, room):
 DRAM_LINE = 64  # a DRAM read keeps its low 6 address bits (abi KM_COPY_ALIGN)
 
 
+def l1_stride(page):
+    """The bytes from one page of an L1 tensor to the next in the region: whole lines,
+    as a read over PCIe keeps its low 6 address bits (km::l1_stride)."""
+    return -(-page // DRAM_LINE) * DRAM_LINE
+
+
 class Transfer(NamedTuple):
     """The ten argument words of a PUSH or PULL (abi KM_TRANSFER_* order)."""
 
@@ -154,7 +160,8 @@ def bound(transfer, count, l1_bytes, banks, tensor_pages=None):
     alone; `tensor_pages`: the pages first + pages may reach (None: not compared)."""
     h = abi.headers()
     t, word, line = transfer, h["KM_TRANSFER_WORD_BYTES"], DRAM_LINE
-    end = t.offset + t.pages * t.page
+    in_l1 = t.chunk == h["KM_TRANSFER_L1"]
+    end = t.offset + t.pages * (l1_stride(t.page) if in_l1 else t.page)
     words_end = t.words + count * word
     rules = [
         (1 <= count <= h["KM_CORES_MAX"], f"1 to {h['KM_CORES_MAX']} cores"),
@@ -165,10 +172,13 @@ def bound(transfer, count, l1_bytes, banks, tensor_pages=None):
             f"pages inside the tensor's {tensor_pages}",
         ),
     ]
-    if t.chunk == h["KM_TRANSFER_L1"]:
+    if in_l1:
         rules += [
             (t.pages == count, "an L1 tensor's page a core"),
-            (t.address % 16 == 0, "an L1 page's address in whole 16 B"),
+            (
+                t.address % line == 0 and t.offset % line == 0,
+                f"an L1 page's address and offset in whole {line} B",
+            ),
             (t.address + t.page <= l1_bytes, f"an L1 page inside L1 ({l1_bytes} B)"),
             (
                 t.address + t.page <= t.buffer or t.buffer + word <= t.address,
