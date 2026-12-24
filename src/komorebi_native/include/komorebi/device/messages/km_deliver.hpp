@@ -1,4 +1,4 @@
-// A dynamic run's messages to a rank of another island: the writer hands a bin to the
+// A dynamic run's messages to a rank of another island: the writer hands it to the
 // link service (op 5); that island's link core reserves, writes and commits it there.
 #pragma once
 
@@ -69,8 +69,8 @@ namespace km {
         });
     }
 
-    // Where a writer's bins for another island's ranks go: a delivery line each, done
-    // (in that rank's queue) when it returns. The run's id, from this island's entry.
+    // Where a writer's messages for another island's ranks go: a delivery line each, in
+    // that rank's queue when it returns. The run's id, from this island's entry.
     struct DeliverOut {
         uint32_t id = 0;
 
@@ -514,6 +514,9 @@ namespace km {
         *message_mark_half(slot) = marks(0);
         invalidate_l1_cache();
         noc_async_write(slot, at_noc(first_position), 16);
+        if (!x280) {
+            noc_semaphore_inc<true>(messages_bell(kernel, destination), count);
+        }
         if (!noc_timeout(kernel, [] {
             return ncrisc_noc_nonposted_writes_flushed(noc_index);
         })) {

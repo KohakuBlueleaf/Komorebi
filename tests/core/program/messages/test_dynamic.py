@@ -20,7 +20,6 @@ def test_queue_pages_are_consecutive_per_core():
         {"message_bytes": 512},
         {"queue_messages": 1000},
         {"queue_messages": 16},
-        {"bins": 0},
         {"max_live": 0},
         {"counters": 0},
         {"counters": 5},
@@ -63,8 +62,8 @@ def test_packet_pages_keep_items_64_byte_aligned():
 
 def test_words_follow_the_device_struct():
     _, fields = messages_header()
-    dynamic = Dynamic(handler=7, bins=4, idle_cycles=99)
-    words = dict(zip(fields, dynamic.args(0x1000, 0x2000)))
+    dynamic = Dynamic(handler=7, idle_cycles=99)
+    words = dict(zip(fields, dynamic.args(0x1000, 0x2000, 0x3000)))
     assert words == {
         "handler": 7,
         "queue": 0x1000,
@@ -72,7 +71,7 @@ def test_words_follow_the_device_struct():
         "message_bytes": 64,
         "lines": 0x2000,
         "idle": 99,
-        "bins": 4,
+        "slots": 0x3000,
         "counters": 2,
         "body": 0,
         "body_bytes": 0,
@@ -83,7 +82,6 @@ def test_words_follow_the_device_struct():
         "x280_credits": 0,
         "inbox": 0,
         "direct": 0,
-        "age": 500,
         "stamps": 0,
     }
     assert dynamic.compute_args(119) == [64, 1 << 16, 2, 0, 0]  # max_live: a run's
@@ -102,17 +100,23 @@ def test_counter_tiles_are_the_last_k_cores_and_core_c_reserves_on_c_mod_k():
             counter_tiles(first, count, counter_count)
 
 
-def test_fetches_add_an_area_after_the_bins_and_their_defines():
+def test_a_core_has_slots_for_every_core_fewer_of_long_messages():
+    four, two = Dynamic(handler=1), Dynamic(handler=1, message_bytes=256)
+    counts = Dynamic(handler=1).slots_bytes(0)
+    assert four.slots_bytes(120) == counts + 120 * 4 * 64
+    assert two.slots_bytes(120) == counts + 120 * 2 * 256
+
+
+def test_fetches_add_an_area_and_their_defines():
     plain, asks = Dynamic(handler=1), Dynamic(handler=1, fetch_pages=8)
     assert plain.fetch_area() == 0 and plain.defines() == []
     # five lines, 128 requests of 16 bytes and their messages, 8 slots and one more
     assert asks.fetch_area() == 128 + 128 * (16 + 64) + 9 * 4096
-    bins, held = plain.buffers()[2], asks.buffers()[2]
-    assert held.page_bytes == bins.page_bytes + asks.fetch_area()
+    assert len(plain.buffers()) == 2
+    assert asks.buffers()[2].page_bytes == asks.fetch_area()
     assert dict(asks.defines()) == {
         "KM_MESSAGES_FETCH": "8",
         "KM_MESSAGES_FETCH_BYTES": "4096",
-        "KM_MESSAGES_FETCH_AT": str(bins.page_bytes),
     }
 
 

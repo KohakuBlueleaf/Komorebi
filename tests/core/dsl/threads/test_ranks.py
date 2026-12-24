@@ -339,7 +339,7 @@ def test_values_sent_meet_the_threads_that_wait(tmp_path):
         {"ranks": 1, "frames": N * 4, "slots": 200},
         {"ranks": 3, "quota": 4, "frames": N * 2, "slots": 99},
         {"ranks": 7, "seed": 3, "frames": 14},
-        {"ranks": 40, "seed": 8, "quota": 4, "frames": 3},
+        {"ranks": 40, "seed": 8, "quota": 4, "frames": 8},
     )
     same(tmp_path, Meets, ["gives", "takes"], N * 4, N * 4, runs=runs)
 

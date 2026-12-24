@@ -94,7 +94,6 @@ def program(args, results):
         message_bytes=64,
         max_live=args.live,
         queue_messages=args.live,
-        bins=4,
         counters=COUNTERS,
         x280_ranks=args.x280,
         x280_cluster=CLUSTER,

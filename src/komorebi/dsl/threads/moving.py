@@ -164,7 +164,7 @@ class Moving:
                 "use one type",
             )
         names = [each.f.name for each in self.threads]
-        return names.index(to) << 8 | names.index(sender)
+        return names.index(to) * METHODS_MOST + names.index(sender)
 
     # the files
 
@@ -620,7 +620,7 @@ class ThreadLines(Lines):
             f"if ({to} == km_t.rank()) {{",
             f"    km_t.deliver({pair}, {at}, {self.own_index()}, {value});",
         )
-        words = (f"uint32_t({pair})", at, self.own_index(), value)
+        words = (f"km_t.numbered({pair}, {to})", at, self.own_index(), value)
         self.given_away(False, to, self.program.box[0], words)
 
     def word_wait(self, node, word):
@@ -714,7 +714,7 @@ void kernel_main() {{
             return compute.arg(km::kMessagesCArgs + n);
         }};
         km_program::Program::bind([&](uint32_t n) {{
-            return address(3 + n);
+            return address(4 + n);
         }});
         const uint32_t args[] = {{
             command.a0, command.a1, command.a2, command.a3, command.a4,
@@ -723,7 +723,8 @@ void kernel_main() {{
         const km::ThreadMemory memory = {{
             reinterpret_cast<uint32_t*>(address(0)),
             reinterpret_cast<uint32_t*>(address(1)),
-            reinterpret_cast<uint32_t*>(address(2))
+            reinterpret_cast<uint32_t*>(address(2)),
+            reinterpret_cast<uint32_t*>(address(3))
         }};
         km::ThreadsRun<km_program::Program> threads(messages, memory, args);
         if (!messages.counter()) {{

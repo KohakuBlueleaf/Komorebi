@@ -132,18 +132,20 @@ def make(
         STATUS_WORDS,
         self.frames * self.lowered.frame_words,
         self.slots_of_box * self.lowered.slot_words,
+        self.ranks if self.slots_of_box else 0,  # the numbers of the values sent
     ]
-    self.status, self.frame_memory, self.box = (
+    held = [
         session.tensor(
             np.zeros((grid[0] * grid[1], max(words, 4)), np.uint32),
             "uint32",
             shard_grid=grid,
         )
         for words in memory
-    )
+    ]
+    self.status, self.frame_memory, self.box, self.value_turns = held
     reader, writer = runtime_kernels()
     folder = write(self, cls, placed)
-    addresses = [each.address for each in (self.status, self.frame_memory, self.box)]
+    addresses = [each.address for each in held]
     for state in self.states.values():
         addresses += state.addresses()
     description.Program.__init__(

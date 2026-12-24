@@ -118,22 +118,17 @@ namespace km {
             return left + (pushed - done) <= kFetchRecordCount / 2 - kMessagesPacket;
         }
 
-        // The landed requests' messages as the packet at `page`, where they lie (for
-        // handlers as parts, which find them in the page: copied). Gives their count.
+        // The landed requests' messages, where they lie, as the packet at `page`. How
+        // many.
         uint32_t give(uint32_t page) {
             const uint32_t at = given_ % kFetchRecordCount;
             uint32_t count = ready() < kMessagesPacket ? ready() : kMessagesPacket;
             count = count < kFetchRecordCount - at ? count : kFetchRecordCount - at;
-            uint32_t messages = area_ + fetch_message_at(at, message_bytes_);
-#if defined(KM_MESSAGE_HANDLERS)
-            const volatile tt_l1_ptr uint32_t* from = l1(messages);
-            messages = page + kMessagesHeader;
-            for (uint32_t word = 0; word < count * message_bytes_ / 4; word++) {
-                l1(messages)[word] = from[word];
+            for (uint32_t index = 0; index < count; index++) {
+                l1(
+                    page + kMessagesAddresses
+                )[index] = (area_ + fetch_message_at(at + index, message_bytes_));
             }
-#endif
-            l1(page)[0] = count;
-            l1(page)[1] = messages;
             l1(page)[kMessagesPages] = pages_;
             given_ += count;
             return count;
@@ -157,14 +152,11 @@ namespace km {
         uint32_t position = 0, seen = 0;  // a give-up's
         // The reader loop's own words:
         uint32_t pushed = 0;      // messages pushed to compute
-        uint64_t held_from = 0;   // when compute was first seen to hold both pages
-        uint64_t tail_from = 0;   // when the tail was asked for (0: it is not)
         bool gave_pages = false;  // the last packet was a fetch's
 
     private:
-        // The area lies after the writer's bins, in their buffer.
         static uint32_t area() {
-            return get_write_ptr(kCbMessagesBins) + KM_MESSAGES_FETCH_AT;
+            return get_write_ptr(kCbMessagesFetch);
         }
 
         static uint32_t id_of(uint32_t request) {
