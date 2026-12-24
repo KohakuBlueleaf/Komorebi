@@ -1,6 +1,6 @@
 """Othello by self-play as threads: a game keeps its search tree and asks other cores
 what a position is worth, here a stand-in for the network. It plays the host's games
-(search/tree.hpp) bit for bit: python projects/selfplay/othello.py --ranks 12"""
+(search/tree.hpp) bit for bit: python projects/selfplay/othello.py"""
 
 import argparse
 import sys
@@ -519,17 +519,6 @@ class Othello(km.Program):
         )
 
 
-def played(number, simulations):
-    """The same game played in Python."""
-    tree = km.Held[Tree](number)
-    while not tree.over:
-        while tree.searching(simulations):
-            if tree.select():
-                tree.expand(Othello.evaluate(None, tree.position(tree.leaf)))
-        tree.play()
-    return [tree.plies, tree.answers, tree.discs(), tree.digest, tree.trail]
-
-
 def expected(games, simulations):
     """The host's games (search/stand_in.hpp), as Othello.results has them."""
     records = native.stand_in_games(games, simulations)
@@ -542,36 +531,30 @@ def expected(games, simulations):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--ranks", type=int, nargs="+", help="cores (default: every)")
+    parser.add_argument("--ranks", type=int, help="cores (default: every one)")
     parser.add_argument("--each", type=int, default=8, help="games a core, in all")
-    parser.add_argument("--frames", type=int, nargs="+", default=[1, 4, 8])
+    parser.add_argument("--frames", type=int, default=8, help="games a core at once")
     parser.add_argument("--simulations", type=int, default=128)
     args = parser.parse_args()
-    runs = []
     with km.Session() as session:
-        for ranks in args.ranks or [session.ranks - 2]:
-            for frames in args.frames:
-                games = ranks * args.each
-                sizes = {"GAMES": games, "SIMULATIONS": args.simulations}
-                program = Othello(session, ranks=ranks, frames=frames, **sizes)
-                event = program.run(Othello.game, games)
-                found = program.results.read()
-                runs.append((ranks, frames, found, event, program.busy.mean()))
-    exact = True
-    for ranks, frames, found, event, busy in runs:
-        wanted = expected(len(found), args.simulations)
-        same = int((found == wanted).all(1).sum())
-        exact = exact and same == len(found)
-        answers = int(wanted[:, 1].sum())
-        core = event.microseconds * ranks * busy / answers
-        print(
-            f"{ranks} ranks, {frames} games a core at once: {same} of {len(found)} "
-            f"games the host's; {event.microseconds / 1000:,.1f} ms, busy "
-            f"{100 * busy:.0f} %, {core:.2f} us of a core a question, "
-            f"{answers / event.microseconds:.2f} M questions a second"
-        )
-    print("exact" if exact else "NOT exact")
-    sys.exit(0 if exact else 1)
+        ranks = args.ranks or session.ranks - 2
+        games = ranks * args.each
+        sizes = {"GAMES": games, "SIMULATIONS": args.simulations}
+        program = Othello(session, ranks=ranks, frames=args.frames, **sizes)
+        event = program.run(Othello.game, games)
+        found = program.results.read()
+    wanted = expected(games, args.simulations)
+    same = int((found == wanted).all(1).sum())
+    answers = int(wanted[:, 1].sum())
+    busy = program.busy.mean()
+    each = event.microseconds * ranks * busy / answers
+    print(
+        f"{ranks} ranks, {args.frames} games a core at once: {same} of {games} games "
+        f"end as the host's; {event.microseconds / 1000:,.1f} ms, busy "
+        f"{100 * busy:.0f} %, {each:.2f} us of a core a question, "
+        f"{answers / event.microseconds:.2f} M questions a second"
+    )
+    sys.exit(0 if same == games else 1)
 
 
 if __name__ == "__main__":

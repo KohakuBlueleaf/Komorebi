@@ -38,7 +38,7 @@ python projects/selfplay/train/run.py <out> --size large --gpu 0 --minutes 110
 python projects/selfplay/train/strength.py <out>/kept_015.npz
 python projects/selfplay/search/instructions.py 128 256 384
 python projects/selfplay/search/card.py
-python projects/selfplay/othello.py --ranks 1 12 118
+python projects/selfplay/othello.py
 ```
 
 - `run.py` needs torch and a GPU that no other process uses; it stops when one appears.
@@ -126,22 +126,16 @@ emulation has exact products and float32 sums; the matrix unit's own sums are no
 `othello.py` is the search again, in the language of [threads written
 straight](../../docs/reference/thread-programs.md): the board, the moves, the tree as an
 object the thread holds, and the thread that plays one game. `evaluate` is one method, the
-position's four words to a value and 64 logits, today `stand_in.hpp`'s. Every game below
-ends with the host's plies, questions, discs, moves and sums of every root (2026-12-25,
-AICLK 1,350 MHz, 128 visits a root, 8 games a core in all):
+position's four words to a value and 64 logits, today `stand_in.hpp`'s. Every game
+ends with the host's plies, questions, discs, moves and sums of every root.
 
-| cores | games a core at once | time | cores busy | a core's time a question | questions a second |
-| --- | --- | --- | --- | --- | --- |
-| 1 | 1, 4 or 8 | 157.8 ms | 100 % | 4.03 us | 0.25 M |
-| 12 | 1 | 504.0 ms | 45 % | 5.82 us | 0.93 M |
-| 12 | 4 | 274.4 ms | 82 % | 5.75 us | 1.71 M |
-| 12 | 8 | 239.7 ms | 93 % | 5.68 us | 1.96 M |
-| 118 | 1 | 561.5 ms | 42 % | 5.94 us | 8.24 M |
-| 118 | 4 | 283.4 ms | 81 % | 5.88 us | 16.32 M |
-| 118 | 8 | 246.1 ms | 92 % | 5.80 us | 18.80 M |
+One run on every core but the two that count messages (118), 8 games a core at once, 944
+games of 128 visits a root (2026-12-25, AICLK 1,350 MHz): all 944 end as the host's, in
+246.3 ms. The cores are busy 92 % of it, 5.80 us of a core a question, 18.8 million
+questions a second.
 
-On one core a question is its own and sends no message. The time a question holds the
-stand-in's own work, 808 instructions.
+On one core alone (`--ranks 1`) a question is the core's own and sends no message: 4.03
+us. Both times hold the stand-in's own work, 808 instructions.
 
 `card.py` plays the same games with `search/tree.hpp` itself, one on each of 120 cores,
 no messages: the slowest takes 16.6 ms, 3.2 us a question, all of them the host's.
@@ -201,8 +195,7 @@ large network does not fit beside any tree.
 - **The card's compiler** (`-O3`, the card's instruction set): the interpreted game leaves
   the host's record: its questions, moves, final discs and a hash of every root's value
   sums. So does the card's own CPU, on 120 cores.
-- **The thread program** is compared with the same records: in Python (the test), as
-  generated C++ on host ranks, and on the card (above).
+- **The thread program** is compared with the same records after every run.
 
 ## Trained
 
@@ -241,6 +234,6 @@ empties, of which the player to move wins 51 %, draws 2 % and loses 46 %.
 | | large, 67 minutes | medium, 46 minutes |
 | --- | --- | --- |
 | alpha-beta, depth 2 / 4 / 6 (400 other games each) | 0.989 / 0.975 / 0.963 | 0.990 / 0.975 / 0.935 |
-| the search's move keeps the best result, in the 672 endgames where another loses it | 93.3 % | 93.0 % |
+| the search's move keeps the best result, in the 672 endgames where another loses it (won 93 %, drawn 7 %, lost none) | 93.3 % | 93.0 % |
 | the value alone has the result's sign, draws left out | 89.9 % | 88.3 % |
 | the value puts a won position above a lost one | 96.7 % | 96.0 % |
