@@ -11,10 +11,13 @@ import struct
 import weakref
 from dataclasses import dataclass
 
+import numpy as np
+
 from komorebi import abi
 from komorebi.device.tensor import Tensor
 from komorebi.dsl import padding
 from komorebi.dsl.front.names import NAMES, spelling
+from komorebi.dsl.front.words import Word
 from komorebi.dsl.tile import trace
 from komorebi.errors import ProgramError
 from komorebi.program.description import Handler
@@ -29,6 +32,13 @@ class Format:
     dtype: str
     itemsize: int
     tile_bytes: int
+
+    def __call__(self, value):
+        """`km.u32(x)`, `km.fp32(x)` of a thread's lines: x as a word (a float without
+        its fraction), or as a float32."""
+        if self.dtype not in ("uint32", "float32"):
+            raise ProgramError(f"{self.dtype} is a format of tiles, not of a number")
+        return Word(int(value)) if self.dtype == "uint32" else np.float32(value)
 
 
 FORMATS = {

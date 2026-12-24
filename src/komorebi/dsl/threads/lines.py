@@ -15,7 +15,15 @@ from komorebi.dsl.compile.source import line_text
 from komorebi.dsl.front.names import spelling
 from komorebi.dsl.threads.front import F32, U32, Array, Object, Tiles, fields_of
 from komorebi.dsl.threads.graph import Function
-from komorebi.dsl.threads.owner import MATH, element, km_name, returned, self_name
+from komorebi.dsl.threads.owner import (
+    BITS,
+    KINDS,
+    MATH,
+    element,
+    km_name,
+    returned,
+    self_name,
+)
 
 WORD = 1 << 32
 STACK_BYTES = 512  # a function's arrays: pack's CPU keeps them in its 4 KiB of memory
@@ -470,6 +478,15 @@ class Lines:
             lines, held = found
             on = "" if held is None else self.object_of(function).text + "."
             return self.called(node, lines, on)
+        if km_name(function) in KINDS:
+            if KINDS[km_name(function)] == F32:
+                return self.call_float(node)
+            value = self.call_int(node)
+            if value.number is not None:
+                return self.number(node, value.number % WORD)
+            return value
+        if isinstance(function, ast.Attribute) and function.attr in BITS:
+            return self.bits(node)
         base = isinstance(function, ast.Attribute) and ast.unparse(function.value)
         if isinstance(function, ast.Name) and function.id not in self.f.names:
             built_in = getattr(self, f"call_{function.id}", None)
@@ -484,7 +501,8 @@ class Lines:
             node,
             f"{ast.unparse(function)} is nothing a core can call",
             "call a Python function of numbers, a method of the class or of a held "
-            f"object, min, max, abs, int, float, len, or math.{', math.'.join(MATH)}",
+            "object, min, max, abs, int, float, len, a word's bit_count or "
+            f"bit_length, or math.{', math.'.join(MATH)}",
         )
 
     def callee(self, node):
@@ -582,6 +600,13 @@ class Lines:
         if len(node.args) != 1:
             self.refuse(node, f"{ast.unparse(node)} takes one value", "give it one")
         return self.value(node.args[0])
+
+    def bits(self, node):
+        """`x.bit_count()` or `x.bit_length()` of a word."""
+        if node.args:
+            self.refuse(node, f"{ast.unparse(node)} takes no value", "leave it out")
+        text = self.word(node.func.value, f"what {node.func.attr} counts in")
+        return Value(f"km::{BITS[node.func.attr]}({text})", U32)
 
     def call_int(self, node):
         value = self.scalar(self.one(node), node)
