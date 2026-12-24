@@ -34,32 +34,101 @@ The network it began with was trained on games the host played.
   - `strength.py`: a saved network's report, on a GPU, in about a minute.
   - `games.cpp`, `native.py`: the host's games in C++ and their Python side.
 
-## Running it
+## Try it
+
+From the root of a clone, with Komorebi [installed from it](../../docs/install.md), g++
+with OpenMP and, for steps 1 and 4, torch and an NVIDIA GPU. The C++ is built on first
+use. The repository holds no trained network, so the first step makes one; the others
+need only its file.
+
+**1. A network,** on a GPU that no other process uses:
 
 ```
-python projects/selfplay/train/run.py <out> --size large --gpu 0 --minutes 110
-python projects/selfplay/train/strength.py <out>/kept_015.npz
-python projects/selfplay/search/instructions.py 128 256 384
-python projects/selfplay/search/card.py
-python projects/selfplay/othello.py <out>/kept_015.npz
-python projects/selfplay/match.py <out>/kept_015.npz
-python projects/selfplay/train/loop.py <new> <out>/kept_015.npz --gpu 0
-python projects/selfplay/web/server.py <out>/kept_015.npz    # http://127.0.0.1:8765/
-python projects/selfplay/web/server.py <out>/kept_015.npz --host-only
+python projects/selfplay/train/run.py build/net --size large --gpu 0 --minutes 5
 ```
 
-- `run.py` needs torch and a GPU that no other process uses; it stops when one appears.
-  It writes a network each time one is kept, and a line a generation to `log.jsonl`.
-- `loop.py` stops then too; the same command goes on after its last network. `--card` is
-  the command that starts Python with a card, when that is another Python than torch's.
-- `instructions.py` needs the card's compiler (`TT_METAL_HOME`), no card.
-- `server.py` holds its card until it is interrupted. It answers whoever reaches its
-  address (`--host`), without a password. `--host-only` needs no card.
-- `othello.py`, `match.py` and the page take a network of size `large`.
-- `card.py`, `othello.py` and `match.py` need a card, or `kmr prebuild --cards 0` in
-  front to build alone.
-- The C++ is built on first use by g++ with OpenMP into `build/`.
-- The tests are `tests/projects/test_selfplay.py`.
+It prints a line of JSON a generation, a minute each on a free host and three on a busy
+one, and writes `kept_000.npz` (untrained), `kept_001.npz`, ... as better ones come. In
+the run shown here two generations fitted in the five minutes. That network already
+beats the alpha-beta player of depth 2; an hour's is [much stronger](#trained). Below,
+`kept_002.npz` stands for the last one you have.
+
+**2. Play against it:**
+
+```
+python projects/selfplay/web/server.py build/net/kept_002.npz              # on the card
+python projects/selfplay/web/server.py build/net/kept_002.npz --host-only  # without one
+```
+
+It prints `http://127.0.0.1:8765/ plays by the card`; open that address. You are black
+and move first; the dots are your legal moves, and a click plays one. The answer comes
+at once. On the right are the visits on every square, the result it expects, from -1 to
++1, and a tile a core: the move its trees prefer, or `net` where it holds the network.
+Without a card the tiles are missing and a move takes about 2 s. A move that must be
+passed is passed for you. Ctrl-C ends the server and frees the card.
+
+**3. One match,** 400 games each against alpha-beta of depth 2, 4 and 6:
+
+```
+python projects/selfplay/match.py build/net/kept_002.npz
+```
+
+It takes about half a minute and prints a score for each, where 0.5 is even and 1 is
+every game won. For the network of two generations:
+
+```
+alpha-beta of depth 2: 0.904 in 400 games
+alpha-beta of depth 4: 0.629 in 400 games
+alpha-beta of depth 6: 0.329 in 400 games
+31,306 searches in 59 runs, 559 ms, 12.4 questions together; 301 searches cut short
+the host's search finds the same move in 98.5 %
+```
+
+**4. One generation of the loop:** the card plays 20,000 games, the GPU learns from
+them:
+
+```
+python projects/selfplay/train/loop.py build/loop build/net/kept_002.npz \
+    --gpu 0 --generations 1
+```
+
+About half a minute. The card's line comes first, then the generation's line of JSON
+with its losses and where the seconds went:
+
+```
+20,304 games of 59.9 moves in 27 runs by 94 cores and 24 with the network: 7.47 M
+questions a second, 17.9 of 32 together; busy 46 % and 94 %; ...
+{"generation": 1, "games": 20304, "positions": 1216531, ..., "seconds": {...}}
+```
+
+`build/loop/network_001.npz` is the new network: give it to the page, or to the match
+with `--against build/net/kept_002.npz`.
+
+What else to know:
+
+- **The first run on a card compiles the kernels,** in about a minute; the later ones
+  take them from the cache. `kmr prebuild --cards 0` in front of `othello.py` and its
+  network, in place of `python`, compiles all of self-play's without a card, and most of
+  what the page and the match use.
+- **Two warnings are expected** when the program is loaded: the stack of `compute.cpp`
+  under 256 B, and a cycle counted twice.
+- **Komorebi and torch in two environments:** `loop.py` runs in torch's, and `--card
+  /path/to/python` names the one with the card.
+- `run.py` and `loop.py` stop when another process appears on their GPU. The same
+  `loop.py` command with more `--generations` goes on after its last network.
+- The page answers whoever reaches its address (`--host`), without a password.
+
+The other scripts:
+
+| command, after `python projects/selfplay/` | what it prints | needs |
+| --- | --- | --- |
+| `othello.py NET.npz` | one run of self-play: games, questions a second, how busy the cores are | a card |
+| `match.py NET.npz --depths --against OTHER.npz` | its score against another network | a card |
+| `train/strength.py NET.npz` | alpha-beta, solved endgames, the error of the card's arithmetic | a GPU |
+| `search/card.py` | the search alone on 120 cores, its records compared with the host's | a card |
+| `search/instructions.py 128 256 384` | what the search executes on the card's CPU | `TT_METAL_HOME` |
+
+The tests are `tests/projects/test_selfplay.py`.
 
 ## The search
 
@@ -174,8 +243,8 @@ games a row (2026-12-25, AICLK 1,350 MHz):
 | 88 | 30 | 5.59 M | 9.0 | 48 % | 84 % |
 | 78 | 40 | 5.26 M | 5.9 | 51 % | 82 % |
 
-- **24 cores are the default.** From 20 to 40 the rate hardly changes: more cores with the
-  network answer sooner, in smaller batches.
+- **24 cores are the default.** From 20 to 40 the rate hardly changes: more cores with
+  the network answer sooner, in smaller batches.
 - **Full packets matter.** Before a batch method's packet was kept open while the core
   works, 12 cores answered 12.4 together and 3.10 M a second, 40 cores 3.2 and 3.43 M.
 
@@ -306,9 +375,9 @@ the card's next job has the new weights. No match decides whether a network is k
 **What a game gives back.** A turn is a byte for the move played and one a legal move
 for its visits, in the order of the squares. The host plays the moves again, which gives
 the positions, and refuses a record that is no whole game or ends with other discs. That
-is 548 bytes a game, 671 at most. It leaves a core 64 bytes a message, to a home in the
-cores' L1: 1 KiB of room a game, 6.5 KB a core for the 752 games of a run, read after
-it.
+is 548 bytes a game, and 685 the most seen. It leaves a core 64 bytes a message, to a
+home in the cores' L1: 1 KiB of room a game, 6.5 KB a core for the 752 games of a run,
+read after it.
 
 The mean of three generations, 1.2 million positions each (2026-12-25):
 
@@ -323,8 +392,8 @@ The mean of three generations, 1.2 million positions each (2026-12-25):
 | training | 6.2 |
 
 So 966 games a second, not counting the wait for a card that others use; the card alone
-plays 2,069. Weights written into a made program take 0.09 s, and its next run 0.5 s more,
-because it is loaded again; here each generation is a process of its own.
+plays 2,069. Weights written into a made program take 0.09 s, and its next run 0.5 s
+more, because it is loaded again; here each generation is a process of its own.
 
 **What it learned** in ten generations of 19,968 games from the large network of the run
 above, by `match.py`, 1,200 games each: the tenth network scores 0.537 against the one
