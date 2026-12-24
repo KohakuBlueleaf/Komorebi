@@ -56,7 +56,7 @@ def main():
     parser.add_argument("--threads", type=int, default=play.THREADS)
     parser.add_argument("--card", action="store_true")
     args = parser.parse_args()
-    solved = endgames.make(256)
+    solved = endgames.make(512)
     positions = np.concatenate(
         [native.random_positions(512, plies, 11) for plies in range(6, 54, 6)]
     )

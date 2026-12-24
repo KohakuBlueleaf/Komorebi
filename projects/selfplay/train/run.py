@@ -43,7 +43,7 @@ def main():
     os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"  # nvidia-smi's numbers
     os.environ["CUDA_VISIBLE_DEVICES"] = str(args.gpu)
     args.out.mkdir(parents=True, exist_ok=True)
-    solved = endgames.make(256)
+    solved = endgames.make(512)
     learner = learn.Learner(model.SIZES[args.size], "cuda:0")
     best = copy.deepcopy(learner.network)
     first = learn.evaluator(copy.deepcopy(best))

@@ -75,12 +75,14 @@ def match(evaluators, pairs, games, simulations, threads=THREADS, seed=1, plies=
 
 
 def endgames(evaluate, positions, best, moves, simulations, threads=THREADS):
-    """The share of solved positions where the search's move keeps the result (win, draw
-    or loss) of best play, and where the network's value alone has its sign."""
+    """On solved positions: how often the search's move keeps the result of best play,
+    where another move does not, and how often the network's value has its sign."""
     players = np.zeros((len(positions), 2))
     turns, _ = play([evaluate], positions, players, simulations, threads, most_plies=1)
-    chosen = moves[np.arange(len(positions)), turns["move"]]
+    legal = moves != 127
+    can_lose = (legal & (np.sign(moves) < np.sign(best)[:, None])).any(1)
+    chosen = np.sign(moves[np.arange(len(positions)), turns["move"]]) == np.sign(best)
     value = np.where(evaluate(positions)[0] >> 15, -1, 1)
     decided = best != 0
-    sign = value[decided] == np.sign(best[decided])
-    return float((np.sign(chosen) == np.sign(best)).mean()), float(sign.mean())
+    signs = value[decided] == np.sign(best[decided])
+    return float(chosen[can_lose].mean()), float(signs.mean())
