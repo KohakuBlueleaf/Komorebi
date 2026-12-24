@@ -145,17 +145,17 @@ at this fidelity.
 |---|---:|---:|---:|
 | product 256 x 128 x 96 | 13.7 us | 6.2 us (4 x 3) | 5.5 us (8 x 3) |
 | product 70 x 64 x 33 | 6.3 us | 6.2 us (1 x 1) | 6.3 us (1 x 1) |
-| conv1d 3, 64 to 96, 1000 | 95.7 us | 13.3 us (11 x 1) | 12.4 us (11 x 3) |
-| conv1d 4, stride 2, dilation 5, 40 to 33, 333 | 83.5 us | 13.5 us (6 x 2) | 13.5 us (6 x 2) |
-| conv2d 3 x 3, 96 to 64, 50 x 47 | 1,056 us | 101.3 us (6 x 2) | 58.6 us (11 x 2) |
+| conv1d 3, 64 to 96, 1000 | 86.1 us | 12.1 us (11 x 1) | 11.3 us (11 x 3) |
+| conv1d 4, stride 2, dilation 5, 40 to 33, 333 | 60.1 us | 11.4 us (6 x 2) | 11.4 us (6 x 2) |
+| conv2d 3 x 3, 96 to 64, 50 x 47 | 973.3 us | 76.3 us (6 x 2) | 45.0 us (11 x 2) |
 | conv2d 1 x 1, 64 to 32, 8 x 24 | 7.7 us | 5.2 us (6 x 1) | 5.2 us (6 x 1) |
-| conv2d 3 x 2, strides 2 and 3, 32 to 32, 30 x 17 | 40.3 us | 19.3 us (3 x 1) | 19.3 us (3 x 1) |
-| conv3d 3 x 1 x 3, 32 to 64, 5 x 7 x 9 | 69.8 us | 19.6 us (5 x 2) | 13.5 us (10 x 2) |
-| conv3d 3 x 3 x 3, strides 1, 2, 1, 64 to 64, 8 x 15 x 16 | 822.8 us | 96.1 us (6 x 2) | 46.9 us (11 x 2) |
+| conv2d 3 x 2, strides 2 and 3, 32 to 32, 30 x 17 | 29.3 us | 14.7 us (3 x 1) | 14.7 us (3 x 1) |
+| conv3d 3 x 1 x 3, 32 to 64, 5 x 7 x 9 | 51.2 us | 15.3 us (5 x 2) | 10.9 us (10 x 2) |
+| conv3d 3 x 3 x 3, strides 1, 2, 1, 64 to 64, 8 x 15 x 16 | 698.0 us | 72.5 us (6 x 2) | 39.6 us (11 x 2) |
 | product 1024 x 1024 x 1024 | | 130.9 us (3 x 4) | 45.8 us (11 x 8) |
-| conv2d 3 x 3, 320 to 320, 64 x 64 | | 566.6 us (6 x 2) | 110.3 us (12 x 10) |
-| the same, stride 2 | | 569.6 us (3 x 4) | 89.7 us (11 x 10) |
-| conv2d 3 x 3, 512 to 512, 64 x 64 | | 1,081 us (3 x 4) | 150.4 us (12 x 8) |
+| conv2d 3 x 3, 320 to 320, 64 x 64 | | 566.6 us (6 x 2) | 97.1 us (12 x 10) |
+| the same, stride 2 | | 569.6 us (3 x 4) | 69.1 us (11 x 10) |
+| conv2d 3 x 3, 512 to 512, 64 x 64 | | 1,081 us (3 x 4) | 135.7 us (12 x 8) |
 
 The 1024 cubed product beside the hand-written grid of
 [grid_class.py](../../projects/dense/grid_class.py), in one hold of the card:
@@ -166,19 +166,20 @@ The 1024 cubed product beside the hand-written grid of
 | the thread on 8 x 8 cores, step 4 | 43.2 us | 38.4 us |
 | the thread, the plan's 11 x 8 cores, step 4 | 46.3 us | 37.2 us |
 
-What limits the large convolutions, by an account kept in the casts' loop on each core
-(means over the cores, in runs of 153.0 and 111.8 us):
+What limits the large convolutions, by stamps on each core (means over the cores, in runs
+of 138.3 and 98.5 us):
 
 | | conv 512, 12 x 8 cores | conv 320, 12 x 10 cores |
 |---|---:|---:|
-| until a core holds the first block of x | 46.0 us | 58.5 us |
-| the other blocks of x | 92.9 us, 15 blocks | 42.2 us, 8 blocks |
-| the last products, the output packed and written | 14.1 us | 11.1 us |
+| until a core holds the first block of x | 31.8 us | 46.1 us |
+| of it, the CPU's time in copies of rows | 16.7 us | 16.6 us |
+| everything after it | 106.5 us, 15 blocks | 52.4 us, 8 blocks |
 | products alone, by the plan's estimate | 89.2 us | 27.9 us |
 | casts of x alone, by the plan's estimate | 88.5 us | 54.2 us |
 
-The first block is the largest loss: nothing is multiplied while a core reads pages and
-copies the rows of its first block. After it conv 512 is held by the products and the
-cast of x alike, conv 320 by the cast. In a chain of 32 they take 135.8 us and 101.8 us a
-call. With a stride of 2 no two rows of a tile are neighbours in x, so each is a copy of
-its own, and making x is what takes the time.
+Nothing is multiplied while a core reads the pages of its first block and copies their
+rows, each page's as soon as it has landed. In conv 320 the reads themselves are slow to
+leave, all cores asking at once. After the first block conv 512 is held by the products
+and the cast of x alike, conv 320 by the cast. In a chain of 32 they take 126.0 us and
+91.1 us a call. With a stride of 2 no two rows of a tile are neighbours in x, so each is a
+copy of its own, and making x is what takes the time.
