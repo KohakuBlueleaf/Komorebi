@@ -167,6 +167,16 @@ def test_a_read_goes_through_the_run_the_kernel_or_the_device():
         session.write(tensor, np.zeros((2, 16), np.uint8))
 
 
+def test_an_l1_tensor_alone_takes_its_way_before_any_run():
+    session = Session(channel=REGION.bytes)
+    session.channel = np.zeros(REGION.bytes, np.uint8)
+    session._module = held_l1(0)
+    made = SimpleNamespace(in_dram=False, aligned_page_bytes=1024, pages=120)
+    assert session._transfer_way([made], 0, None) == "launch"  # 120 KiB, none in DRAM
+    made.pages = 4
+    assert session._transfer_way([made], 0, None) is None
+
+
 def test_a_chunk_is_a_page_when_pages_are_larger_and_two_fit():
     assert ch.chunk_for(PAGE, 1 << 20) == 16 << 10
     assert ch.chunk_for(32 << 10, 1 << 20) == 32 << 10

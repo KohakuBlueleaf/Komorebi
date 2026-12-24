@@ -289,11 +289,8 @@ class TransferMixin:
             return "run" if fits and run.alive() else None
         if self._starting is not None:
             return None
-        size = launch_bytes(
-            channel_module.chunk_bytes(largest, channel_module.CHUNK_DEFAULT)
-        )
         if largest > channel_module.CHUNK_DEFAULT and (
-            size > self._launch_room() - REPORT_BYTES
+            launch_bytes(largest) > self._launch_room() - REPORT_BYTES
         ):
             return None  # two pages do not fit below the session's L1 buffers
         total = sum(
