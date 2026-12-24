@@ -29,6 +29,7 @@ class Scalar:
 
 U32 = Scalar("km.u32", "uint32_t")
 F32 = Scalar("km.fp32", "float")
+HALF = Scalar("km.fp32", "km::Half", 2)  # a float of a bfloat16 matrix's row
 
 
 @dataclass(frozen=True)

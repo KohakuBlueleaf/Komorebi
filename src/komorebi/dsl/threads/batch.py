@@ -11,7 +11,7 @@ from komorebi.dsl.compile.source import Where, file_of, refuse, source_of
 from komorebi.dsl.compile.tiles.products import is_product
 from komorebi.dsl.front import front
 from komorebi.dsl.front.names import spelling
-from komorebi.dsl.threads.front import F32, Array, type_of
+from komorebi.dsl.threads.front import F32, HALF, Array, type_of
 from komorebi.dsl.threads.graph import said_method
 from komorebi.dsl.threads.owner import km_name, returned, self_name
 
@@ -301,7 +301,7 @@ class Batch:
             kind, call = self.question, "km_question"
         else:
             kind, call = self.worked_out(node, given, said)
-        if not isinstance(kind, Array) or kind.element is not F32:
+        if not isinstance(kind, Array) or kind.element not in (F32, HALF):
             self.refuse(
                 node,
                 "a row is floats",
@@ -341,7 +341,7 @@ class Batch:
                 "a row is a function of its question",
                 f"write {said}(f(q) for q in {self.questions})",
             )
-        lines = self.unit.function(function, self, node)
+        lines = self.unit.row(function, self, node)
         takes = [lines.f.locals[each.arg].type for each in lines.f.arguments()]
         if takes != [self.question]:
             self.refuse(
