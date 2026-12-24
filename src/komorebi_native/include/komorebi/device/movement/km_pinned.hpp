@@ -15,34 +15,66 @@ namespace km {
         return ring.fifo_limit - ring.fifo_size;
     }
 
-    // `rows` runs of `columns` pages, `pitch` pages apart, as the next item of `cb`
-    // (`item` pages, those past the runs left as they are). False: gave up.
-    template <typename Mover, typename Tensor>
-    inline bool pinned_read(
-        const Mover& mover,
-        const km_command_t& command,
-        const Tensor& tensor,
-        uint32_t cb,
-        uint32_t item,
-        const volatile tt_l1_ptr uint32_t* read
-    ) {
-        if (!mover.reserve(cb, item)) {
-            return false;
+    // Mover A's reads into its rings, `kRings` {buffer, pages an item} each: items are
+    // asked for together while their rings have room, then landed with one barrier.
+    template <uint32_t kCount>
+    class PinnedReads {
+    public:
+        explicit PinnedReads(const uint32_t (&rings)[kCount][2]) : rings_(rings) {
         }
-        const uint32_t first = read[1], columns = read[2], rows = read[3];
-        const uint32_t bytes = columns * get_local_cb_interface(cb).fifo_page_size;
-        uint32_t to = get_write_ptr(cb);
-        for (uint32_t row = 0; row < rows; row++, to += bytes) {
-            if (!read_pages(
-                mover, command, tensor, first + row * read[4], columns, to
-            )) {
+
+        // The next item of ring `ring`: read[3] runs of read[2] pages of `tensor` from
+        // read[1], read[4] apart; pages past the runs stay as they are. False: gave up.
+        template <typename Mover, typename Tensor>
+        bool ask(
+            const Mover& mover,
+            const km_command_t& command,
+            const Tensor& tensor,
+            uint32_t ring,
+            const volatile tt_l1_ptr uint32_t* read
+        ) {
+            const uint32_t cb = rings_[ring][0], item = rings_[ring][1];
+            const LocalCBInterface& buffer = get_local_cb_interface(cb);
+            const uint32_t page = buffer.fifo_page_size;
+            const uint32_t end = buffer.fifo_wr_ptr + (asked_[ring] + 1) * item * page;
+            if (
+                asked_[ring] == kTogether || end > buffer.fifo_limit ||
+                !cb_pages_reservable_at_back(cb, (asked_[ring] + 1) * item)
+            ) {
+                land();
+            }
+            if (asked_[ring] == 0 && !mover.reserve(cb, item)) {
                 return false;
             }
+            uint32_t to = buffer.fifo_wr_ptr + asked_[ring] * item * page;
+            for (uint32_t row = 0; row < read[3]; row++, to += read[2] * page) {
+                if (!read_pages(
+                    mover, command, tensor, read[1] + row * read[4], read[2], to
+                )) {
+                    return false;
+                }
+            }
+            asked_[ring]++;
+            return true;
         }
-        noc_async_read_barrier();
-        cb_push_back(cb, item);
-        return true;
-    }
+
+        // Every item asked for is in L1 and compute's.
+        void land() {
+            noc_async_read_barrier();
+            for (uint32_t ring = 0; ring < kCount; ring++) {
+                if (asked_[ring] != 0) {
+                    cb_push_back(rings_[ring][0], asked_[ring] * rings_[ring][1]);
+                    asked_[ring] = 0;
+                }
+            }
+        }
+
+    private:
+        static constexpr uint32_t kTogether = 2;  // of a ring's 4: compute has the rest
+
+        const uint32_t (&rings_)[kCount][2];
+        uint32_t asked_[kCount] = {};
+    };
 
     // Until flag `flag` of `flags` carries the run's mark, then a page of `came` for
     // compute. False: gave up (at `port`, the flag in its slot).
@@ -77,15 +109,25 @@ namespace km {
         return true;
     }
 
-    // The next value of `out` (`item` pages, `send[3]` of them tiles) into slots
-    // `send[2]` .. of buffer `values` on rank `send[1]`, then flag `send[4]` there.
+    // Where mover B finds a value: slot `slot` - 1 of `values`, or `out`'s front (0).
+    inline uint32_t pinned_from(uint32_t values, uint32_t out, uint32_t slot) {
+        return (
+            slot == 0
+                ? get_read_ptr(out)
+                : pinned_base(values) +
+                    (slot - 1) * get_local_cb_interface(values).fifo_page_size
+        );
+    }
+
+    // `send[3]` tiles at `from` into slots `send[2]` .. of buffer `values` on rank
+    // `send[1]`, then flag `send[4]` there.
     template <typename Mover>
     inline bool pinned_send(
         const Mover& mover,
         const km_command_t& command,
         uint32_t values,
         uint32_t flags,
-        uint32_t out,
+        uint32_t from,
         const volatile tt_l1_ptr uint32_t* send
     ) {
         const auto landed = [&] {
@@ -106,7 +148,7 @@ namespace km {
         const uint32_t core = mover.core_of(send[1]);
         const uint32_t tile = get_local_cb_interface(values).fifo_page_size;
         noc_async_write(
-            get_read_ptr(out),
+            from,
             mover.core_noc(core, pinned_base(values) + send[2] * tile),
             send[3] * tile
         );

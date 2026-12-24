@@ -40,6 +40,7 @@ class {name}(
     flags: km.L1[km.u32, {flags}, 4] = km.own(push=None, raw=True)
     came: km.L1[km.u32, {flags}, 4] = km.own(push="mover_a", raw=True)
     token: km.L1[km.u32, {tokens}, 4] = km.own(push="pack", raw=True)
+    ready: km.L1[km.u32, 16, 4] = km.own(push="pack", raw=True)
     out: km.L1[km.fp32, {out}, 32, 32] = km.own(push="pack")
 {rings}
 
@@ -62,6 +63,8 @@ READER = """// {title}: mover A's reads and arrivals for each core's threads.
 
 namespace {space} {{
 
+    constexpr uint32_t kRings[][2] = {{{ring_table}}};
+
     template <{types}>
     inline bool threads_reader(
         km::Movement& mover,
@@ -74,10 +77,12 @@ namespace {space} {{
         const volatile tt_l1_ptr uint32_t* words = km::l1(plan);
         const volatile tt_l1_ptr uint32_t* read = words + words[1];
         {unused}
+        km::PinnedReads reads(kRings);
         for (uint32_t at = 0; at < words[0]; at++, read += {read_words}) {{
             bool ok = true;
             switch (read[0]) {{
                 case 0:
+                    reads.land();
                     ok = km::pinned_arrived(
                         mover, command, kFieldFlags, kFieldCame, read[1], mark
                     );
@@ -90,6 +95,7 @@ namespace {space} {{
                 return false;
             }}
         }}
+        reads.land();
         return true;
     }}
 
@@ -117,14 +123,17 @@ namespace {space} {{
         *km::l1(km::pinned_base(kFieldFlags)) = mark;
         {unused}
         for (uint32_t at = 0; at < words[4]; at++, out += {out_words}) {{
-            if (!mover.wait_front(kFieldOut, {item})) {{
+            const uint32_t cb = out[5] == 0 ? kFieldOut : kFieldReady;
+            const uint32_t pages = out[5] == 0 ? {item} : 1;
+            if (!mover.wait_front(cb, pages)) {{
                 return false;
             }}
+            const uint32_t from = km::pinned_from(kFieldValues, kFieldOut, out[5]);
             bool ok = true;
             switch (out[0]) {{
                 case 0:
                     ok = km::pinned_send(
-                        mover, command, kFieldValues, kFieldFlags, kFieldOut, out
+                        mover, command, kFieldValues, kFieldFlags, from, out
                     );
                     break;
 {outs}
@@ -135,7 +144,7 @@ namespace {space} {{
                 return false;
             }}
             noc_async_write_barrier();
-            cb_pop_front(kFieldOut, {item});
+            cb_pop_front(cb, pages);
         }}
         return true;
     }}
@@ -199,6 +208,12 @@ if (!compute.wait_front<false>(kFieldCame, 1)) {
     return;
 }
 cb_pop_front(kFieldCame, 1);
+"""
+READY = """
+if (!compute.reserve_back(kFieldReady, 1)) {
+    return;
+}
+cb_push_back(kFieldReady, 1);  // pack's: every value before it is in its slots
 """
 ZERO = f"""
 km::pack_format<kFieldValues>();
@@ -350,13 +365,13 @@ class Source:
     def movement(self):
         placed, item = self.placed, max(self.placed.most_out, 1)
         reads = [
-            f"case {n}:\n    ok = km::pinned_read(\n        mover, command, {name}, "
-            f"kFieldRing{ring}, {placed.rings[ring].tiles}, read\n    );\n    break;"
+            f"case {n}:\n    ok = reads.ask(mover, command, {name}, {ring}, read);\n"
+            "    break;"
             for n, (name, ring) in enumerate(placed.sources, 1)
         ]
         outs = [
             f"case {n}:\n    ok = km::write_pages(\n        mover, command, {name}, "
-            "out[1], out[2], get_read_ptr(kFieldOut)\n    );\n    break;"
+            "out[1], out[2], from\n    );\n    break;"
             for n, name in enumerate(placed.sinks, 1)
         ]
         kinds = [camel(name) for name in self.names]
@@ -367,6 +382,11 @@ class Source:
             takes=",\n        ".join(
                 f"const {kind}& {name}" for kind, name in zip(kinds, self.names)
             ),
+            ring_table=", ".join(
+                f"{{kFieldRing{n}, {ring.tiles}}}"
+                for n, ring in enumerate(placed.rings)
+            )
+            or "{0, 0}",
             unused=" ".join(f"static_cast<void>({name});" for name in self.names),
             reads=indented("\n".join(reads), 16),
             outs=indented("\n".join(outs), 16),
@@ -429,6 +449,9 @@ class Source:
 
     def came_case(self, case):
         return CAME
+
+    def ready_case(self, case):
+        return READY
 
     def zero_case(self, case):
         return ZERO

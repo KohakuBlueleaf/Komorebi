@@ -14,6 +14,7 @@ travels or stays there and its bytes.
 | [same.py](same.py) | a matrix product, and a convolution of 1, 2 or 3 dimensions: one thread body, another `source` | one a tile of the output; what they share is cast |
 | [wide.py](wide.py) | the same of a network of 512, 512, 512 with biases | one a question |
 | [product.py](product.py) | a matrix product split over K | one a rank, their shares added up a tree |
+| [tree.py](tree.py) | product.py beside a handler with `km.reduce(form="tree")` | the same |
 | [tile.py](tile.py) | a renderer's tile in five steps | its planes stay, one wait for its shadow |
 | [path.py](path.py) | plain path tracing in a grid of cells | one a path, one loop over its bounces |
 
@@ -31,7 +32,9 @@ python wide.py                   # the same of a wide network on 12 cores
 python same.py                   # small products and convolutions on 1, 12 and more cores
 python same.py conv512 --cores all --report
 python product.py --threads 1 12 118
+python tree.py --ranks 1 12 118 --inner 118
 python tile.py --ranks 1 12 64
+python tile.py --ranks 2 12 64 --apart   # the shadows on cores of their own
 ```
 
 ## Measured
@@ -97,16 +100,24 @@ and 3.56 million a second).
 
 ### Threads that send and wait for tiles
 
-Card 0, 2026-12-25, the median of 3 runs. `product.py`: 1 x 64 tiles by 64 x 7 (bfloat16,
+One card, 2026-12-25, the median of 3 runs. `product.py`: 1 x 64 tiles by 64 x 7 (bfloat16,
 HiFi4), a thread a rank, their shares added up a tree; the error against float64 is
 1.7e-4 of the root mean square on every count.
 
 | Threads | 1 | 2 | 12 | 32 | 118 |
 |---|---:|---:|---:|---:|---:|
-| us | 55.2 | 33.3 | 19.0 | 21.5 | 24.8 |
+| us | 38.2 | 23.6 | 14.9 | 16.2 | 18.8 |
 
 Past 12 threads a share is a few products and the tree is what takes the time: a level
-is 7 float32 tiles packed, sent, unpacked and added.
+is 7 float32 tiles sent (0.8 us), waited for, and added (0.7 us).
+
+`tree.py`: the same with K 118 tiles, beside a handler that reduces the shares with
+`km.reduce(form="tree")`; the median of 5 runs, both errors 1.7e-4.
+
+| Ranks | 1 | 2 | 4 | 12 | 32 | 64 | 118 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| threads, us | 65.0 | 37.1 | 24.1 | 17.5 | 18.7 | 18.8 | 20.0 |
+| `km.reduce`, us | 62.7 | 36.0 | 23.9 | 17.5 | 17.6 | 18.9 | 19.6 |
 
 `tile.py`: 64 tiles of five steps, `tile` started before `shadow`, so that every tile
 stands at its wait with its two planes in L1 while the core works on the others. The
@@ -114,7 +125,14 @@ largest error against float64 is 9.4e-8.
 
 | Ranks | 1 | 12 | 64 |
 |---|---:|---:|---:|
-| us | 328.6 | 34.6 | 10.9 |
+| us | 217.5 | 24.2 | 9.6 |
+
+With `--apart` the shadows are on the last half of the ranks, and each of the 64 is sent
+to its tile's core.
+
+| Ranks | 2 | 12 | 64 | 118 |
+|---|---:|---:|---:|---:|
+| us | 180.8 | 34.9 | 11.7 | 12.1 |
 
 ### One body, products and convolutions
 

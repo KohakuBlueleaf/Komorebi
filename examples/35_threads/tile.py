@@ -1,7 +1,7 @@
 """A renderer's tile: five steps, each where the last one left its planes; the shadow is
 another thread's, and the core takes other tiles while one waits for it. See README.md.
 
-    python tile.py --ranks 1 12 64
+    python tile.py --ranks 2 12 64 --apart    # the shadows on cores of their own
 """
 
 import argparse
@@ -65,6 +65,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--ranks", type=int, nargs="+", default=[1, 12, 64])
     parser.add_argument("--repeat", type=int, default=3)
+    parser.add_argument(
+        "--apart", action="store_true", help="shadows on the last half of the ranks"
+    )
     args = parser.parse_args()
     rng, tiles = np.random.default_rng(1), Screen.TILES.default
     rays = rng.uniform(-1, 1, (tiles, 2, 32, 32)).astype(np.float32)
@@ -72,7 +75,11 @@ def main():
     want, right = expected(rays, paint), True
     with km.Session() as session:
         for ranks in args.ranks:
-            program = Screen(session, ranks=ranks, rays=rays, paint=paint)
+            place = None
+            if args.apart:
+                half = ranks // 2
+                place = {"tile": range(half), "shadow": range(half, ranks)}
+            program = Screen(session, ranks=ranks, place=place, rays=rays, paint=paint)
             both = [Screen.tile, Screen.shadow]
             times = [program.run(both, tiles).microseconds for _ in range(args.repeat)]
             error = np.abs(program.display.read() - want).max()
