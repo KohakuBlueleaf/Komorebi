@@ -70,6 +70,10 @@ def expected(values, threads, steps):
     return total
 
 
+def log(line):
+    print(line, file=sys.stderr)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--ranks", type=int, help="cores (default: every one)")
@@ -81,7 +85,7 @@ def main():
     keys, slots = Lookup.KEYS.default, Lookup.SLOTS.default
     values = np.random.default_rng(1).integers(0, 1 << 32, keys, np.uint32)
     exact, times = True, []
-    with km.Session() as session:
+    with km.Session(log=log) as session:
         program = Lookup(
             session,
             ranks=args.ranks,

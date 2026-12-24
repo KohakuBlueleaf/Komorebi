@@ -1666,6 +1666,9 @@ def compute_source(compiled, walk=True):
         first_out = writes[0].name
         if writes[0].index_b is not None:
             first_out += ".mover_a"
+    else:  # the first field compute packs
+        packed = [b for b in compiled.buffers if b.name in compiled.summed_fields]
+        first_out = packed[0].name if packed else first_out
     first_in, first_out = shared.startup(compiled, first_in, first_out)
     lines += [
         f"{INDENT}km::Compute compute;",

@@ -70,20 +70,18 @@ namespace km {
     }
 
 #if defined(COMPILE_FOR_TRISC)
-    // A row of `columns` tiles of buffer `cb` filled, row i from `values(i)`, i below
-    // `rows`: a third of the rows on each compute CPU; pack holds the pages and pushes.
-    template <typename ComputeType, typename Values>
-    inline void fill_rows(
+    // The L1 address of `columns` free tiles of buffer `cb`, on every compute CPU (0:
+    // the wait gave up), and `mine` the first of its rows, each third one, to fill.
+    template <typename ComputeType>
+    inline uint32_t rows_open(
         const ComputeType& compute,
         bool ok,
         uint32_t cb,
         uint32_t columns,
-        uint32_t rows,
-        uint32_t count,
-        uint32_t bytes,
-        Values values
+        uint32_t& mine
     ) {
-        uint32_t tiles = 0, mine = 0;
+        uint32_t tiles = 0;
+        mine = 0;
         PACK(({
             if (ok && compute.reserve_back(cb, columns)) {
                 tiles = get_local_cb_interface(cb).fifo_wr_ptr << cb_addr_shift;
@@ -97,9 +95,11 @@ namespace km {
             tiles = ckernel::mailbox_read(ckernel::ThreadId::PackThreadId);
             mine = 1;
         }));
-        for (uint32_t row = mine; tiles != 0 && row < rows; row += 3) {
-            row_to_tiles(tiles, row, columns, values(row), count, bytes);
-        }
+        return tiles;
+    }
+
+    // Every compute CPU's rows are filled: pack pushes the tiles.
+    inline void rows_close(uint32_t cb, uint32_t columns, uint32_t tiles) {
         __sync_synchronize();  // the rows are in L1 before pack hears of them
         UNPACK((ckernel::mailbox_write(ckernel::ThreadId::PackThreadId, 1)));
         MATH((ckernel::mailbox_write(ckernel::ThreadId::PackThreadId, 1)));
@@ -110,6 +110,27 @@ namespace km {
                 cb_push_back(cb, columns);
             }
         }));
+    }
+
+    // A row of `columns` tiles of buffer `cb` filled, row i from `values(i)`, i below
+    // `rows`: a third of the rows on each compute CPU.
+    template <typename ComputeType, typename Values>
+    inline void fill_rows(
+        const ComputeType& compute,
+        bool ok,
+        uint32_t cb,
+        uint32_t columns,
+        uint32_t rows,
+        uint32_t count,
+        uint32_t bytes,
+        Values values
+    ) {
+        uint32_t mine;
+        const uint32_t tiles = rows_open(compute, ok, cb, columns, mine);
+        for (uint32_t row = mine; tiles != 0 && row < rows; row += 3) {
+            row_to_tiles(tiles, row, columns, values(row), count, bytes);
+        }
+        rows_close(cb, columns, tiles);
     }
 
     // The L1 address of the `pages` tiles at buffer `cb`'s front, on every compute CPU,
