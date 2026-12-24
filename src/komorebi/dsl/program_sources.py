@@ -556,6 +556,8 @@ def movement_includes(compiled):
         lines.append('#include "komorebi/device/tensors/km_ask.hpp"')
     if "broadcast" in compiled.includes:
         lines.append('#include "komorebi/device/movement/km_broadcast.hpp"')
+    if "turns" in compiled.includes:
+        lines.append('#include "komorebi/device/movement/km_turns.hpp"')
     if compiled.overlays:
         lines.append('#include "komorebi/device/overlays/km_overlay.hpp"')
     if compiled.regions:
