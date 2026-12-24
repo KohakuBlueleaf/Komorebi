@@ -112,6 +112,7 @@ def test_a_batch_fills_a_field_and_answers_each_message():
     assert "km::value_bits((question + kQuestionAnswer), 1, 4) == 0" in compute
     assert program.message_needs == {
         "message_bytes": 64,
+        "full_packets": True,
         "body_bytes": 128,
         "body_packet": 16,
     }

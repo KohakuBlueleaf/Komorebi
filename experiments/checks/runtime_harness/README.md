@@ -27,7 +27,7 @@ added there, or a change in what one means, is made in `messages_config` too.
 ## Running it
 
     python experiments/checks/runtime_harness/run.py                  # every scenario, one form
-    python experiments/checks/runtime_harness/run.py --rows --tsan    # also row leaders, TSAN
+    python experiments/checks/runtime_harness/run.py --rows --full --tsan  # also row leaders, full packets, TSAN
     python experiments/checks/runtime_harness/run.py exit_partial_group
     python experiments/checks/runtime_harness/run.py --tree <other checkout>
 
