@@ -11,7 +11,8 @@ host; its products on the card are emulated here, not run.
 
 ## Files
 
-- `othello.py`: self-play as a thread program, for the card.
+- `othello.py`: self-play, and the search for one move, as a thread program for the card.
+- `web/`: a page to play against it: `server.py` and `page.html`.
 - `game/othello.hpp`: the rules. A board is two 32-bit halves.
 - `search/tree.hpp`: one game's tree in a fixed block.
   - `card.py`: a game on every core with a stand-in for the network.
@@ -39,11 +40,16 @@ python projects/selfplay/train/strength.py <out>/kept_015.npz
 python projects/selfplay/search/instructions.py 128 256 384
 python projects/selfplay/search/card.py
 python projects/selfplay/othello.py
+python projects/selfplay/web/server.py               # then open http://127.0.0.1:8765/
+python projects/selfplay/web/server.py --host-only   # without a card
 ```
 
 - `run.py` needs torch and a GPU that no other process uses; it stops when one appears.
   It writes a network each time one is kept, and a line a generation to `log.jsonl`.
 - `instructions.py` needs the card's compiler (`TT_METAL_HOME`), no card.
+- `server.py` holds its card until it is interrupted. It answers whoever reaches its
+  address (`--host`), without a password. With `--host-only`, `--network` takes a kept
+  network.
 - `card.py` and `othello.py` need a card, or `kmr prebuild --cards 0` in front to build
   alone.
 - The C++ is built on first use by g++ with OpenMP into `build/`.
@@ -173,6 +179,25 @@ So the block holds 256 simulations a move. Training and the card use 128, for wh
 the large network in bfp8_b are 1,307,648 of the about 1,350,000 bytes a program has, too
 many once messages and tiles need room; with `othello.py`'s trees they are 1,109,344. In bfloat16 the
 large network does not fit beside any tree.
+
+## Playing against it
+
+For one move every core searches the same position: `think`, 8 threads a core, 944 trees,
+each with its own noise at the root. Each sends its root's visits to one home of 64
+counts that adds them, and the most visited square is played. The page shows, after each
+of its moves:
+
+- the visits on every square, and the value its player expects;
+- for every core, at its place in the program's grid, the move its own trees prefer, its
+  simulations and the share of the time it was busy.
+
+A person picks a colour and the simulations a tree, takes moves back, or watches it play
+itself. It plays with the stand-in for now, so it plays badly.
+
+At 128 simulations a tree a search takes 6.4 to 6.8 ms early in the game (2026-12-25,
+AICLK 1,350 MHz); in the three positions compared, its visits and value are those of the
+same 944 trees searched on the host. A move on the page takes about 2 s: every run loads
+the program again and reads back the memory of its threads.
 
 ## Checks
 

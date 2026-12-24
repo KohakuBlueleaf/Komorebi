@@ -1,0 +1,333 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Othello against the card</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f4f4f2; --surface: #ffffff; --ink: #191919; --ink-2: #5f5f5f; --line: #dcdcd8;
+  --accent: #2370cd; --same: #cce3fd; --same-bar: #2370cd; --other: #ececea;
+  --other-bar: #8a8a86; --felt: #2f7a5c; --felt-line: #225c45;
+  --seq: 37, 112, 205; --on-seq: #ffffff;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #121212; --surface: #191919; --ink: #efefef; --ink-2: #a3a3a3; --line: #333333;
+    --accent: #6aabf1; --same: #0f4a96; --same-bar: #84b9f3; --other: #2a2a2a;
+    --other-bar: #8d8d8d; --felt: #25654b; --felt-line: #184534;
+    --seq: 81, 156, 237; --on-seq: #121212;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; padding: 20px 24px; background: var(--page); color: var(--ink);
+  font: 15px/1.45 system-ui, sans-serif;
+}
+main {
+  display: grid; gap: 24px; max-width: 1240px; margin: 0 auto;
+  grid-template-columns: minmax(320px, 560px) minmax(320px, 1fr);
+}
+h1 { font-size: 20px; margin: 0; }
+h2 { font-size: 15px; margin: 0 0 8px; }
+p { margin: 0; }
+.quiet { color: var(--ink-2); font-size: 13px; }
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 16px; }
+.stack { display: grid; gap: 16px; align-content: start; }
+.row { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+button, select {
+  font: inherit; color: var(--ink); background: var(--surface);
+  border: 1px solid var(--line); border-radius: 6px; padding: 6px 12px; min-height: 36px;
+}
+button:hover:not(:disabled) { border-color: var(--accent); }
+button:disabled { opacity: .45; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.board { display: grid; grid-template-columns: 20px repeat(8, 1fr); gap: 0; }
+.board span { color: var(--ink-2); font-size: 12px; display: grid; place-items: center; }
+.board button {
+  aspect-ratio: 1; min-height: 0; padding: 0; border-radius: 0; background: var(--felt);
+  border: 1px solid var(--felt-line); display: grid; place-items: center; opacity: 1;
+}
+.disc { width: 80%; aspect-ratio: 1; border-radius: 50%; }
+.black { background: #161616; box-shadow: inset 0 0 0 1px #4a4a4a; }
+.white { background: #f6f6f2; box-shadow: inset 0 0 0 1px #b9b9b2; }
+.last { outline: 3px solid #f2a600; outline-offset: -1px; }
+.board .legal { cursor: pointer; }
+.board .legal::after {
+  content: ""; width: 26%; aspect-ratio: 1; border-radius: 50%; background: rgba(255, 255, 255, .45);
+}
+.board .legal:hover { background: var(--felt-line); }
+.score { display: flex; gap: 20px; font-size: 22px; font-variant-numeric: tabular-nums; align-items: center; }
+.score .disc { width: 20px; display: inline-block; vertical-align: -3px; margin-right: 6px; }
+
+.looked { display: grid; grid-template-columns: minmax(200px, 264px) 1fr; gap: 20px; }
+.heat { display: grid; grid-template-columns: repeat(8, 1fr); gap: 2px; }
+.heat div {
+  aspect-ratio: 1; display: grid; place-items: center; font-size: 11px; border-radius: 3px;
+  background: var(--other); font-variant-numeric: tabular-nums;
+}
+.heat .disc { width: 56%; }
+.heat .chosen { outline: 2px solid var(--ink); }
+.number { font-size: 30px; font-variant-numeric: tabular-nums; line-height: 1.2; }
+.scale { position: relative; height: 8px; border-radius: 4px; background: var(--other); margin: 6px 0 4px; }
+.scale::before { content: ""; position: absolute; left: 50%; top: -3px; bottom: -3px; width: 1px; background: var(--ink-2); }
+.scale i { position: absolute; top: -3px; width: 4px; height: 14px; border-radius: 2px; background: var(--accent); transform: translateX(-2px); }
+.ends { display: flex; justify-content: space-between; }
+
+.chip { display: grid; gap: 2px; }
+.chip div {
+  height: 30px; border-radius: 3px; background: var(--other); font-size: 12px; padding: 3px 4px;
+  position: relative; text-align: center;
+}
+.chip .same { background: var(--same); }
+.chip div::after {
+  content: ""; position: absolute; left: 0; bottom: 0; height: 3px; border-radius: 0 2px 2px 0;
+  width: calc(var(--busy) * 100%); background: var(--other-bar);
+}
+.chip .same::after { background: var(--same-bar); }
+.chip .count { background: none; border: 1px dashed var(--line); }
+.key i { display: inline-block; width: 14px; height: 14px; border-radius: 3px; vertical-align: -2px; margin-right: 5px; }
+.key span { margin-right: 14px; }
+.scroll { overflow: auto; max-height: 260px; margin-top: 8px; }
+table { border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+td, th { padding: 2px 14px 2px 0; text-align: right; }
+@media (max-width: 860px) {
+  main { grid-template-columns: minmax(0, 1fr); }
+  .looked { grid-template-columns: minmax(0, 1fr); }
+}
+</style>
+<main>
+  <section class="stack">
+    <div>
+      <h1>Othello against <span id="engine">the card</span></h1>
+      <p class="quiet" id="note"></p>
+    </div>
+    <div class="row">
+      <label>You play
+        <select id="colour"><option value="black">black, first</option><option value="white">white</option></select>
+      </label>
+      <label>Simulations a tree
+        <select id="simulations"><option>16</option><option>32</option><option>64</option><option selected>128</option></select>
+      </label>
+    </div>
+    <div class="board" id="board"></div>
+    <div class="row">
+      <div class="score">
+        <span><i class="disc black"></i><span id="blacks">2</span></span>
+        <span><i class="disc white"></i><span id="whites">2</span></span>
+      </div>
+      <p id="status" role="status" style="flex: 1; min-width: 200px"></p>
+    </div>
+    <div class="row">
+      <button id="new">New game</button>
+      <button id="undo">Undo</button>
+      <button id="watch">Watch it play itself</button>
+    </div>
+  </section>
+  <section class="stack">
+    <div class="panel">
+      <h2 id="looked-title">The last search</h2>
+      <p class="quiet" id="none">It appears here after the first move of its own.</p>
+      <div class="looked" id="looked" hidden>
+        <div>
+          <div class="heat" id="heat"></div>
+          <p class="quiet" style="margin-top: 6px">Share of the visits, in %, by square</p>
+        </div>
+        <div class="stack">
+          <div>
+            <p class="quiet">Expected result for <span id="side"></span></p>
+            <p class="number" id="value"></p>
+            <div class="scale"><i id="mark"></i></div>
+            <div class="ends quiet"><span>loses</span><span>wins</span></div>
+          </div>
+          <p class="quiet" id="cost"></p>
+        </div>
+      </div>
+    </div>
+    <div class="panel" id="chip-panel" hidden>
+      <h2>What each core preferred</h2>
+      <div class="chip" id="chip"></div>
+      <p class="quiet key" style="margin-top: 10px">
+        <span><i style="background: var(--same)"></i>the move played</span>
+        <span><i style="background: var(--other)"></i>another move</span>
+        <span><i style="background: var(--same-bar); height: 3px; vertical-align: 3px"></i>share of the time busy</span>
+        <span><i style="border: 1px dashed var(--line)"></i>counts messages</span>
+      </p>
+      <details class="quiet"><summary>As a table</summary><div class="scroll"><table id="table"></table></div></details>
+    </div>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const name = (square) => "ABCDEFGH"[square % 8] + (Math.floor(square / 8) + 1);
+const other = { black: "white", white: "black" };
+const title = (word) => word[0].toUpperCase() + word.slice(1);
+let moves = [], turns = [], thoughts = [], state = null, watching = false, epoch = 0, engine = "";
+
+async function ask(path, body) {
+  const got = await fetch(path, { method: "POST", body: JSON.stringify(body) });
+  if (!got.ok) throw new Error(await got.text());
+  return got.json();
+}
+
+const person = () => (watching ? null : $("colour").value);
+
+function drawBoard(thinking) {
+  const cells = [document.createElement("span")];
+  for (const letter of "ABCDEFGH") cells.push(label(letter));
+  for (let square = 0; square < 64; square++) {
+    if (square % 8 === 0) cells.push(label(square / 8 + 1));
+    const cell = document.createElement("button");
+    const colour = state.black.includes(square) ? "black" : state.white.includes(square) ? "white" : null;
+    const legal = !thinking && state.turn === person() && state.legal.includes(square);
+    cell.dataset.square = square;
+    cell.disabled = !legal;
+    cell.setAttribute("aria-label", `${name(square)}, ${colour ?? (legal ? "a legal move" : "empty")}`);
+    if (colour) {
+      const disc = document.createElement("i");
+      disc.className = `disc ${colour}` + (moves.at(-1) === square ? " last" : "");
+      cell.append(disc);
+    }
+    if (legal) {
+      cell.className = "legal";
+      cell.onclick = () => play(square);
+    }
+    cells.push(cell);
+  }
+  $("board").replaceChildren(...cells);
+  $("blacks").textContent = state.black.length;
+  $("whites").textContent = state.white.length;
+}
+
+function label(text) {
+  const span = document.createElement("span");
+  span.textContent = text;
+  return span;
+}
+
+function say(thinking) {
+  const passed = state.passed ? `${title(other[state.turn])} has no move and passes. ` : "";
+  let text = "";
+  if (state.over) {
+    const lead = state.black.length - state.white.length;
+    text = lead === 0 ? "The game is a draw." : `${lead > 0 ? "Black" : "White"} wins by ${Math.abs(lead)}.`;
+  } else if (thinking) {
+    text = `${passed}${title(engine)} is thinking for ${state.turn}.`;
+  } else {
+    text = `${passed}Your move, ${state.turn}.`;
+  }
+  $("status").textContent = text;
+  $("undo").disabled = watching || !turns.includes(person());
+  $("watch").textContent = watching ? "Stop watching" : "Watch it play itself";
+}
+
+function drawThought() {
+  const thought = thoughts.findLast((each) => each);
+  $("none").hidden = Boolean(thought);
+  $("looked").hidden = !thought;
+  $("chip-panel").hidden = !thought || thought.cores.length === 0;
+  $("looked-title").textContent = "The last search";
+  if (!thought) return;
+  const { position, visits, value, cores } = thought;
+  const all = visits.reduce((a, b) => a + b, 0), most = Math.max(...visits);
+  $("looked-title").textContent = `The last search: ${position.turn} plays ${name(thought.move)}`;
+  $("heat").replaceChildren(...visits.map((count, square) => {
+    const cell = document.createElement("div");
+    const colour = position.black.includes(square) ? "black" : position.white.includes(square) ? "white" : null;
+    if (colour) {
+      const disc = document.createElement("i");
+      disc.className = `disc ${colour}`;
+      cell.append(disc);
+      cell.title = `${name(square)}: ${colour}`;
+    } else if (position.legal.includes(square)) {
+      const share = count / all;
+      cell.textContent = share >= 0.005 ? Math.round(100 * share) : "<1";
+      cell.style.background = `rgba(var(--seq), ${0.12 + 0.88 * count / most})`;
+      if (count / most > 0.75) cell.style.color = "var(--on-seq)";
+      cell.title = `${name(square)}: ${count.toLocaleString("en")} visits`;
+    }
+    if (square === thought.move) cell.classList.add("chosen");
+    return cell;
+  }));
+  $("side").textContent = position.turn;
+  $("value").textContent = (value < 0 ? "−" : "+") + Math.abs(value).toFixed(2);
+  $("mark").style.left = `${50 + 50 * Math.max(-1, Math.min(1, value))}%`;
+  $("cost").textContent = `${all.toLocaleString("en")} visits by ${thought.trees} trees, ` +
+    `${(1000 * thought.seconds).toFixed(1)} ms`;
+  if (cores.length) drawChip(thought);
+}
+
+function drawChip({ cores, grid, move }) {
+  const [columns, rows] = grid;
+  $("chip").style.gridTemplateColumns = `repeat(${columns}, minmax(0, 1fr))`;
+  const cells = [], lines = ["<tr><th>core</th><th>column, row</th><th>move</th><th>simulations</th><th>busy</th></tr>"];
+  for (let at = 0; at < columns * rows; at++) {
+    const cell = document.createElement("div"), core = cores[at];
+    const where = `${at % columns}, ${Math.floor(at / columns)}`;
+    cell.style.setProperty("--busy", core ? core.busy : 0);
+    if (core) {
+      const busy = `${Math.round(100 * core.busy)} %`;
+      cell.textContent = name(core.move);
+      cell.className = core.move === move ? "same" : "";
+      cell.title = `Core ${at} (${where}): ${name(core.move)}, ${core.simulations} simulations, busy ${busy}`;
+      lines.push(`<tr><td>${at}</td><td>${where}</td><td>${name(core.move)}</td><td>${core.simulations}</td><td>${busy}</td></tr>`);
+    } else {
+      cell.className = "count";
+      cell.title = `Core ${at} (${where}): counts messages`;
+    }
+    cells.push(cell);
+  }
+  $("chip").replaceChildren(...cells);
+  $("table").innerHTML = lines.join("");
+}
+
+// Draws the game as it stands, and lets the engine move while it is its turn.
+async function go() {
+  const mine = ++epoch;
+  try {
+    while (true) {
+      state = await ask("/state", { moves });
+      if (mine !== epoch) return;
+      engine = state.engine;
+      $("engine").textContent = engine;
+      $("note").textContent = `${state.trees} trees search every position. ${state.note}`;
+      turns[moves.length] = state.over ? null : state.turn;
+      const thinking = !state.over && state.turn !== person();
+      drawBoard(thinking);
+      drawThought();
+      say(thinking);
+      if (!thinking) return;
+      const thought = await ask("/think", { moves, simulations: Number($("simulations").value) });
+      if (mine !== epoch) return;
+      thoughts[moves.length] = { ...thought, trees: state.trees, grid: state.grid };
+      moves.push(thought.move);
+    }
+  } catch (error) {
+    $("status").textContent = `The server did not answer: ${error.message}. Press New game to go on.`;
+  }
+}
+
+function play(square) {
+  moves.push(square);
+  go();
+}
+
+function cut(length) {
+  moves.length = turns.length = thoughts.length = length;
+}
+
+$("new").onclick = () => { cut(0); go(); };
+$("undo").onclick = () => {
+  let length = moves.length - 1;
+  while (length > 0 && turns[length] !== person()) length--;
+  if (length < 0 || turns[length] !== person()) return;
+  cut(length);
+  go();
+};
+$("watch").onclick = () => { watching = !watching; if (watching && state.over) cut(0); go(); };
+$("colour").onchange = () => { watching = false; cut(0); go(); };
+go();
+</script>
+</html>

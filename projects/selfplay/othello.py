@@ -461,6 +461,17 @@ class Tree:
         if self.edges[0] >> 8 & 0xFF:
             self.add_noise()
 
+    def outlook(self) -> km.u32:
+        """ZERO + the mean value of the root's simulations for its player to move."""
+        first = self.edges[0] >> 16
+        total = 0
+        for edge in range(first, first + (self.edges[0] >> 8 & 0xFF)):
+            total = total + self.sums[edge] & WORD
+        visits = max(1, (self.seen[0] & LOW) - 1)
+        if total >> 31:
+            return ZERO - (0 - total & WORD) // visits
+        return ZERO + total // visits
+
     def discs(self) -> km.u32:
         """The discs of the player to move less the other's, wrapped below 0."""
         own = count(self.own_low[0]) + count(self.own_high[0])
@@ -483,8 +494,11 @@ def logit(answer: km.Words[33], square: km.u32) -> km.u32:
 
 class Othello(km.Program):
     SIMULATIONS = km.constant(128)  # visits a root gets before its move
-    GAMES = km.constant(64)
+    GAMES = km.constant(64)  # or trees of one position
     results: km.Home[km.Words[5], GAMES]  # plies, answers, discs, digest, trail
+
+    votes: km.Home[km.u32, 64] = km.home(merge=km.add)  # a move's visits, every tree's
+    thoughts: km.Home[km.Words[4], GAMES]  # a tree's move, its visits, all, outlook
 
     def evaluate(self, position: km.Words[4]) -> km.Words[33]:
         """The position's value and 64 logits in bfloat16 (Tree.expand). A stand-in for
@@ -517,6 +531,37 @@ class Othello(km.Program):
                 tree.plies, tree.answers, tree.discs(), tree.digest, tree.trail
             ),
         )
+
+    @km.thread
+    def think(
+        self, number: km.u32, own_low: km.u32, own_high: km.u32, other_low: km.u32,
+        other_high: km.u32, simulations: km.u32, seed: km.u32,
+    ):  # fmt: skip
+        """One of many trees of one position, each with its own noise: its visits go to
+        every tree's votes."""
+        tree: km.Held[Tree] = Tree(number)
+        tree.random = step((seed + 2 * number) * 2654435769 & WORD | 1)
+        tree.begin(km.Words[4](own_low, own_high, other_low, other_high))
+        while tree.searching(simulations):
+            if tree.select():
+                position = tree.position(tree.leaf)
+                where = number + tree.answers
+                answer: km.Words[33] = km.ask(self.evaluate[where], position)
+                tree.expand(answer)
+        first = tree.edges[0] >> 16
+        found = first
+        for edge in range(first, first + (tree.edges[0] >> 8 & 0xFF)):
+            visits = tree.tried[edge] & LOW
+            if visits > tree.tried[found] & LOW:
+                found = edge
+            km.emit(self.votes[tree.worth[edge] >> 16], visits)
+        km.emit(
+            self.thoughts[number],
+            km.Words[4](
+                tree.worth[found] >> 16, tree.tried[found] & LOW,
+                tree.seen[0] & LOW, tree.outlook(),
+            ),
+        )  # fmt: skip
 
 
 def expected(games, simulations):

@@ -22,6 +22,20 @@ def answers(evaluators, asked, boards):
     return values, logits
 
 
+def stand_in(positions):
+    """search/stand_in.hpp's answers, as an evaluator gives them."""
+    a, b, c, d = np.ascontiguousarray(positions, np.uint32).T
+    state = a ^ b * np.uint32(3) ^ c * np.uint32(5) ^ d * np.uint32(7) | np.uint32(1)
+    drawn = np.empty((len(positions), 33), np.uint32)
+    for i in range(33):
+        for shift in (13, -17, 5):
+            state = state ^ (state << shift if shift > 0 else state >> -shift)
+        drawn[:, i] = state
+    halves = drawn[:, 1:, None] >> np.array([0, 16], np.uint32) & np.uint32(0x807F)
+    values = (0x3E00 | drawn[:, 0] & 0x807F).astype(np.uint16)
+    return values, (0x3F80 | halves).astype(np.uint16).reshape(-1, 64)
+
+
 def play(evaluators, positions, players, simulations, threads=THREADS, **options):
     """Plays games to their ends (native.Games' options) and returns their turns and
     discs. Half the games search while the other half's questions are answered."""
