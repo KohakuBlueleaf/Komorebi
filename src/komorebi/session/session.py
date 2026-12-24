@@ -118,6 +118,7 @@ class Session(OpenMixin, MemoryMixin, TransferMixin, LoadMixin):
 
     def __exit__(self, kind, error, traceback):
         try:
+            self.unload()
             if self.run is not None and not self.run.stopped:
                 if kind is None:
                     self.run.stop()

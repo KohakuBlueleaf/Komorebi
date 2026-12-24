@@ -12,12 +12,13 @@ travels or stays there and its bytes.
 | [selfplay.py](selfplay.py) with [connect.py](connect.py) | connect four against itself | a game keeps its tree and asks what a position is worth |
 | [ask.py](ask.py) | example 37's pool: a network on a few cores | one a question, answered up to 32 together |
 | [same.py](same.py) | a matrix product, and a convolution of 1, 2 or 3 dimensions: one thread body, another `source` | one a tile of the output; what they share is cast |
+| [wide.py](wide.py) | the same of a network of 512, 512, 512 with biases | one a question |
 | [product.py](product.py) | a matrix product split over K | one a rank, their shares added up a tree |
+| [tree.py](tree.py) | product.py beside a handler with `km.reduce(form="tree")` | the same |
 | [tile.py](tile.py) | a renderer's tile in five steps | its planes stay, one wait for its shadow |
-| [path.py](path.py) | plain path tracing in a grid of cells | one a path, one loop over its bounces |
+| [path.py](path.py) with [path_reference.py](path_reference.py) | plain path tracing in a grid of cells | one a path, one loop over its bounces |
 
-`lookup.py`, `handlers.py`, `selfplay.py`, `ask.py` and `same.py` run on the cards; the
-others print their report. The
+The
 [reference page](../../docs/reference/thread-programs.md) has the language.
 
 ```
@@ -27,8 +28,15 @@ python handlers.py --repeat 5    # example 14's threads, checked by its replay
 python selfplay.py               # 944 games, with 1, 4 and 8 a core at once
 python selfplay.py --network 8   # a position's worth by a network on the last 8 cores
 python ask.py                    # example 37's questions, asked of 1, 4 and 16 cores
+python wide.py                   # the same of a wide network on 12 cores
 python same.py                   # small products and convolutions on 1, 12 and more cores
 python same.py conv512 --cores all --report
+python product.py --threads 1 12 118
+python tree.py --ranks 1 12 118 --inner 118
+python tile.py --ranks 1 12 64
+python tile.py --ranks 2 12 64 --apart   # the shadows on cores of their own
+python path.py --repeat 3 --png path.png # 128 x 128, 16 paths a pixel, checked
+python path.py --group 1                 # the whole scene on every core
 ```
 
 ## Measured
@@ -85,6 +93,107 @@ where the network is; example 37 sends its 128 inputs as bfloat16.
 | 4 | 2.78 | 2.99 |
 | 16 | 10.26 | 10.14 |
 
+`wide.py`: 128 inputs, three hidden layers of 512 with biases, 61 answers, weights in
+bfp8_b at HiFi2 (0.76 MB of matrices on a core), on 12 cores, asked by 106: 4.19 million
+questions a second, 30.6 together. With weights whose sums need no rounding all 620,736
+answers are exact; with random ones the error against float64 is 1.3 % of the answers'
+root mean square, most of it bfp8_b's own rounding of the weights (at HiFi4 it is 1.1 %,
+and 3.56 million a second).
+
+### Path tracing
+
+`path.py`: matte balls in a grid of 16 x 16 x 16 cells, some of them glowing, under a
+sky. A thread is a path: it goes to the cell its ray is in, meets the ball there or walks
+to the next cell, scatters, up to 8 times, and gives its light to the film. How many
+cores hold one copy of the scene together is the make's (`--group`), not the thread's.
+
+```text
+Paths.path (path.py:141): moving (km.go at line 152); 2 stops, 3 segments
+  line 152  go   self.cells[cell]  travels      64 B  pixel 4, random 4, origin 12, way 12, carried 12, light 12, the loop's turn (line 148) 4, cell 4
+  line 161  go   self.cells[cell]  travels      68 B  pixel 4, random 4, origin 12, way 12, carried 12, light 12, the loop's turn (line 148) 4, cell 4, far 4
+  line 169  emit self.film[pixel]  gives        12 B  km.Floats[3]
+```
+
+One card, 2026-12-25, 262,144 paths of 31.6 cells, the median of 3 runs of
+`python path.py --group G --repeat 3`:
+
+| Cores a copy | Cores | ms | million paths a second | million cells a second | cores busy |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 118 | 119.5 | 2.19 | 69.2 | 97 % |
+| 2 | 118 | 151.4 | 1.73 | 54.7 | 78 % |
+| 4 | 116 | 189.2 | 1.39 | 43.7 | 66 % |
+| 8 | 112 | 205.1 | 1.28 | 40.3 | 65 % |
+| 16 | 112 | 256.1 | 1.02 | 32.3 | 57 % |
+| 118 | 118 | 732.8 | 0.36 | 11.3 | 20 % |
+
+**Right** is judged against the same algorithm in numpy with the same random words, in
+fp64. A ray that passes within rounding of an edge goes another way, so some paths end
+elsewhere in any fp32 (by more than 1/256, a step of an 8-bit picture):
+
+| | The card | Bound | Where the bound is from |
+|---|---:|---:|---|
+| paths that end elsewhere, of 16,384 | 509 | 592 | numpy's own fp32 has 467; 4 standard errors of the two counts' difference |
+| the picture's error (rms) | 0.0072 | 0.0251 | such a path is at worst another path of its pixel: noise x sqrt(2 x their share) |
+| the mean light's error, in its standard errors | 0.6 | 4 | |
+
+The noise of the picture itself is 0.0933. One path a pixel gives the same film bit for
+bit on every number of cores and every `--group`.
+
+Where a path's time goes, in us of a core (its wall time x cores / paths):
+
+| Cores a copy | 1 | 8 | 118 |
+|---|---:|---:|---:|
+| the thread's own lines (one core alone) | 51.4 | 51.4 | 51.4 |
+| messages, on the thread's CPU | 0.7 | 5.8 | 12.9 |
+| idle | 1.7 | 30.4 | 265.6 |
+| together | 53.8 | 87.6 | 329.9 |
+| goes that leave their core, a path | 0 | 7.5 | 18.4 |
+
+The idle cores wait for one of each copy: every path begins in the eye's cell, and the
+core that holds it is busy 99 to 100 % of the run. Six cores more than whole groups make it worse
+(118 with 14 copies of 8: 329.9 ms), since they all go to the last copy.
+
+The thread's lines run on pack's CPU, which does float arithmetic in software: 58 cycles
+an addition, 102 a product, 216 a division, 507 a square root. By the operations a path
+makes, 45 of its 51 us are float: 14 the divisions that find the next cell, 12 the rest of
+that, 8 the balls, 10 the scattering.
+
+### Threads that send and wait for tiles
+
+One card, 2026-12-25, the median of 3 runs. `product.py`: 1 x 64 tiles by 64 x 7 (bfloat16,
+HiFi4), a thread a rank, their shares added up a tree; the error against float64 is
+1.7e-4 of the root mean square on every count.
+
+| Threads | 1 | 2 | 12 | 32 | 118 |
+|---|---:|---:|---:|---:|---:|
+| us | 36.7 | 22.7 | 14.0 | 15.1 | 17.5 |
+
+Past 12 threads a share is a few products and the tree is what takes the time: a level
+is 7 float32 tiles sent (0.8 us), waited for, and added (0.7 us).
+
+`tree.py`: the same with K 118 tiles, beside a handler that reduces the shares with
+`km.reduce(form="tree")`; the median of 5 runs, both errors 1.7e-4.
+
+| Ranks | 1 | 2 | 4 | 12 | 32 | 64 | 118 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| threads, us | 63.9 | 35.8 | 23.3 | 17.1 | 17.4 | 17.7 | 18.8 |
+| `km.reduce`, us | 62.6 | 36.0 | 23.9 | 17.5 | 17.5 | 18.7 | 19.5 |
+
+`tile.py`: 64 tiles of five steps, `tile` started before `shadow`, so that every tile
+stands at its wait with its two planes in L1 while the core works on the others. The
+largest error against float64 is 9.4e-8.
+
+| Ranks | 1 | 12 | 64 |
+|---|---:|---:|---:|
+| us | 216.4 | 23.1 | 8.8 |
+
+With `--apart` the shadows are on the last half of the ranks, and each of the 64 is sent
+to its tile's core.
+
+| Ranks | 2 | 12 | 64 | 118 |
+|---|---:|---:|---:|---:|
+| us | 179.7 | 34.0 | 10.8 | 11.3 |
+
 ### One body, products and convolutions
 
 `same.py` on card 0, 2026-12-25: bfloat16 at HiFi2, each case on 1 core, on at most 12
@@ -96,17 +205,17 @@ at this fidelity.
 |---|---:|---:|---:|
 | product 256 x 128 x 96 | 13.7 us | 6.2 us (4 x 3) | 5.5 us (8 x 3) |
 | product 70 x 64 x 33 | 6.3 us | 6.2 us (1 x 1) | 6.3 us (1 x 1) |
-| conv1d 3, 64 to 96, 1000 | 95.7 us | 13.3 us (11 x 1) | 12.4 us (11 x 3) |
-| conv1d 4, stride 2, dilation 5, 40 to 33, 333 | 83.5 us | 13.5 us (6 x 2) | 13.5 us (6 x 2) |
-| conv2d 3 x 3, 96 to 64, 50 x 47 | 1,056 us | 101.3 us (6 x 2) | 58.6 us (11 x 2) |
+| conv1d 3, 64 to 96, 1000 | 86.1 us | 12.1 us (11 x 1) | 11.3 us (11 x 3) |
+| conv1d 4, stride 2, dilation 5, 40 to 33, 333 | 60.1 us | 11.4 us (6 x 2) | 11.4 us (6 x 2) |
+| conv2d 3 x 3, 96 to 64, 50 x 47 | 973.3 us | 76.3 us (6 x 2) | 45.0 us (11 x 2) |
 | conv2d 1 x 1, 64 to 32, 8 x 24 | 7.7 us | 5.2 us (6 x 1) | 5.2 us (6 x 1) |
-| conv2d 3 x 2, strides 2 and 3, 32 to 32, 30 x 17 | 40.3 us | 19.3 us (3 x 1) | 19.3 us (3 x 1) |
-| conv3d 3 x 1 x 3, 32 to 64, 5 x 7 x 9 | 69.8 us | 19.6 us (5 x 2) | 13.5 us (10 x 2) |
-| conv3d 3 x 3 x 3, strides 1, 2, 1, 64 to 64, 8 x 15 x 16 | 822.8 us | 96.1 us (6 x 2) | 46.9 us (11 x 2) |
+| conv2d 3 x 2, strides 2 and 3, 32 to 32, 30 x 17 | 29.3 us | 14.7 us (3 x 1) | 14.7 us (3 x 1) |
+| conv3d 3 x 1 x 3, 32 to 64, 5 x 7 x 9 | 51.2 us | 15.3 us (5 x 2) | 10.9 us (10 x 2) |
+| conv3d 3 x 3 x 3, strides 1, 2, 1, 64 to 64, 8 x 15 x 16 | 698.0 us | 72.5 us (6 x 2) | 39.6 us (11 x 2) |
 | product 1024 x 1024 x 1024 | | 130.9 us (3 x 4) | 45.8 us (11 x 8) |
-| conv2d 3 x 3, 320 to 320, 64 x 64 | | 566.6 us (6 x 2) | 110.3 us (12 x 10) |
-| the same, stride 2 | | 569.6 us (3 x 4) | 89.7 us (11 x 10) |
-| conv2d 3 x 3, 512 to 512, 64 x 64 | | 1,081 us (3 x 4) | 150.4 us (12 x 8) |
+| conv2d 3 x 3, 320 to 320, 64 x 64 | | 551.2 us (6 x 2) | 97.1 us (12 x 10) |
+| the same, stride 2 | | 411.0 us (3 x 4) | 69.1 us (11 x 10) |
+| conv2d 3 x 3, 512 to 512, 64 x 64 | | 1,077 us (3 x 4) | 135.7 us (12 x 8) |
 
 The 1024 cubed product beside the hand-written grid of
 [grid_class.py](../../projects/dense/grid_class.py), in one hold of the card:
@@ -117,19 +226,20 @@ The 1024 cubed product beside the hand-written grid of
 | the thread on 8 x 8 cores, step 4 | 43.2 us | 38.4 us |
 | the thread, the plan's 11 x 8 cores, step 4 | 46.3 us | 37.2 us |
 
-What limits the large convolutions, by an account kept in the casts' loop on each core
-(means over the cores, in runs of 153.0 and 111.8 us):
+What limits the large convolutions, by stamps on each core (means over the cores, in runs
+of 138.3 and 98.5 us):
 
 | | conv 512, 12 x 8 cores | conv 320, 12 x 10 cores |
 |---|---:|---:|
-| until a core holds the first block of x | 46.0 us | 58.5 us |
-| the other blocks of x | 92.9 us, 15 blocks | 42.2 us, 8 blocks |
-| the last products, the output packed and written | 14.1 us | 11.1 us |
+| until a core holds the first block of x | 31.8 us | 46.1 us |
+| of it, the CPU's time in copies of rows | 16.7 us | 16.6 us |
+| everything after it | 106.5 us, 15 blocks | 52.4 us, 8 blocks |
 | products alone, by the plan's estimate | 89.2 us | 27.9 us |
 | casts of x alone, by the plan's estimate | 88.5 us | 54.2 us |
 
-The first block is the largest loss: nothing is multiplied while a core reads pages and
-copies the rows of its first block. After it conv 512 is held by the products and the
-cast of x alike, conv 320 by the cast. In a chain of 32 they take 135.8 us and 101.8 us a
-call. With a stride of 2 no two rows of a tile are neighbours in x, so each is a copy of
-its own, and making x is what takes the time.
+Nothing is multiplied while a core reads the pages of its first block and copies their
+rows, each page's as soon as it has landed. In conv 320 the reads themselves are slow to
+leave, all cores asking at once. After the first block conv 512 is held by the products
+and the cast of x alike, conv 320 by the cast. In a chain of 32 they take 126.0 us and
+91.1 us a call. With a stride of 2 no two rows of a tile are neighbours in x, so each is a
+copy of its own, and making x is what takes the time.

@@ -25,6 +25,8 @@ from komorebi.errors import ProgramError
 
 MATH = {"sqrt": "sqrtf", "floor": "floorf", "exp": "expf", "log": "logf",
         "sin": "sinf", "cos": "cosf"}  # fmt: skip
+BITS = {"bit_count": "popcount", "bit_length": "bit_length"}  # a word's, in C++
+KINDS = {spelling("u32"): U32, spelling("fp32"): F32}  # km.u32(x), km.fp32(x)
 COMPARED = (ast.Compare, ast.BoolOp)
 
 
@@ -231,6 +233,8 @@ class Typing:
             if inspect.isclass(named) and inspect.get_annotations(named):
                 return Object(named)
             return returned(named) if inspect.isfunction(named) else None
+        if km_name(function) in KINDS:
+            return KINDS[km_name(function)]
         if isinstance(function, ast.Subscript):  # km.Words[2](a, b)
             return self.array(function)
         name = self.program_name(function)
@@ -252,6 +256,8 @@ class Typing:
                 found = getattr(module, function.attr, None)
                 return returned(found) if inspect.isfunction(found) else None
             base = self.of(function.value)
+            if base == U32 and function.attr in BITS:
+                return U32
             if isinstance(base, Object):
                 method = getattr(base.cls, function.attr, None)
                 return returned(method) if inspect.isfunction(method) else None

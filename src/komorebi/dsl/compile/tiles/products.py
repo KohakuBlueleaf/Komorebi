@@ -9,12 +9,14 @@ from komorebi.dsl.compile import expressions, handler_buffers, scope, tile_looku
 from komorebi.dsl.compile.casts import broadcasts
 from komorebi.dsl.compile.cxx import camel, text_uses
 from komorebi.dsl.compile.dst.dst_code import (
+    DST_FULL,
     DST_HALF,
     sums_reserve,
     sums_room,
     sums_room_line,
 )
 from komorebi.dsl.compile.pages import field_fills, page_streams
+from komorebi.dsl.compile.records import Value
 from komorebi.dsl.compile.source import (
     WAIT_INPUT,
     function_line,
@@ -374,10 +376,13 @@ def field_block_product(frame, node, value, function, field_, rows):
     return [], [Line(text, uses)]
 
 
-def field_field_product(frame, node, value, function, field_, right):
+def field_field_product(
+    frame, node, value, function, field_, right, first=0, columns=None
+):
     """`out += f(self.h, self.w)`, self.h a row of K tiles compute wrote, self.w a
     filled field of K rows of out's width: tile k of self.h by row k of self.w into
-    out's DST, outside a stream loop; self.w waited for once, as a right field is."""
+    out's DST, outside a stream loop; self.w waited for once, as a right field is.
+    `self.w[:, a:b]`: its `columns` from `first` on, out's width."""
     width = value.width
     if frame.loop_states:
         refuse(
@@ -399,7 +404,15 @@ def field_field_product(frame, node, value, function, field_, right):
     stored, weights = frame.compiled.fields[field_], frame.compiled.fields[right]
     k = math.prod(stored.shape[:-2])
     shape = tuple(weights.shape[:-2])
-    if shape != (k, width):
+    pitch = shape[-1]  # tiles from a row of self.w to the next
+    if field_ in frame.windows:
+        refuse(
+            frame.where,
+            node,
+            f"self.{field_} is written up to column {frame.windows[field_]} of {k}",
+            "write its other windows before the product",
+        )
+    if len(shape) != 2 or shape[0] != k or (columns or pitch) != width:
         drawn = " x ".join(map(str, shape))
         refuse(
             frame.where,
@@ -443,10 +456,17 @@ def field_field_product(frame, node, value, function, field_, right):
         if not field_fills.kept_field(frame, right):
             field_freed(frame, right, w)
     calls = "\n".join(
-        f"    matmul_block({h}, {w}, {t}, {t * width}, {value.dst}, 0, {width}, 1, "
-        f"{k});"
+        f"    matmul_block({h}, {w}, {t}, {t * pitch + first}, {value.dst}, 0, "
+        f"{width}, 1, {k});"
         for t in range(k)
     )
+    if k > 4:  # a loop: the calls are long in the kernel
+        calls = (
+            f"    for (uint32_t km_k = 0; km_k < {k}; km_k++) {{\n"
+            f"        matmul_block({h}, {w}, km_k, km_k * {pitch} + {first}, "
+            f"{value.dst}, 0, {width}, 1, {k});\n"
+            "    }"
+        )
     text = (
         f"{waited}"
         f"km_ok = km_ok && compute.wait_front({h}, {h}Pages);\n"
@@ -456,6 +476,57 @@ def field_field_product(frame, node, value, function, field_, right):
         f"    KM_UNPACK_FORMATS({w}, {h});\n"
         f"    matmul_block_init({h}, {w}, 0, {width}, 1, {k});\n"
         f"{calls}\n"
+        "}"
+    )
+    return [], [Line(text, {"km_ok"})]
+
+
+def from_window(frame, node, name, field_, first, count):
+    """`acc = self.b[:, a:b]`, self.b a filled field of one row of tiles: `count` of
+    them from `first` on copied into DST, where a product adds to them; the field
+    waited for once and freed as a product's right field is."""
+    filled_field(frame, node, field_, "right")
+    stored = frame.compiled.fields[field_]
+    if math.prod(stored.shape[:-3]) != 1 or count > DST_FULL:
+        refuse(
+            frame.where,
+            node,
+            f"{name} is {count} tile(s) of self.{field_}, "
+            f"{' x '.join(map(str, stored.shape[:-2]))}: sums start from a field of "
+            f"one row, at most {DST_FULL} of its tiles",
+            f"declare self.{field_}: km.L1[km.bf16, 1, n, 32, 32], or take a window of "
+            f"{DST_FULL}",
+        )
+    if frame.dst_live is not None:
+        refuse(
+            frame.where,
+            node,
+            f"{frame.dst_live} still holds DST; level 1 keeps one tile there",
+            "write it, or reduce it, first",
+        )
+    if count > DST_HALF:  # past a half: DST in full-sync mode
+        frame.compiled.full_dst = True
+    frame.dst_live, frame.dst_next = name, count
+    frame.scope[name] = Value(
+        "tile", name, dst=0, width=count, made_at=(len(frame.loops), node.lineno)
+    )
+    buffer, waited = f"kField{camel(field_)}", ""
+    if field_ not in frame.waited_fields:  # once a handler
+        frame.waited_fields.add(field_)
+        wait(frame.where, frame.compiled.waits, node, "compute", WAIT_INPUT)
+        waited = f"km_ok = km_ok && compute.wait_front({buffer}, {buffer}Pages);\n"
+        if not field_fills.kept_field(frame, field_):
+            field_freed(frame, field_, buffer)
+    copies = "".join(
+        f"    copy_tile({buffer}, {first + t}, {t});\n" for t in range(count)
+    )
+    text = (
+        f"{waited}"
+        "tile_regs_acquire();\n"
+        f"if (km_ok) {{  // self.{field_}'s tiles into DST\n"
+        f"    KM_UNPACK_FORMAT_A({buffer});\n"
+        f"    copy_init({buffer});\n"
+        f"{copies}"
         "}"
     )
     return [], [Line(text, {"km_ok"})]
@@ -1174,6 +1245,9 @@ def product(frame, node, value, call):
     right = left and scope.field_name(frame, call.args[1])
     if right:
         return field_field_product(frame, node, value, function, left, right)
+    window = left and expressions.field_columns(frame, call.args[1])
+    if window:
+        return field_field_product(frame, node, value, function, left, *window)
     if not frame.loop_states or len(call.args) != 2 or call.keywords:
         refuse(
             frame.where,

@@ -2,6 +2,7 @@
 state lives, the types a thread's values have. The compiler reads the words from the
 source; calling one in Python raises ProgramError."""
 
+import functools
 import inspect
 from dataclasses import dataclass
 
@@ -9,6 +10,7 @@ import numpy as np
 
 from komorebi.dsl.front import front
 from komorebi.dsl.front.names import NAMES, spelling
+from komorebi.dsl.front.words import Word, Words
 from komorebi.errors import ProgramError
 
 TILE_BYTES = front.FORMATS["fp32"].tile_bytes
@@ -45,7 +47,9 @@ class Array:
             raise ProgramError(
                 f"{self.name}{values!r}: {self.count} values, an array of them, or none"
             )
-        return made.astype(np.uint32 if self.element is U32 else np.float32)
+        if self.element is F32:
+            return made.astype(np.float32)
+        return made.astype(np.uint32).view(Words)
 
     @property
     def name(self):
@@ -71,10 +75,10 @@ class Object:
     def __call__(self, *values):
         """An object as a core makes it: every field 0, then __init__ (for the same
         lines run in Python)."""
-        held = self.cls.__new__(self.cls)
+        cls = typed_fields(self.cls)
+        held = cls.__new__(cls)
         for name, kind in fields_of(self.cls).items():
-            zero = kind(np.zeros(kind.count)) if isinstance(kind, Array) else 0
-            setattr(held, name, kind() if isinstance(kind, Object) else zero)
+            setattr(held, name, 0 if isinstance(kind, Scalar) else kind())
         held.__init__(*values)
         return held
 
@@ -106,13 +110,24 @@ class Tiles:
         return self.count * TILE_BYTES
 
 
+MATRICES = [front.FORMATS[name] for name in ("bf16", "bfp8_b")]  # of a matrix
+
+
 @dataclass(frozen=True)
 class Matrix:
     """`km.Copies[km.bf16, rows, columns]`: a matrix the products of a batch method
-    read, whole on each core that answers its questions."""
+    read, whole on each core that answers its questions; `vector`: one row, declared
+    `km.Copies[km.bf16, columns]`."""
 
+    format: front.Format
     rows: int
     columns: int
+    vector: bool = False
+
+    @property
+    def shape(self):
+        """Its values' shape in numpy."""
+        return (self.columns,) if self.vector else (self.rows, self.columns)
 
     @property
     def tiles(self):
@@ -129,6 +144,25 @@ def type_of(annotation):
     if annotation is float or annotation is front.FORMATS["fp32"]:
         return F32
     return None
+
+
+@functools.cache
+def typed_fields(cls):
+    """`cls` with fields that keep their types where Python runs its lines: a word
+    wraps, a float is a float32, an array is a copy."""
+    kinds = fields_of(cls)
+
+    def __setattr__(self, name, value):
+        kind = kinds.get(name)
+        if kind is U32:
+            value = Word(value)
+        elif kind is F32:
+            value = np.float32(value)
+        elif isinstance(kind, Array):
+            value = kind(value)
+        object.__setattr__(self, name, value)
+
+    return type(cls.__name__, (cls,), {"__setattr__": __setattr__})
 
 
 def fields_of(cls):
@@ -202,6 +236,8 @@ class Living:
         if not isinstance(key, tuple) or len(key) != 2:
             raise ProgramError(f"{said}[T, n]: an element's type and the count")
         kind, count = type_of(key[0]), key[1]
+        if key[0] in MATRICES:
+            return self.matrix(said, key[0], 1, count, vector=True)
         if kind is None or isinstance(kind, Object):
             raise ProgramError(
                 f"{said}[{key[0]!r}, ...]: an element is km.{spelling('u32')}, "
@@ -216,15 +252,22 @@ class Living:
             )
         return Placed(self.kind, kind, count)
 
-    def matrix(self, said, format_, rows, columns):
-        """`km.Copies[km.bf16, rows, columns]`."""
+    def matrix(self, said, format_, rows, columns, vector=False):
+        """`km.Copies[km.bf16, rows, columns]`, or km.bfp8_b."""
         sized = all(type(n) is int and n >= 1 for n in (rows, columns))
-        if self.kind != "copies" or format_ != front.FORMATS["bf16"] or not sized:
+        if self.kind != "copies" or format_ not in MATRICES or not sized:
+            other = (
+                ": km.bfp8 has another exponent, which the matrix unit does not take "
+                "beside bfloat16"
+                if format_ == front.FORMATS["bfp8"]
+                else ""
+            )
             raise ProgramError(
                 f"{said}[{format_!r}, {rows!r}, {columns!r}]: a matrix is "
-                f"km.{spelling('copies')}[km.bf16, rows, columns], two ints"
+                f"km.{spelling('copies')}[km.bf16, rows, columns] or "
+                f"km.{spelling('copies')}[km.bfp8_b, rows, columns], two ints{other}"
             )
-        return Placed(self.kind, Matrix(rows, columns), 1)
+        return Placed(self.kind, Matrix(format_, rows, columns, vector), 1)
 
 
 @dataclass(frozen=True)

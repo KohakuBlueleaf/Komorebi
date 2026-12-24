@@ -19,4 +19,17 @@ namespace km {
 #endif
     }
 
+    // The bits `x` takes without its leading zeros: 0 for 0.
+    constexpr uint32_t bit_length(uint32_t x) {
+#if defined(ARCH_WORMHOLE)
+        uint32_t count = 0;
+        for (; x != 0; x >>= 1) {
+            count++;
+        }
+        return count;
+#else
+        return x == 0 ? 0 : 32 - static_cast<uint32_t>(__builtin_clz(x));
+#endif
+    }
+
 }  // namespace km

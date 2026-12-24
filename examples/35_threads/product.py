@@ -1,7 +1,16 @@
 """A matrix product split over K: each thread adds its share of the blocks, then the
-shares are added up a tree of the threads. See README.md."""
+shares are added up a tree of the threads. See README.md.
+
+    python product.py --threads 1 12 118
+"""
+
+import argparse
+import sys
+
+import numpy as np
 
 import komorebi as km
+from komorebi import formats
 
 
 class Split(km.Program):
@@ -39,5 +48,34 @@ class Split(km.Program):
         km.emit(self.y[0], part)
 
 
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--threads", type=int, nargs="+", default=[1, 12, 32])
+    parser.add_argument("--repeat", type=int, default=3)
+    args = parser.parse_args()
+    rng = np.random.default_rng(1)
+    inner, wide = Split.K_TILES.default * 32, Split.WIDTH.default * 32
+    x, w = (
+        formats.bf16_values(formats.bf16_bits(rng.uniform(-1, 1, shape)))
+        for shape in ((32, inner), (inner, wide))
+    )
+    want, right = x.astype(np.float64) @ w.astype(np.float64), True
+    with km.Session() as session:
+        x, w = (session.tensor(each, "bfloat16", "tile") for each in (x, w))
+        program = Split(session)
+        for threads in args.threads:
+            times = [
+                program.run(Split.product, threads, threads, x, w).microseconds
+                for _ in range(args.repeat)
+            ]
+            got = np.concatenate(list(program.y.read()[0]), axis=1)
+            error = np.sqrt(((got - want) ** 2).mean() / (want**2).mean())
+            right &= bool(error < 1e-3)
+            print(f"{threads} threads: {np.median(times):.1f} us, error {error:.1e}")
+        print(program.report())
+    print("right" if right else "NOT right")
+    sys.exit(0 if right else 1)
+
+
 if __name__ == "__main__":
-    print(Split.report())
+    main()

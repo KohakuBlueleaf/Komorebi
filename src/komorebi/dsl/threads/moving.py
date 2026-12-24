@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from komorebi.dsl.front.names import spelling
 from komorebi.dsl.threads.batch import Batch, Runtime
 from komorebi.dsl.threads.front import MERGES, Merge, Object, Tiles
-from komorebi.dsl.threads.lines import Lines, Unit, Value, cxx
+from komorebi.dsl.threads.lines import Lines, Unit, Value, cxx, state_cxx
 from komorebi.errors import ProgramError
 
 HEADER_WORDS = 1  # a message's word 0 is the runtime's
@@ -40,6 +40,13 @@ def lowers(thread):
     kinds = [local.type for local in thread.locals.values()]
     kinds += [thread.typing.of(value) for word in words for value in word.values]
     return None not in typed and not any(isinstance(kind, Tiles) for kind in kinds)
+
+
+def taken(kind, name, value):
+    """The C++ line that names a value a word sends: a variable itself, which stays as
+    it is while the word runs, or what an expression gives."""
+    by = "&" if value.isidentifier() else ""
+    return f"const {kind.cxx}{by} {name} = {value};"
 
 
 class Moving:
@@ -107,7 +114,7 @@ class Moving:
         if name not in self.merges:
             number = self.entry(f"a value for self.{name}")
             rule = self.owner.merges.get(name, MERGES["store"])
-            at = f"{cxx(name)}(km_at)"
+            at = f"{state_cxx(name)}(km_at)"
             if isinstance(rule, Merge):
                 how = f"km::merge_{rule.name}({at}, km_value);"
             else:
@@ -228,14 +235,15 @@ class Moving:
             kind = place.kind.cxx
             out.append(
                 f"inline km::State<{kind}, {place.cxx}, {place.group}u, "
-                f"{place.copies}u> {cxx(state)} = {{}};"
+                f"{place.copies}u> {state_cxx(state)} = {{}};"
             )
             binds.append(
-                f"{cxx(state)}.base = reinterpret_cast<{kind}*>(at({len(binds)}));"
+                f"{state_cxx(state)}.base = "
+                f"reinterpret_cast<{kind}*>(at({len(binds)}));"
             )
             if place.cxx == "km::Table":
                 binds.append(
-                    f"{cxx(state)}.rule.words = reinterpret_cast<const uint32_t*>"
+                    f"{state_cxx(state)}.rule.words = reinterpret_cast<const uint32_t*>"
                     f"(at({len(binds)}));"
                 )
         methods = [lines.f.name for lines in self.threads] + list(self.asked)
@@ -431,7 +439,7 @@ class ThreadLines(Lines):
             return
         self.once(s)
         word = node.word
-        self.put(f"// line {s.lineno}: {ast.unparse(word.call)}")
+        self.put(f"// {ast.unparse(word.call)}")
         getattr(self, f"word_{word.kind}")(node, word)
         if isinstance(s, ast.AugAssign):  # the answer has a name: now the sum
             answer = ast.copy_location(ast.Name(word.result, ast.Load()), s)
@@ -536,7 +544,7 @@ class ThreadLines(Lines):
         number = self.entry(node, self.cuts)
         to = self.temporary()
         self.opened(
-            f"const uint32_t {to} = {cxx(word.name)}.owner"
+            f"const uint32_t {to} = {state_cxx(word.name)}.owner"
             f"({self.index_of(node, word)}, km_t.rank());",
             f"if ({to} != km_t.rank()) {{",
         )
@@ -564,8 +572,8 @@ class ThreadLines(Lines):
         )
         self.opened(
             f"const uint32_t {at} = {self.index_of(node, word)};",
-            f"const {kind.cxx} {value} = {given};",
-            f"const uint32_t {to} = {cxx(word.name)}.owner({at}, km_t.rank());",
+            taken(kind, value, given),
+            f"const uint32_t {to} = {state_cxx(word.name)}.owner({at}, km_t.rank());",
             f"if ({to} == km_t.rank()) {{",
             f"    merge_{word.name}({at}, {value});",
         )
@@ -641,7 +649,7 @@ class ThreadLines(Lines):
             what = f"what {word.name} takes"
             text = self.fit(self.value(argument), kind, argument, what)
             given.append((self.temporary(), kind))
-            self.put(f"const {kind.cxx} {given[-1][0]} = {text};")
+            self.put(taken(kind, given[-1][0], text))
         if local is not None:
             answer = f"{local}({', '.join(name for name, _ in given)})"
             self.put(f"if ({to} == km_t.rank()) {{")
@@ -677,7 +685,7 @@ class ThreadLines(Lines):
         given = self.fit(self.value(word.values[0]), kind, s, "the value")
         self.opened(
             f"const uint32_t {at} = {self.word(word.index, 'an index')};",
-            f"const {kind.cxx} {value} = {given};",
+            taken(kind, value, given),
             f"const uint32_t {to} = home_{word.name}({at});",
             f"if ({to} == km_t.rank()) {{",
             f"    km_t.deliver({pair}, {at}, {self.own_index()}, {value});",
@@ -717,7 +725,7 @@ class ThreadLines(Lines):
         index, *shared = thread.definition.args.args[1:]
         once = "KM_ONCE " if self.framed else ""  # it is entered from more places
         out = [
-            f"// {thread.where.cls}.{thread.name}, line {thread.definition.lineno}",
+            f"// {thread.where.cls}.{thread.name}",
             f"{once}inline void thread_{thread.name}(",
             "    km::Threads& km_t,",
             "    uint32_t km_entry,",

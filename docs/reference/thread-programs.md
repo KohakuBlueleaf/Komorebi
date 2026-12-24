@@ -61,7 +61,8 @@ The class declares its state; an index says which part of it.
 | `km.Home[T, n]` | one owner an index, read and written only there |
 | `km.Copies[T, n]` | read only, on one core or several; a go takes a holder, itself first |
 | `km.Everywhere[T, n]` | read only, on every core |
-| `km.Copies[km.bf16, rows, columns]` | a matrix, read only, on the cores of the batch method that reads it |
+| `km.Copies[km.bf16, rows, columns]` | a matrix, read only, of a batch method; `km.bfp8_b` for `km.bf16`: half the L1 |
+| `km.Copies[km.bf16, columns]` | a row that a batch method adds to every row: a bias |
 
 How an emitted value meets a home is the class's:
 `film: km.Home[km.Floats[3], PIXELS] = km.home(merge=km.add)`, one of `km.add`, `km.min`,
@@ -137,13 +138,21 @@ Its types are one question's and one answer's. The thread that asks does not kno
 | `x = km.rows(f(q) for q in questions)` | row i the floats f makes of question i, once a method |
 | `x = km.rows(questions)` | the same of questions that are `km.Floats[n]` |
 | `y = f(g(x, self.w))` | g a product (`return a @ w`), f any [tile functions](classes.md) of one matrix |
+| `y = f(g(x, self.w, self.b))` | the same with g `return a @ w + b`, b a row |
 | `return y` | row i is question i's answer: as many columns as the answer has floats |
 
 Shapes are numpy's, and a wrong one is refused with both numbers. What a product reads is
 kept in bfloat16: rows and weights rounded half to even, a matrix between two lines half
 away from zero; the answers are float32. The matrix unit adds terms of one size exactly;
 terms of different sizes lose low bits (the largest error of a random network of two
-layers is 2 in 10,000 of its largest answer). A product gives at most 256 columns.
+layers is 2 in 10,000 of its largest answer). A product at `fidelity="HiFi2"` takes half
+the matrix unit's time of HiFi4 and reads the first 7 of the 8 bits of x.
+
+A question has at most 61 words, an answer 62: a message is 256 bytes. When an answer is
+wider, return fewer values, or ask twice.
+
+Every core keeps room for the matrices and for `frames` frames, whether it answers or
+asks; a program too large for the L1 is refused with the bytes that are too many.
 
 ## The cut
 
@@ -168,7 +177,9 @@ A thread is **pinned** when it has no `go` and no `ask`, and its sends and waits
 threads of its own method by its index, constants and loops: one thread a rank, thread j
 on rank j. Every other thread is **moving**; the report says which line makes it so.
 
-A pinned thread that reads tensors is a [regular thread](#regular-threads).
+A pinned thread that reads tensors is a [regular thread](#regular-threads); a class whose
+threads work on tiles and never `go` or `ask` runs as [pinned threads of
+tiles](#pinned-threads-of-tiles).
 
 ## Making and running it
 
@@ -185,6 +196,24 @@ it `program.busy` is the share of the run each core worked, and `program.batch` 
 questions a batch method had together, on average. A state is an attribute: `read()` and
 `write(array)` between two runs, shaped as its count and then its array's elements.
 
+The first run loads the program, about half a second; it then stays on the cores, and a
+later run costs one or two milliseconds beside its own time. Another program's run or
+load, a new tensor and a write of a matrix unload it, and the next run loads it again.
+Threads run on one card.
+
+**Without a card** the same class runs on the host: `Lookup.on_host(...)` takes the
+make's keywords without a session and gives a program with the same `run`, states and
+errors. It is the C++ a core would run, for `ranks` ranks (default 8) in one process,
+their messages in an order that `seed=` changes. It has no times of a card, no `busy` and
+no `batch`. A batch method's products need a core: derive a class that writes the method
+as a plain one, a question to its answer. Building it takes g++ or clang++.
+
+```python
+program = Lookup.on_host(table=table, values=values)
+program.run(Lookup.query, 10000, 43)
+totals = program.totals.read()
+```
+
 | Keyword of the make | What it is |
 |---|---|
 | a state's name | its values; a home not given starts at 0 |
@@ -200,15 +229,18 @@ questions a batch method had together, on average. A state is an attribute: `rea
 A moving thread runs on its core's pack CPU, compiled from its lines: a `go` to a core's
 own index costs a test, one to another core a message of 64 to 256 bytes. Thread i starts
 on rank i mod the ranks its method has, as soon as that rank may send, and
-`km.ask(self.f[i], x)` runs f on rank i mod f's. Threads that work on tiles have a report
-but are not lowered yet. A class has one batch method.
+`km.ask(self.f[i], x)` runs f on rank i mod f's. Moving threads that work on tiles have
+a report but are not lowered yet. A class has one batch method.
 
 A thread at a `wait` or an `ask` keeps its state in a **frame** of its core's L1, with its
 held objects, which are never copied; its core goes on with other threads. A thread that
 waits, asks or holds an object starts when a frame is free; one that comes to a core by a
 `go` and waits there must find one, or the run ends saying so. More frames fill a core's
 time ([self-play](../../examples/35_threads/README.md#measured): 42 % busy with one game
-a core, 84 % with eight) and cost L1.
+a core, 84 % with eight) and cost L1: every core sets aside `frames` times the largest
+frame, a held object's fields included, whether it runs such a thread or not. A held
+object may be as large as the L1 allows, about 1.2 MB with one frame and no other state
+(1,240 KiB runs, 1,300 KiB is refused).
 
 A value sent and the `wait` for it meet on the receiver's rank, whichever is there first;
 values of one thread to another arrive in the order they were sent. When every core is
@@ -229,8 +261,65 @@ IndexError: lookup.py, line 41, `km.go(self.table[slot])`: index 16,384 of 16,38
 
 A thread's words and functions are Python's: arithmetic, comparisons, `and`, `or`, `not`,
 `a if c else b`, `min`, `max`, `abs`, `int`, `float`, `len`, `math.sqrt`, `floor`, `exp`,
-`log`, `sin` and `cos`, and calls of Python functions with typed parameters and a typed
-result (`def mix(x: km.u32) -> km.u32`).
+`log`, `sin` and `cos`, a word's `bit_count()` and `bit_length()`, and calls of Python
+functions with typed parameters and a typed result (`def mix(x: km.u32) -> km.u32`).
+
+**A word is 32 bits without a sign, and its arithmetic is mod 2^32**: `0 - x` is the
+wrapped value, and `<`, `//`, `%` and `>>` take it as a number from 0 to 2^32 - 1. It is
+the same word where Python runs the lines: the elements of `km.Words[n](...)`, the word
+fields of an object made by `km.Held[T](...)` and `km.u32(x)` wrap, and so does what they
+are combined with, so no line needs a mask. An int Python makes itself, a literal or
+`range`'s, is Python's until it meets a word: `km.u32(0 - 1)` makes it one.
+
+## Pinned threads of tiles
+
+A class whose threads never `go` or `ask`, with a state of `km.Tiles` or a `km.Tensor`
+argument, keeps every thread on its core from its start to its end: thread i of each
+method on rank i mod the ranks. `place={"shadow": range(32, 64)}` gives a method ranks of
+its own: thread i on the i-th of them, round and round. Its make and run are the ones above
+([product.py](../../examples/35_threads/product.py),
+[tile.py](../../examples/35_threads/tile.py)):
+
+```python
+program = Screen(session, ranks=12, rays=rays, paint=paint)
+event = program.run([Screen.tile, Screen.shadow], 64)
+picture = program.display.read()  # [64, 1, 32, 32]
+```
+
+Which lines such a thread runs, and whom it meets, follows from its index, its arguments
+and the class's constants. So `run` goes through each thread's lines once on the host,
+with Python's own numbers, tests and loops, and gives every core the list of its tile
+work: mover A its reads and arrivals, compute its steps, mover B its sends and writes.
+
+- A core runs its threads in turn, each until it stands at a `wait` nobody has answered;
+  its values stay in L1 meanwhile. A value sent to a thread of the same core is not
+  moved; one to another core is written into its own place there, then a word that says
+  so. It leaves from where it was made, and its L1 is not used again in that run; when a
+  core has no room for that, a copy leaves instead.
+- `part += self.times(xb, wb)` adds a product of blocks, `part += value` a value; any
+  other arithmetic, and `km.sqrt` and its like, is a tile function of the tiles it names.
+- `km.Stream(x.tiles[r0:r1, c0:c1], block=n)` gives the tiles of a tensor argument: the
+  columns of one row, or whole rows.
+- A state is `km.Tiles`, kept in DRAM: float32, `read()` and `write()` as
+  `[count, n, 32, 32]`. An `emit` stores.
+- Values are float32 tiles, 4,096 B each. Threads whose values do not fit a core's L1 at
+  once are refused with their bytes: run fewer at a time, or on more cores.
+
+The program stays on the cores after a run, as above, and the next run with the same
+threads, count and arguments starts at once; a state is read and written meanwhile.
+
+While `run` records a class's threads (its first run with those arguments) the words of
+`komorebi` have their meaning there, so no other host thread may make or run one then.
+
+Refused before a core runs, by the thread and its line: a thread that would wait for a
+value nobody gives (two that wait for each other, or a method that was not started), a
+value nobody waits for, an index past its state (`IndexError`), and a test of a tile's
+value:
+
+```text
+ProgramError: Net: 1 of 2 threads would wait for a value nobody gives: thread 0 of takes
+stands at line 79, km.wait(self.gives[0]), a thread that was not started
+```
 
 ## Regular threads
 
@@ -312,9 +401,9 @@ at a time: one product of blocks. The cores of a line cast in turn, and each mak
 next block while the others cast
 ([casts in turns](broadcast.md#casts-in-turns)). A tile whose rows are not one tile of the
 tensor is made of copied rows by the data-movement CPUs. The program is written as a class
-of one handler; the report names its file. To call it many times, load it once:
-`session.load(program.lowered)`, then `submit(program.handler, program.group,
-args=program.arguments)`.
+of one handler; the report names its file. It stays on the cores after a run, as above.
+For a chain of its commands load it yourself: `session.load(program.lowered)`, then
+`program.handler(*program.arguments, cores=program.group)` is one.
 
 **When the sums do not fit.** The sums of a core's threads stay in its L1 until the loop
 ends, 4,096 B a tile. A plan with no room for them on any allowed number of cores is

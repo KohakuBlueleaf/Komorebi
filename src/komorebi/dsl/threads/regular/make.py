@@ -233,11 +233,12 @@ def source(thread, plan, tensors, fidelity):
 def run(self):
     """Runs every thread of the class once; returns the command's event
     (`.microseconds`)."""
-    loaded = self.session.load(self.lowered)
+    loaded, _ = self.session.load_kept(self.lowered)
     event = loaded.wait(loaded.submit(self.handler, self.group, args=self.arguments))
-    loaded.stop()
     if event.kind != "done":
+        loaded.stop()
         raise ProgramError(f"{type(self).__name__}.{self.thread.name}: {event}")
+    self.session.keep(loaded)
     return event
 
 

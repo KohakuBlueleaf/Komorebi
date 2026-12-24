@@ -15,7 +15,15 @@ from komorebi.dsl.compile.source import line_text
 from komorebi.dsl.front.names import spelling
 from komorebi.dsl.threads.front import F32, U32, Array, Object, Tiles, fields_of
 from komorebi.dsl.threads.graph import Function
-from komorebi.dsl.threads.owner import MATH, element, km_name, returned, self_name
+from komorebi.dsl.threads.owner import (
+    BITS,
+    KINDS,
+    MATH,
+    element,
+    km_name,
+    returned,
+    self_name,
+)
 
 WORD = 1 << 32
 STACK_BYTES = 512  # a function's arrays: pack's CPU keeps them in its 4 KiB of memory
@@ -50,8 +58,13 @@ class Site:
 
 def cxx(name):
     """A Python name in C++, where none is a keyword or a macro: `slot` slot_, a loop's
-    own `turn@34` km_turn_34."""
+    own `turn@2` km_turn_2."""
     return "km_" + name.replace("@", "_") if "@" in name else f"{name}_"
+
+
+def state_cxx(name):
+    """The state self.`name` in C++, which no variable of a thread hides."""
+    return f"km_self_{name}"
 
 
 class Unit:
@@ -261,7 +274,7 @@ class Lines:
                 "pass it, or make it a constant of the class or the module",
             )
         if local.place:
-            return Value(f"{cxx(local.home)}({cxx(node.id)})", local.type)
+            return Value(f"{state_cxx(local.home)}({cxx(node.id)})", local.type)
         return Value(cxx(node.id), local.type)
 
     def value_attribute(self, node):
@@ -319,7 +332,7 @@ class Lines:
             at = self.index(node, index, count if count is not None else WORD)
         else:
             at = self.word(index, "an index")
-        return Value(f"{cxx(name)}({at})", placed.type)
+        return Value(f"{state_cxx(name)}({at})", placed.type)
 
     def stands(self):
         """Whether these are a thread's own lines, which stand where it went."""
@@ -465,6 +478,15 @@ class Lines:
             lines, held = found
             on = "" if held is None else self.object_of(function).text + "."
             return self.called(node, lines, on)
+        if km_name(function) in KINDS:
+            if KINDS[km_name(function)] == F32:
+                return self.call_float(node)
+            value = self.call_int(node)
+            if value.number is not None:
+                return self.number(node, value.number % WORD)
+            return value
+        if isinstance(function, ast.Attribute) and function.attr in BITS:
+            return self.bits(node)
         base = isinstance(function, ast.Attribute) and ast.unparse(function.value)
         if isinstance(function, ast.Name) and function.id not in self.f.names:
             built_in = getattr(self, f"call_{function.id}", None)
@@ -479,7 +501,8 @@ class Lines:
             node,
             f"{ast.unparse(function)} is nothing a core can call",
             "call a Python function of numbers, a method of the class or of a held "
-            f"object, min, max, abs, int, float, len, or math.{', math.'.join(MATH)}",
+            "object, min, max, abs, int, float, len, a word's bit_count or "
+            f"bit_length, or math.{', math.'.join(MATH)}",
         )
 
     def callee(self, node):
@@ -577,6 +600,13 @@ class Lines:
         if len(node.args) != 1:
             self.refuse(node, f"{ast.unparse(node)} takes one value", "give it one")
         return self.value(node.args[0])
+
+    def bits(self, node):
+        """`x.bit_count()` or `x.bit_length()` of a word."""
+        if node.args:
+            self.refuse(node, f"{ast.unparse(node)} takes no value", "leave it out")
+        text = self.word(node.func.value, f"what {node.func.attr} counts in")
+        return Value(f"km::{BITS[node.func.attr]}({text})", U32)
 
     def call_int(self, node):
         value = self.scalar(self.one(node), node)
@@ -898,7 +928,7 @@ class FunctionLines(Lines):
         scope = f"{self.unit.cxx(self.f.me)}::" if self.f.me else ""
         head = self.head(scope)
         return [
-            f"// {self.f.where.cls}.{self.f.name}, line {self.f.definition.lineno}",
+            f"// {self.f.where.cls}.{self.f.name}",
             ("inline " if self.f.me else "") + head + " {",
             *self.locals_(self.f.taken()),
             *self.body,

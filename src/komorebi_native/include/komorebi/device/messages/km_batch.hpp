@@ -45,8 +45,25 @@ namespace km {
         uint32_t bytes,
         Words to
     ) {
-        for (uint32_t at = 0; at < count; at += 4 / bytes) {
-            to[at * bytes / 4] = l1(tiles + tile_row_at(row, first + at, bytes))[0];
+        for (uint32_t at = 0; at < count;) {  // a face's row at a time
+            const uint32_t left = 16 - (first + at) % 16;
+            const uint32_t words = (left < count - at ? left : count - at) * bytes / 4;
+            const volatile tt_l1_ptr uint32_t* from = (
+                l1(tiles + tile_row_at(row, first + at, bytes))
+            );
+            uint32_t word = 0;
+            for (; word + 4 <= words; word += 4, to += 4) {  // four loads under way
+                const uint32_t a = from[word], b = from[word + 1];
+                const uint32_t c = from[word + 2], d = from[word + 3];
+                to[0] = a;
+                to[1] = b;
+                to[2] = c;
+                to[3] = d;
+            }
+            for (; word < words; word++, to++) {
+                *to = from[word];
+            }
+            at += words * 4 / bytes;
         }
     }
 

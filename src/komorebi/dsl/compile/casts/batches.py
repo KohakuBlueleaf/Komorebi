@@ -72,6 +72,9 @@ def batch_block(frame, loop, cls, size):
     frame.scope[name] = Value("batch", name, message=cls)
     _, lines = frame.statements(loop.body)
     frame.scope.pop(name)
+    runtime = getattr(compiled.cls, "message_runtime", None)
+    if runtime is not None:
+        lines = [Line(runtime.batch), *lines, Line(runtime.batch_end)]
     return Block(
         "if (km_batched != 0) {",
         "}",
@@ -135,7 +138,8 @@ def message_loop(frame, node, batch, row, name):
     runtime = getattr(frame.compiled.cls, "message_runtime", None)
     if runtime is not None:  # the threads' answers, made in the message they go in
         made = Line(runtime.answering(name, f"km_packet[km_batch[{index}]]"))
-        loop = Block(head, "}", [made, *lines], {"km_messages"})
+        lines = [made, *lines, Line(runtime.answered)]
+        loop = Block(head, "}", lines, {"km_messages"})
         return [], [*before, Line("#if defined(TRISC_PACK)"), loop, Line("#endif")]
     copy = Line(message_copied(name, batch.message, f"km_batch[{index}]"))
     return [], [*before, Block(head, "}", [copy, *lines], {"km_messages"})]

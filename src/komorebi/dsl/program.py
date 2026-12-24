@@ -1388,6 +1388,8 @@ def write(cls, compiled, l1, make, form="kernel", key=None, thread=None):
         files[thread_header_name(compiled)] = thread
     for name, text in files.items():
         files[name] = resume_lines(text, name)
+        if getattr(compiled.cls, "message_runtime", None) is not None:
+            files[name] = without_lines(files[name])
     digest = text_key(files)
     folder = builds(compiled.source) / f"{compiled.name.lower()}-{key or digest}"
     folder.mkdir(parents=True, exist_ok=True)
@@ -1397,6 +1399,15 @@ def write(cls, compiled, l1, make, form="kernel", key=None, thread=None):
     report.insert(1, f"  make {make}, files {digest}")
     put(folder / "program.txt", "\n".join(report) + "\n")
     return Built(folder, files, report, compiled.waits, make, digest)
+
+
+def without_lines(text):
+    """A thread program's kernels without its line numbers and its methods' text in
+    their comments: moving its lines builds nothing."""
+    text = re.sub(r"(?m)^ *// line \d+: def .*\n", "", text)
+    text = re.sub(r"(?m) +// line \d+$", "", text)
+    text = re.sub(r"(?m)^( *// )line \d+: ", r"\1", text)
+    return re.sub(r"(?m)^((?://|/\*) [A-Z_0-9]+), line \d+", r"\1", text)
 
 
 def resume_lines(text, name):
@@ -1735,7 +1746,8 @@ def summary(compiled, folder, files, l1):
             f"{b.name} {size} B ({b.dtype}, {b.what})" for size, b in sizes[:4]
         )
         raise Unfit(
-            f"{compiled.name}: its buffers take {total} B, {l1} B left: "
+            f"{compiled.name}: its buffers take {total} B, {l1} B left, "
+            f"{total - l1} B too many: "
             f"give smaller blocks in the plan, or smaller fields; the largest: "
             f"{largest}"
         )

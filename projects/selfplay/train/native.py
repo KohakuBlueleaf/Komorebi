@@ -107,6 +107,28 @@ class Games:
         return turns, discs
 
 
+def read_games(records, lengths, discs, turns):
+    """othello.py's records (n, words) of whole games with `turns` turns in all, as
+    learn.py takes them: positions, visits, results. Refuses one that is no game."""
+    records = np.ascontiguousarray(records, np.uint32)
+    positions = np.empty((turns, 4), np.uint32)
+    visits = np.empty((turns, 64), np.uint16)
+    results = np.empty(turns, np.int8)
+    found = library().games_read(
+        len(records),
+        4 * records.shape[1],
+        _at(records),
+        _at(np.ascontiguousarray(lengths, np.int32)),
+        _at(np.ascontiguousarray(discs, np.int32)),
+        _at(positions),
+        _at(visits),
+        _at(results),
+    )
+    if found != turns:
+        raise ValueError(f"game {-1 - found}'s record is not a whole game")
+    return positions, visits, results
+
+
 def random_positions(n, plies, seed):
     """n positions `plies` random moves after the start, each with a legal move."""
     out = np.empty((n, 4), np.uint32)

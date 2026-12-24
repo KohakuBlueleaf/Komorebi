@@ -164,8 +164,7 @@ def main():
                 )
             print(text)
     few = min(args.check, games)
-    with np.errstate(over="ignore"):  # words wrap at 2^32
-        wanted = [played(seed, args.simulations, worth) for seed in range(few)]
+    wanted = [played(seed, args.simulations, worth) for seed in range(few)]
     exact = exact and bool((results[:few] == np.array(wanted)).all())
     print(
         f"{'exact' if exact else 'NOT exact'}: every run the same, and the first "

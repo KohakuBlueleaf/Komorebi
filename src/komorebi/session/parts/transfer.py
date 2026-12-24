@@ -53,6 +53,7 @@ class TransferMixin:
     _starting: Any  # LoadMixin
     island: Any  # LoadMixin
     run: Any  # LoadMixin
+    unload: Callable  # LoadMixin
 
     def _init_transfer(self):
         """No transfer made yet."""
@@ -110,6 +111,8 @@ class TransferMixin:
                 for t in tensors
             ]
         in_l1 = [tensor for tensor in tensors if not tensor.in_dram]
+        if in_l1:  # the device's read waits for the cores
+            self.unload()
         if in_l1 and self.run is not None and not self.run.stopped:
             raise ChannelError(
                 "an L1 tensor is read while a run is loaded through the host channel, "
@@ -173,6 +176,7 @@ class TransferMixin:
             return
         way = self._transfer_way([tensor], start, count)
         if way is None:
+            self.unload()
             if self._mock_mapped() and (count != tensor.pages or self.run is not None):
                 return  # the card's channel would take it; a mock run reads nothing
             if count != tensor.pages or (self.run is not None and not self.run.stopped):

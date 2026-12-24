@@ -78,6 +78,14 @@ namespace othello {
         return whole > 15 ? 0 : (32768 - f * 86 + (f * f * 11 >> 7)) >> whole;
     }
 
+    // tanh(x / 512), 14 fraction bits.
+    inline int32_t tanh_of(int32_t x) {
+        const uint32_t size = x < 0 ? -x : x;
+        const uint32_t small = exponential(size < 2600 ? size : 2600);
+        const int32_t value = (32768 - small) * 16384 / (32768 + small);
+        return x < 0 ? -value : value;
+    }
+
     // -log2 of a uniform number in (0, 1], 10 fraction bits, within 0.01.
     inline uint32_t negative_log2(uint32_t bits) {
         const uint32_t zeros = __builtin_clz(bits | 1);
@@ -244,11 +252,11 @@ namespace othello {
     }
 
     // The network's answer for leaf(tree), in bfloat16: the value of its player to move
-    // in [-1, 1] and a logit a square, of which the legal ones are taken.
+    // before tanh, and a logit a square, of which the legal ones are taken.
     template <class T>
     inline void expand(T& tree, uint16_t value, const uint16_t* logits) {
         Node& node = tree.nodes[tree.leaf];
-        const int32_t mean = fixed_point(value, 14);
+        const int32_t mean = tanh_of(fixed_point(value, 9));
         int32_t most = INT32_MIN;
         for (Board moves = tree.leaf_moves; any(moves);) {
             const int32_t logit = fixed_point(logits[take_square(moves)], 8);

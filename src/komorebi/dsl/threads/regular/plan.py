@@ -379,17 +379,24 @@ class Block:
                 else:
                     self.tiles.append((at, o, n))
 
-    def reads(self):
-        """(page, its tile, or its place among the staged rows) of every read."""
-        out = list(self.pages)
-        for row, column in self.staged:
+    def reads(self, plane):
+        """(page, its tile, or its place among the staged rows, the copies that need no
+        later page) of every read, the staged rows' first."""
+        out, copies = [], self.copies_after(plane)
+        for number, (row, column) in enumerate(self.staged):
             place = 2 * self.columns.index(column) << 16 | self.row_tiles.index(row)
-            out.append((row * self.operand.pitch + column, STAGED | place))
-        return out
+            ready = sum(after <= number for after, _ in copies)
+            out.append((row * self.operand.pitch + column, STAGED | place, ready))
+        return out + [(*each, 0) for each in self.pages]
 
     def copies(self, plane):
-        """(where, from) of every copy, in rows of a face."""
-        out = []
+        """(where, from) of every copy, in rows of a face, as its rows land."""
+        return [copy for _, copy in self.copies_after(plane)]
+
+    def copies_after(self, plane):
+        """(the last read it needs, the copy) of every copy, in the reads' order and
+        those of one length together."""
+        out, numbers = [], {page: n for n, page in enumerate(self.staged)}
         places = np.full(max(self.row_tiles, default=0) + 1, -1)
         places[self.row_tiles] = np.arange(len(self.row_tiles))
         for at, own, k in self.tiles:
@@ -410,10 +417,18 @@ class Block:
                 # a tile is 4 faces of 16 rows: rows 16 up are in its third
                 where = at * 4 * FACE + row + row // FACE * FACE | count << 16
                 if source is None:
-                    out.append((where | ZEROS, 0))
-                else:
-                    out.append((where, start + source | (step & 0xFFF) << 20))
-        return out
+                    out.append((0, (where | ZEROS, 0)))
+                    continue
+                ends = {source // ROWS, (source + (count - 1) * step) // ROWS}
+                column = int(self.operand.column[own, k])
+                after = max(numbers[self.row_tiles[at_], column] for at_ in ends)
+                out.append((after, (where, start + source | (step & 0xFFF) << 20)))
+
+        def length(copy):
+            where, source = copy
+            return 1 if source >> 20 > 1 else where >> 16 & 31
+
+        return sorted(out, key=lambda each: (each[0], length(each[1])))
 
 
 def packed(head, turns, plane):
@@ -422,7 +437,7 @@ def packed(head, turns, plane):
     words = list(head) + [0] * (4 * len(turns))
     shared = {}
     for number, turn in enumerate(turns):
-        for part, pairs in enumerate((turn.reads(), turn.copies(plane))):
+        for part, pairs in enumerate((turn.reads(plane), turn.copies(plane))):
             key = tuple(pairs)
             if key not in shared:
                 shared[key] = len(words)
