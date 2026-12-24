@@ -21,7 +21,7 @@ namespace km {
     // km.Words[N], km.Floats[N].
     template <typename T, uint32_t N>
     struct Values {
-        T at[N];
+        alignas(4) T at[N];
 
         T& operator[](uint32_t index) {
             return at[index];
