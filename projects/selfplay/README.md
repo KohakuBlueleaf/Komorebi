@@ -119,14 +119,17 @@ moves, the last kept networks of both sizes, by `strength.py`.
 
 | size | weights | fidelity | value, RMS error | value, largest | logits, RMS | same most likely move |
 | --- | --- | --- | --- | --- | --- | --- |
-| large | bfloat16 | HiFi2 | 0.0047 | 0.027 | 0.014 | 99.1 % |
+| large | bfloat16 | HiFi2 | 0.0038 | 0.021 | 0.011 | 99.3 % |
 | large | bfloat16 | HiFi4 | 0.0021 | 0.016 | 0.005 | 99.4 % |
-| large | bfp8_b | HiFi2 or HiFi4 | 0.0100 | 0.088 | 0.023 | 97.5 % |
-| medium | bfloat16 | HiFi2 | 0.0038 | 0.020 | 0.008 | 99.4 % |
+| large | bfp8_b | HiFi2 | 0.0104 | 0.084 | 0.025 | 97.4 % |
+| large | bfp8_b | HiFi4 | 0.0100 | 0.088 | 0.023 | 97.5 % |
+| medium | bfloat16 | HiFi2 | 0.0027 | 0.013 | 0.006 | 99.5 % |
 | medium | bfloat16 | HiFi4 | 0.0016 | 0.012 | 0.003 | 99.6 % |
-| medium | bfp8_b | HiFi2 or HiFi4 | 0.0068 | 0.067 | 0.013 | 98.5 % |
+| medium | bfp8_b | HiFi2 | 0.0072 | 0.066 | 0.015 | 98.4 % |
+| medium | bfp8_b | HiFi4 | 0.0068 | 0.067 | 0.013 | 98.5 % |
 
-A bfp8_b weight has 7 bits, all of which HiFi2 multiplies, so HiFi4 changes nothing. The
+HiFi2 multiplies 7 of the 8 bits of the values between the layers, and all of the weights;
+in bfp8_b the weights' own rounding is the larger error, so HiFi4 gains little. The
 emulation has exact products and float32 sums; the matrix unit's own sums are not in it.
 
 ## On the card
@@ -140,16 +143,16 @@ questions that reach one of its cores together are the rows of one matrix.
 Given the same answers, its tree and `search/tree.hpp` have the same visits at every
 move: 132 turns of 3 games, no noise at the root, the thread's class run in Python. On
 the card the network's sums are added in another order, so whole games may part from the
-host's: in 2,000 positions of the match the card's move is the host's in 97.7 %.
+host's: in 2,000 positions of the match the card's move is the host's in 99.2 %.
 
 The answers of 4,000 positions, asked of the card, against the emulation of
 `net/model.py` and against float32:
 
 | | value, RMS | value, largest | legal logits, RMS | same most likely move |
 | --- | --- | --- | --- | --- |
-| card, emulation | 0.0034 | 0.012 | 0.010 | 99.5 % |
+| card, emulation | 0.0007 | 0.010 | 0.002 | 100.0 % |
 | card, float32 | 0.0094 | 0.074 | 0.025 | 98.2 % |
-| emulation, float32 | 0.0091 | 0.078 | 0.023 | 98.3 % |
+| emulation, float32 | 0.0094 | 0.074 | 0.025 | 98.2 % |
 
 Whole games of self-play, 8 at once a searching core, 128 visits a root, one run a row
 (2026-12-25, AICLK 1,350 MHz):

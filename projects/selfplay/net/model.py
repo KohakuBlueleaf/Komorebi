@@ -109,9 +109,9 @@ def for_card(layers):
 
 
 def products(positions, tiles, widths, fidelity="HiFi2"):
-    """The last layer's sums as the card computes them from weight_tiles(): bfloat16
-    between layers, the weight in SrcB and the bits the fidelity multiplies, float32
-    sums. `widths`: every layer's outputs."""
+    """The last layer's sums as the card computes them from weight_tiles(): float32
+    sums; between layers bfloat16, in SrcB, where HiFi2 multiplies 7 bits of its 8.
+    `widths`: every layer's outputs."""
     x = features(positions)
     digits = 7 if fidelity == "HiFi2" else 8
     widths = [-(-w // TILE) for w in (INPUTS, *widths)]
@@ -121,7 +121,7 @@ def products(positions, tiles, widths, fidelity="HiFi2"):
         w = w.transpose(0, 2, 1, 3).reshape(rows * TILE, columns * TILE)
         b = tiles[at + rows * columns : at + (rows + 1) * columns, 0].reshape(-1)
         at += (rows + 1) * columns
-        x = x @ cut(w, digits) + b
+        x = cut(x, digits) @ w + b
         if layer < len(widths) - 2:
             x = to_bfloat16(np.maximum(x, 0))
     return x
