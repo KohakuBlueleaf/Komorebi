@@ -19,8 +19,8 @@ HIGH = 0xFFFF0000  # a word's upper half
 LOW = 0xFFFF
 INNER = 0x7E7E7E7E  # columns 1 to 6 of four rows
 PASS = 64  # the move of a player with none
-NODES = 192  # a tree's most
-EDGES = 2256
+NODES = 160  # a tree's most: 128 visits a root need no more
+EDGES = 1760
 ROOM = 34  # edges one simulation may add
 NONE = 0xFFFF  # no child yet
 KEPT = 0x8000  # in Tree.edges while a subtree moves
@@ -495,8 +495,8 @@ def planes(position: km.Words[4]) -> km.Floats[128]:
 
 
 @km.tile_function(fidelity="HiFi2")
-def layer(x, weights):
-    return x @ weights
+def layer(x, weights, biases):
+    return x @ weights + biases
 
 
 @km.tile_function
@@ -513,22 +513,25 @@ class Othello(km.Program):
     votes: km.Home[km.u32, 64] = km.home(merge=km.add)  # a move's visits, every tree's
     thoughts: km.Home[km.Words[4], TREES]  # a tree's move, its visits, all, outlook
 
-    w1: km.Copies[km.bf16, 128, 256]  # model.for_card()
-    w2: km.Copies[km.bf16, 256, 256]
-    w3: km.Copies[km.bf16, 256, 256]
-    w4: km.Copies[km.bf16, 256, 256]
-    w5: km.Copies[km.bf16, 256, 61]
+    # the network, model.for_card()'s
+    w1: km.Copies[km.bfp8_b, 128, 512]
+    b1: km.Copies[km.bf16, 512]
+    w2: km.Copies[km.bfp8_b, 512, 512]
+    b2: km.Copies[km.bf16, 512]
+    w3: km.Copies[km.bfp8_b, 512, 512]
+    b3: km.Copies[km.bf16, 512]
+    w4: km.Copies[km.bfp8_b, 512, 61]
+    b4: km.Copies[km.bf16, 61]
 
     @km.batch(32)
     def evaluate(self, asked: km.Words[4]) -> km.Floats[61]:
-        """A position's 60 logits, a square but the centre's each, and its value before
-        tanh, times 256 and 512."""
+        """A position's 60 logits, a square but the centre's each, times 256, and its
+        value before tanh times 512."""
         x = km.rows(planes(position) for position in asked)
-        first = relu(layer(x, self.w1))
-        second = relu(layer(first, self.w2))
-        third = relu(layer(second, self.w3))
-        fourth = relu(layer(third, self.w4))
-        return layer(fourth, self.w5)
+        first = relu(layer(x, self.w1, self.b1))
+        second = relu(layer(first, self.w2, self.b2))
+        third = relu(layer(second, self.w3, self.b3))
+        return layer(third, self.w4, self.b4)
 
     @km.thread
     def game(self, number: km.u32):
@@ -578,6 +581,14 @@ class Othello(km.Program):
         )  # fmt: skip
 
 
+def weights(network):
+    """A saved network as the class's states."""
+    layers = model.for_card(model.load(network))
+    return {
+        f"{kind}{i}": a for i, at in enumerate(layers, 1) for kind, a in zip("wb", at)
+    }
+
+
 def make(session, network, servers=40, frames=8, **constants):
     """The program with a saved network on `servers` cores; every other one but the two
     that count messages keeps `frames` trees. Its `searching` is how many
@@ -585,7 +596,6 @@ def make(session, network, servers=40, frames=8, **constants):
     ranks = session.ranks - 2
     searching = ranks - servers
     trees = searching * frames
-    weights = model.for_card(model.load(network))
     program = Othello(
         session,
         ranks=ranks,
@@ -593,7 +603,7 @@ def make(session, network, servers=40, frames=8, **constants):
         place={"evaluate": range(searching, ranks)},
         TREES=trees,
         positions=np.zeros((trees, 4), np.uint32),
-        **{f"w{i}": w for i, w in enumerate(weights, 1)},
+        **weights(network),
         **constants,
     )
     program.searching, program.trees = searching, trees
@@ -613,7 +623,7 @@ def think(program, positions, simulations, seed=0):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("network", help="a network of train/run.py --size card")
+    parser.add_argument("network", help="a network of train/run.py --size large")
     parser.add_argument("--servers", type=int, default=40, help="cores with a network")
     parser.add_argument("--frames", type=int, default=8, help="games a core at once")
     parser.add_argument("--simulations", type=int, default=128)
