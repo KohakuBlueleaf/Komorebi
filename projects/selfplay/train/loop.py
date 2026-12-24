@@ -44,7 +44,7 @@ def main():
     parser.add_argument("network", type=Path, help="the one it begins with (large)")
     parser.add_argument("--gpu", type=int, default=0)
     parser.add_argument("--generations", type=int, default=10)
-    parser.add_argument("--games", type=int, default=19968, help="a generation")
+    parser.add_argument("--games", type=int, default=20000, help="a generation")
     parser.add_argument("--steps", type=int, default=2000, help="a generation")
     parser.add_argument("--window", type=int, default=20, help="generations kept")
     parser.add_argument("--rate", type=float, default=2e-4, help="falls to a tenth")
