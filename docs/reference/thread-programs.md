@@ -282,6 +282,9 @@ work: mover A its reads and arrivals, compute its steps, mover B its sends and w
 - Values are float32 tiles, 4,096 B each. Threads whose values do not fit a core's L1 at
   once are refused with their bytes: run fewer at a time, or on more cores.
 
+The program stays on the cores after a run, as above, and the next run with the same
+threads, count and arguments starts at once; a state is read and written meanwhile.
+
 While `run` records a class's threads (its first run with those arguments) the words of
 `komorebi` have their meaning there, so no other host thread may make or run one then.
 

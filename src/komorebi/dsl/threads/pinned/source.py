@@ -307,6 +307,11 @@ tile_regs_release();
 """
 
 
+def field(name):
+    """The name of a state or a tensor argument in the program, none of its own."""
+    return f"of_{name}"
+
+
 def indented(text, by):
     return "\n".join(" " * by + line if line else line for line in text.split("\n"))
 
@@ -315,7 +320,7 @@ class Source:
     """The files of the program for `placed`, the lists' words, of class `owner`."""
 
     def __init__(self, owner, placed, names, slots, file):
-        self.placed, self.names = placed, names
+        self.placed, self.names = placed, [field(name) for name in names]
         self.name = f"{owner.cls.__name__}Threads"
         self.space = f"{owner.cls.__name__.lower()}_threads"
         self.units = {}  # a tile function's key: (its C++ name, its unit program)
@@ -339,7 +344,7 @@ class Source:
             tokens=rounded(tokens + 1),
             out=2 * max(placed.most_out, 1),
             rings="\n".join(rings),
-            tensors=", ".join(f"{name}: km.Tensor" for name in names),
+            tensors=", ".join(f"{name}: km.Tensor" for name in self.names),
         )
         self.files = {
             "threads.py": program,
@@ -365,13 +370,13 @@ class Source:
     def movement(self):
         placed, item = self.placed, max(self.placed.most_out, 1)
         reads = [
-            f"case {n}:\n    ok = reads.ask(mover, command, {name}, {ring}, read);\n"
-            "    break;"
+            f"case {n}:\n    ok = reads.ask(\n        mover, command, {field(name)}, "
+            f"{ring}, read\n    );\n    break;"
             for n, (name, ring) in enumerate(placed.sources, 1)
         ]
         outs = [
-            f"case {n}:\n    ok = km::write_pages(\n        mover, command, {name}, "
-            "out[1], out[2], from\n    );\n    break;"
+            f"case {n}:\n    ok = km::write_pages(\n        mover, command, "
+            f"{field(name)}, out[1], out[2], from\n    );\n    break;"
             for n, name in enumerate(placed.sinks, 1)
         ]
         kinds = [camel(name) for name in self.names]

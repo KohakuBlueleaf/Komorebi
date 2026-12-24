@@ -19,8 +19,8 @@ from komorebi.dsl.threads.owner import Owner, km_name
 from komorebi.dsl.threads.pinned.order import order
 from komorebi.dsl.threads.pinned.place import RING, Placed
 from komorebi.dsl.threads.pinned.record import Tensor, record, recording
-from komorebi.dsl.threads.pinned.source import Source, rounded
-from komorebi.dsl.threads.program import spans_of
+from komorebi.dsl.threads.pinned.source import Source, field, rounded
+from komorebi.dsl.threads.program import read, spans_of
 from komorebi.errors import ProgramError
 
 SPARE = 96 * 1024  # of a core's L1, left for its lists and small buffers
@@ -83,7 +83,8 @@ class State:
         self.session.write(self.tensor, raw.reshape(self.tensor.pages, -1))
 
     def read(self):
-        rows = self.tensor.read().reshape(self.count, 32, self.tiles, 32)
+        rows = read(self.session, self.tensor)
+        rows = rows.reshape(self.count, 32, self.tiles, 32)
         return rows.transpose(0, 2, 1, 3)
 
 
@@ -160,7 +161,7 @@ def run(self, threads, count, *args):
     if key not in self.made:
         self.made[key] = Run(self, names, count, args)
     self.last = made = self.made[key]
-    loaded = self.session.load(made.lowered, deadline=self.deadline)
+    loaded, _ = self.session.load_kept(made.lowered, deadline=self.deadline)
     mark = secrets.randbits(31) + 1  # no flag of a run before says this one's
     event = loaded.wait(
         loaded.submit(
@@ -170,9 +171,10 @@ def run(self, threads, count, *args):
             exclusive=True,
         )
     )
-    loaded.stop()
     if event.kind != "done":
+        loaded.stop()
         raise ProgramError(f"{type(self).__name__}: {event}")
+    self.session.keep(loaded)
     return event
 
 
@@ -223,7 +225,7 @@ class Run:
         self.lowered = space[source.name](
             session=session,
             log=program.log or (lambda line: None),
-            **dict(zip(used, self.tensors)),
+            **dict(zip(map(field, used), self.tensors)),
         )
         self.folder = folder
 

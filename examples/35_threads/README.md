@@ -106,7 +106,7 @@ HiFi4), a thread a rank, their shares added up a tree; the error against float64
 
 | Threads | 1 | 2 | 12 | 32 | 118 |
 |---|---:|---:|---:|---:|---:|
-| us | 38.2 | 23.6 | 14.9 | 16.2 | 18.8 |
+| us | 36.7 | 22.7 | 14.0 | 15.1 | 17.5 |
 
 Past 12 threads a share is a few products and the tree is what takes the time: a level
 is 7 float32 tiles sent (0.8 us), waited for, and added (0.7 us).
@@ -116,8 +116,8 @@ is 7 float32 tiles sent (0.8 us), waited for, and added (0.7 us).
 
 | Ranks | 1 | 2 | 4 | 12 | 32 | 64 | 118 |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| threads, us | 65.0 | 37.1 | 24.1 | 17.5 | 18.7 | 18.8 | 20.0 |
-| `km.reduce`, us | 62.7 | 36.0 | 23.9 | 17.5 | 17.6 | 18.9 | 19.6 |
+| threads, us | 63.9 | 35.8 | 23.3 | 17.1 | 17.4 | 17.7 | 18.8 |
+| `km.reduce`, us | 62.6 | 36.0 | 23.9 | 17.5 | 17.5 | 18.7 | 19.5 |
 
 `tile.py`: 64 tiles of five steps, `tile` started before `shadow`, so that every tile
 stands at its wait with its two planes in L1 while the core works on the others. The
@@ -125,14 +125,14 @@ largest error against float64 is 9.4e-8.
 
 | Ranks | 1 | 12 | 64 |
 |---|---:|---:|---:|
-| us | 217.5 | 24.2 | 9.6 |
+| us | 216.4 | 23.1 | 8.8 |
 
 With `--apart` the shadows are on the last half of the ranks, and each of the 64 is sent
 to its tile's core.
 
 | Ranks | 2 | 12 | 64 | 118 |
 |---|---:|---:|---:|---:|
-| us | 180.8 | 34.9 | 11.7 | 12.1 |
+| us | 179.7 | 34.0 | 10.8 | 11.3 |
 
 ### One body, products and convolutions
 
