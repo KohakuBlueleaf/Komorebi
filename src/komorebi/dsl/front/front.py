@@ -1257,6 +1257,9 @@ def at_submit(name):
 FIDELITIES = {"LoFi": 1, "HiFi2": 2, "HiFi3": 3, "HiFi4": 4}
 
 
+RECORDING = []  # (tile function, args) to its value while a pinned thread is recorded
+
+
 class TileFunction:
     """A function decorated with `km.tile_function`: tile arithmetic the tile
     compiler traces and emits for compute when a handler calls it on a stream's
@@ -1280,6 +1283,8 @@ class TileFunction:
     def __call__(self, *args, **kwargs):
         if trace.tracing():  # called in a tile function or a tile expression
             return self.function(*args, **kwargs)
+        if RECORDING and not kwargs:  # called in a pinned thread
+            return RECORDING[-1](self, args)
         raise ProgramError(
             f"{self.name} is a tile function: a handler line calls it on its "
             "loop's tiles (alone, as another tile function's operand or in a tile "

@@ -34,5 +34,5 @@ rather than staying in the project.
   runs it (a closed list replayed, an open list appended while it runs), the decode
   layer through it beside the hand-written thread, and what a call costs each way.
 - [selfplay](selfplay/README.md): Othello learned by playing itself: a thread a game, its
-  search tree in its core's L1, that plays the host's games on the card move for move; a
-  network of 624 tile products for 32 positions; the training loop, on the host today.
+  search tree in its core's L1, whose leaves are questions to the cores that hold the
+  network; a page to play against it; the training loop, on the host today.

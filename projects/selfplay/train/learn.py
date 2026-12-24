@@ -60,14 +60,15 @@ def planes(words):
 
 
 def evaluator(network):
-    """The network as the games take it: positions -> values, logits (bfloat16 bits)."""
+    """The network as the games take it: positions -> values before tanh, logits (both
+    bfloat16 bits)."""
     device = next(network.parameters()).device
 
     @torch.inference_mode()
     def evaluate(positions):
         words = torch.from_numpy(positions.view(np.int32)).to(device)
         value, logits = network(planes(words))
-        both = torch.cat([torch.tanh(value)[:, None], logits], 1)
+        both = torch.cat([value[:, None], logits], 1)
         rows = both.to(torch.bfloat16).view(torch.int16).cpu().numpy().view(np.uint16)
         return rows[:, 0], rows[:, 1:]
 

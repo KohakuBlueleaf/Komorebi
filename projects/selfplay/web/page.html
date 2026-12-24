@@ -9,7 +9,7 @@
   --page: #f4f4f2; --surface: #ffffff; --ink: #191919; --ink-2: #5f5f5f; --line: #dcdcd8;
   --accent: #2370cd; --same: #cce3fd; --same-bar: #2370cd; --other: #ececea;
   --other-bar: #8a8a86; --felt: #2f7a5c; --felt-line: #225c45;
-  --seq: 37, 112, 205; --on-seq: #ffffff;
+  --seq: 37, 112, 205; --on-seq: #ffffff; --net: #fbd9c5; --net-bar: #c4511a;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -17,10 +17,11 @@
     --page: #121212; --surface: #191919; --ink: #efefef; --ink-2: #a3a3a3; --line: #333333;
     --accent: #6aabf1; --same: #0f4a96; --same-bar: #84b9f3; --other: #2a2a2a;
     --other-bar: #8d8d8d; --felt: #25654b; --felt-line: #184534;
-    --seq: 81, 156, 237; --on-seq: #121212;
+    --seq: 81, 156, 237; --on-seq: #121212; --net: #70300f; --net-bar: #f39a6b;
   }
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 body {
   margin: 0; padding: 20px 24px; background: var(--page); color: var(--ink);
   font: 15px/1.45 system-ui, sans-serif;
@@ -87,9 +88,11 @@ button:disabled { opacity: .45; }
   width: calc(var(--busy) * 100%); background: var(--other-bar);
 }
 .chip .same::after { background: var(--same-bar); }
+.chip .net { background: var(--net); }
+.chip .net::after { background: var(--net-bar); }
 .chip .count { background: none; border: 1px dashed var(--line); }
 .key i { display: inline-block; width: 14px; height: 14px; border-radius: 3px; vertical-align: -2px; margin-right: 5px; }
-.key span { margin-right: 14px; }
+.key span { margin-right: 14px; display: inline-block; }
 .scroll { overflow: auto; max-height: 260px; margin-top: 8px; }
 table { border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
 td, th { padding: 2px 14px 2px 0; text-align: right; }
@@ -152,6 +155,7 @@ td, th { padding: 2px 14px 2px 0; text-align: right; }
       <p class="quiet key" style="margin-top: 10px">
         <span><i style="background: var(--same)"></i>the move played</span>
         <span><i style="background: var(--other)"></i>another move</span>
+        <span><i style="background: var(--net)"></i>answers with the network</span>
         <span><i style="background: var(--same-bar); height: 3px; vertical-align: 3px"></i>share of the time busy</span>
         <span><i style="border: 1px dashed var(--line)"></i>counts messages</span>
       </p>
@@ -219,7 +223,7 @@ function say(thinking) {
     text = `${passed}Your move, ${state.turn}.`;
   }
   $("status").textContent = text;
-  $("undo").disabled = watching || !turns.includes(person());
+  $("undo").disabled = watching || !turns.slice(0, moves.length).includes(person());
   $("watch").textContent = watching ? "Stop watching" : "Watch it play itself";
 }
 
@@ -255,7 +259,8 @@ function drawThought() {
   $("value").textContent = (value < 0 ? "−" : "+") + Math.abs(value).toFixed(2);
   $("mark").style.left = `${50 + 50 * Math.max(-1, Math.min(1, value))}%`;
   $("cost").textContent = `${all.toLocaleString("en")} visits by ${thought.trees} trees, ` +
-    `${(1000 * thought.seconds).toFixed(1)} ms`;
+    `${(1000 * thought.seconds).toFixed(1)} ms` +
+    (thought.together ? `; the network answered ${thought.together.toFixed(1)} positions together` : "");
   if (cores.length) drawChip(thought);
 }
 
@@ -267,7 +272,13 @@ function drawChip({ cores, grid, move }) {
     const cell = document.createElement("div"), core = cores[at];
     const where = `${at % columns}, ${Math.floor(at / columns)}`;
     cell.style.setProperty("--busy", core ? core.busy : 0);
-    if (core) {
+    if (core && core.move === undefined) {
+      const busy = `${Math.round(100 * core.busy)} %`;
+      cell.textContent = "net";
+      cell.className = "net";
+      cell.title = `Core ${at} (${where}): the network, busy ${busy}`;
+      lines.push(`<tr><td>${at}</td><td>${where}</td><td>network</td><td></td><td>${busy}</td></tr>`);
+    } else if (core) {
       const busy = `${Math.round(100 * core.busy)} %`;
       cell.textContent = name(core.move);
       cell.className = core.move === move ? "same" : "";
@@ -292,7 +303,7 @@ async function go() {
       if (mine !== epoch) return;
       engine = state.engine;
       $("engine").textContent = engine;
-      $("note").textContent = `${state.trees} trees search every position. ${state.note}`;
+      $("note").textContent = `${state.trees} trees search every position, guided by the trained network.`;
       turns[moves.length] = state.over ? null : state.turn;
       const thinking = !state.over && state.turn !== person();
       drawBoard(thinking);

@@ -109,6 +109,9 @@
 1 examples/35_threads/selfplay.py --ranks 12 --frames 4 --check 8
 1 examples/35_threads/selfplay.py --ranks 12 --network 2 --frames 4 --check 8
 1 examples/35_threads/ask.py --ranks 12 --servers 2
+1 examples/35_threads/same.py --cores 12
+1 examples/35_threads/product.py
+1 examples/35_threads/tile.py
 1 examples/35_threads/wide.py --ranks 12 --servers 4
 2 examples/01_mapcollect/as_class/islands_class.py --beside
 2 examples/02_merge_tree/islands.py --rounds 20

@@ -24,7 +24,6 @@ from komorebi.dsl.threads.placement import placements
 from komorebi.dsl.threads.report import report
 from komorebi.errors import L1BudgetError, MessagesGaveUp, ProgramError
 from komorebi.program import description
-from komorebi.session.session import Session
 
 # A program's own names, which no state takes.
 TAKEN = {"report", "run", "busy", "batch", *dir(description.Program)}
@@ -144,7 +143,7 @@ def make(
     constants, values = constants_given(cls, {}, given)
     owner = Owner(cls, constants)
     self.name, self.session, self.deadline = cls.__name__, session, deadline
-    if not isinstance(session, Session):
+    if not hasattr(session, "load_kept"):  # one of several cards
         raise ProgramError(
             f"{self.name}: threads run on one card; open the session on one, "
             f"km.Session(card=0), not a {type(session).__name__}"
