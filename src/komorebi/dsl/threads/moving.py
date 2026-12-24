@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from komorebi.dsl.front.names import spelling
 from komorebi.dsl.threads.batch import Batch, Runtime
 from komorebi.dsl.threads.front import MERGES, Merge, Object, Tiles
-from komorebi.dsl.threads.lines import Lines, Unit, Value, cxx
+from komorebi.dsl.threads.lines import Lines, Unit, Value, cxx, state_cxx
 from komorebi.errors import ProgramError
 
 HEADER_WORDS = 1  # a message's word 0 is the runtime's
@@ -114,7 +114,7 @@ class Moving:
         if name not in self.merges:
             number = self.entry(f"a value for self.{name}")
             rule = self.owner.merges.get(name, MERGES["store"])
-            at = f"{cxx(name)}(km_at)"
+            at = f"{state_cxx(name)}(km_at)"
             if isinstance(rule, Merge):
                 how = f"km::merge_{rule.name}({at}, km_value);"
             else:
@@ -199,7 +199,7 @@ class Moving:
                 "use one type",
             )
         names = [each.f.name for each in self.threads]
-        return names.index(to) << 8 | names.index(sender)
+        return names.index(to) * METHODS_MOST + names.index(sender)
 
     # the files
 
@@ -235,14 +235,15 @@ class Moving:
             kind = place.kind.cxx
             out.append(
                 f"inline km::State<{kind}, {place.cxx}, {place.group}u, "
-                f"{place.copies}u> {cxx(state)} = {{}};"
+                f"{place.copies}u> {state_cxx(state)} = {{}};"
             )
             binds.append(
-                f"{cxx(state)}.base = reinterpret_cast<{kind}*>(at({len(binds)}));"
+                f"{state_cxx(state)}.base = "
+                f"reinterpret_cast<{kind}*>(at({len(binds)}));"
             )
             if place.cxx == "km::Table":
                 binds.append(
-                    f"{cxx(state)}.rule.words = reinterpret_cast<const uint32_t*>"
+                    f"{state_cxx(state)}.rule.words = reinterpret_cast<const uint32_t*>"
                     f"(at({len(binds)}));"
                 )
         methods = [lines.f.name for lines in self.threads] + list(self.asked)
@@ -543,7 +544,7 @@ class ThreadLines(Lines):
         number = self.entry(node, self.cuts)
         to = self.temporary()
         self.opened(
-            f"const uint32_t {to} = {cxx(word.name)}.owner"
+            f"const uint32_t {to} = {state_cxx(word.name)}.owner"
             f"({self.index_of(node, word)}, km_t.rank());",
             f"if ({to} != km_t.rank()) {{",
         )
@@ -572,7 +573,7 @@ class ThreadLines(Lines):
         self.opened(
             f"const uint32_t {at} = {self.index_of(node, word)};",
             taken(kind, value, given),
-            f"const uint32_t {to} = {cxx(word.name)}.owner({at}, km_t.rank());",
+            f"const uint32_t {to} = {state_cxx(word.name)}.owner({at}, km_t.rank());",
             f"if ({to} == km_t.rank()) {{",
             f"    merge_{word.name}({at}, {value});",
         )
@@ -689,7 +690,7 @@ class ThreadLines(Lines):
             f"if ({to} == km_t.rank()) {{",
             f"    km_t.deliver({pair}, {at}, {self.own_index()}, {value});",
         )
-        words = (f"uint32_t({pair})", at, self.own_index(), value)
+        words = (f"km_t.numbered({pair}, {to})", at, self.own_index(), value)
         self.given_away(False, to, self.program.box[0], words)
 
     def word_wait(self, node, word):
@@ -765,7 +766,7 @@ const auto km_address = [&](uint32_t n) {
     return compute.arg(km::kMessagesCArgs + n);
 };
 km_program::Program::bind([&](uint32_t n) {
-    return km_address(3 + n);
+    return km_address(4 + n);
 });
 #if defined(TRISC_PACK)
 const uint32_t km_args[] = {
@@ -775,7 +776,8 @@ const uint32_t km_args[] = {
 const km::ThreadMemory km_memory = {
     reinterpret_cast<uint32_t*>(km_address(0)),
     reinterpret_cast<uint32_t*>(km_address(1)),
-    reinterpret_cast<uint32_t*>(km_address(2))
+    reinterpret_cast<uint32_t*>(km_address(2)),
+    reinterpret_cast<uint32_t*>(km_address(3))
 };
 km::ThreadsRun<km_program::Program> km_threads(km_messages, km_memory, km_args);
 if (!km_messages.counter()) {

@@ -268,8 +268,11 @@ class LoadMixin:
     def unload(self):
         """Stops the run keep() left on the cards, if there is one."""
         run, self.kept_run = self.kept_run, None
-        if run is not None and not run.stopped:
-            run.stop()
+        if run is not None:
+            if not run.stopped:
+                run.stop()
+            if self.run is run:  # its program's tensors go with the program
+                self.run = None
 
     def _remember(self, program):
         """The kernel buffer a load needed, kept for the script's next run."""

@@ -25,7 +25,7 @@ namespace {
 
     constexpr uint32_t kQueue = 0x200000;  // DRAM: the queues
     constexpr uint32_t kRes = 0xE800;      // control-relative: the example's results
-    constexpr uint32_t kBins = 2;          // few bins: bins are evicted and refilled
+    constexpr uint32_t kSlots = 0xE200;    // image offset: each core's slots
 
     // `cores` cores, then `counters` counter tiles: the run's group.
     struct Forward {
@@ -55,18 +55,20 @@ namespace {
         cfg.kernels[kMath] = kmsim_forward_math_main;
         cfg.kernels[kPack] = kmsim_forward_pack_main;
         cfg.cbs = {
-            {km::kCbMessagesIn, 0xC000, km::kMessagesHeader + 32 * 64, 2},  // to 0xD080
-            {km::kCbMessagesOut, 0xD100, 64, 64},
-            {km::kCbMessagesBins, 0xE100, kBins * 32 * 64, 1},
+            {km::kCbMessagesIn, 0xC000, km::kMessagesLines + 32 * 64, 2},  // to 0xD180
+            {km::kCbMessagesOut, 0xD200, 64, 64},
         };
+        cfg.slots = kSlots;
+        cfg.slots_end = kSlots + km::kSlotsLines + cfg.cores * km::kSlotsDeep * 64;
         const uint32_t max_live = h.max_live;  // shared over the run's ranks
         const uint32_t cap = h.cap, idle = h.idle, k = h.counters;
         cfg.program_args = [=](
             uint32_t, std::vector<uint32_t>& rw, std::vector<uint32_t>& c
         ) {
-            const uint32_t control = rw[0], lines = rw[4] - kDispAck + kDispLines;
+            const uint32_t control = rw[0], slots = control - kControlOff + kSlots;
+            const uint32_t lines = rw[4] - kDispAck + kDispLines;
             rw.insert(
-                rw.end(), {kHandlerForward, kQueue, cap, 64, lines, idle, kBins, k}
+                rw.end(), {kHandlerForward, kQueue, cap, 64, lines, idle, slots, k}
             );
             // km::MessagesArgs' other words: no bodies, no X280 ranks, no inbox
             rw.insert(rw.end(), km::kMessagesArgs - 8, 0u);
@@ -188,8 +190,8 @@ namespace {
         finish(s, o);
     }
 
-    // Four cores on two counter tiles, many messages, two bins: bins are evicted,
-    // packets fill and split.
+    // Four cores on two counter tiles, many messages: slots fill and are given back,
+    // some messages go by the queues.
     void messages_random(Outcome& o) {
         Forward h;
         h.cores = 4;
@@ -269,18 +271,19 @@ namespace {
         finish(s, o);
     }
 
-    // The first packet commit to DRAM is lost: the reserved position never lands, its
-    // reader reports a gap, the dispatcher stops the grid; nothing hangs.
+    // The first mark of a message in a DRAM queue is lost: the reserved position never
+    // lands, its reader reports a gap, the dispatcher stops the grid; nothing hangs.
     void messages_gap(Outcome& o) {
         Forward h;
         h.cores = 2;
-        h.messages = 4;
+        h.messages = 40;  // to one core: more than its slots hold
         h.forwards = 4;
+        h.one_core = 0;
         Config cfg = messages_config(h);
         bool dropped = false;
         cfg.delay = [&](const Chunk& c) -> int64_t {
             if (c.dst == kDram && c.off >= kQueue && c.parts == 1 && !dropped) {
-                dropped = true;  // the first packet's commit (one 16-byte chunk)
+                dropped = true;  // the first message's mark (one 16-byte chunk)
                 return kDrop;
             }
             return 32;

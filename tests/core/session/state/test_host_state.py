@@ -229,15 +229,15 @@ def test_program_reads_handlers_and_checks_its_parts(tmp_path):
 def test_dynamic_words_and_a_named_dynamic_give_up():
     block = np.zeros(CONSTANTS["KM_CONTROL_BYTES"] // 4, np.uint32)
     messages = CONSTANTS["KM_CONTROL_MESSAGES"] // 4
-    for name, value in (("IN_TAIL", 40), ("IN_HEAD", 33), ("SENT", 9), ("QUOTA", 7)):
+    for name, value in (("QUEUED", 40), ("IN_HEAD", 33), ("SENT", 9), ("QUOTA", 7)):
         block[messages + CONSTANTS[f"KM_MESSAGES_{name}"] // 4] = value
     block[messages + CONSTANTS["KM_MESSAGES_CONSUMED"] // 4] = 8
     assert device_state.dynamic(block)["gave_up"] is None
     gave = messages + CONSTANTS["KM_MESSAGES_GAVE"] // 4
     block[gave : gave + 4] = [CONSTANTS["kWhereMessagesLost"], 21, 3, 17]
     assert device_state.dynamic(block) == {
+        "queued": 40,
         "head": 33,
-        "tail": 40,
         "sent": 9,
         "consumed": 8,
         "quota": 7,

@@ -54,6 +54,11 @@ def cxx(name):
     return "km_" + name.replace("@", "_") if "@" in name else f"{name}_"
 
 
+def state_cxx(name):
+    """The state self.`name` in C++, which no variable of a thread hides."""
+    return f"km_self_{name}"
+
+
 class Unit:
     """What a program's threads use, each lowered once: functions, held classes; and
     the sites of the lines the card may stop at."""
@@ -261,7 +266,7 @@ class Lines:
                 "pass it, or make it a constant of the class or the module",
             )
         if local.place:
-            return Value(f"{cxx(local.home)}({cxx(node.id)})", local.type)
+            return Value(f"{state_cxx(local.home)}({cxx(node.id)})", local.type)
         return Value(cxx(node.id), local.type)
 
     def value_attribute(self, node):
@@ -319,7 +324,7 @@ class Lines:
             at = self.index(node, index, count if count is not None else WORD)
         else:
             at = self.word(index, "an index")
-        return Value(f"{cxx(name)}({at})", placed.type)
+        return Value(f"{state_cxx(name)}({at})", placed.type)
 
     def stands(self):
         """Whether these are a thread's own lines, which stand where it went."""

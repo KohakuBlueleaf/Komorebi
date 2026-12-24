@@ -164,6 +164,8 @@ namespace kmsim {
         std::function<
             void(uint32_t core, std::vector<uint32_t>&, std::vector<uint32_t>&)>
             program_args;
+        // Image offsets from `slots` to `slots_end`: a dynamic run's cores write there.
+        uint32_t slots = 0, slots_end = 0;
         uint32_t messages_handler = 0;  // commands of this handler are dynamic runs
                                         // (quiet end)
     };

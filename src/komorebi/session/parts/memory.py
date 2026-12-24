@@ -191,11 +191,13 @@ class MemoryMixin:
             size = 2 * chunk + abi_headers["KM_TRANSFER_WORD_BYTES"] + sizes.NOC_ALIGN
             rows.append(("host transfer buffer", size))
         messages = getattr(program, "messages", None)
-        if messages is not None and messages.direct:
+        if messages is not None:
             cores = self.grid[0] * self.grid[1]
-            rows.append(
-                ("direct messages (tables, slots)", messages.direct_bytes(cores))
-            )
+            rows.append(("messages between cores (slots)", messages.slots_bytes(cores)))
+            if messages.direct:
+                rows.append(
+                    ("direct messages (tables, slots)", messages.direct_bytes(cores))
+                )
         bounds = self.page_bounds_list(placed.programs if placed else [program])
         if bounds is not None:
             rows.append(("page bounds list", bounds[0].nbytes))

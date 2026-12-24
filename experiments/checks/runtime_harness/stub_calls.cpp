@@ -329,7 +329,7 @@ namespace kmsim {
         g->send(self->core, self, core, off, g->host(src), bytes, -1, kind, sequence);
     }
 
-    void noc_inc(uint64_t dst, uint32_t value) {
+    void noc_inc(uint64_t dst, uint32_t value, bool posted) {
         uint32_t core, off;
         if (!target(dst, 4, core, off)) {
             return;
@@ -338,7 +338,7 @@ namespace kmsim {
         const Chunk c = {self->core, core, off, 4, 0, 1, true, -1};
         const int64_t d = g->cfg.delay ? g->cfg.delay(c) : 32 + (g->rng() & 63);
         uint32_t sequence = 0;
-        if (self->role == kWriter) {
+        if (self->role == kWriter && !posted) {
             sequence = g->me().writer_sequence;
             g->log(self->core, kEventReport, sequence, core);
         }
@@ -354,7 +354,7 @@ namespace kmsim {
         q.atomic = true;
         q.value = value;
         q.from = self;
-        q.kind = self->role == kWriter ? 1 : 0;
+        q.kind = self->role == kWriter && !posted ? 1 : 0;
         q.sequence = sequence;
         self->atomics++;
         g->pending.push(q);
@@ -388,6 +388,15 @@ namespace kmsim {
     bool noc_atomics_done() {
         g->yield();
         return self->atomics == 0;
+    }
+
+    void noc_write_trid(uint32_t id) {
+        self->trid = id;
+    }
+
+    bool noc_trid_writes_done(uint32_t id) {
+        g->yield();
+        return self->trid_writes[id] == 0;
     }
 
     bool noc_writes_done() {

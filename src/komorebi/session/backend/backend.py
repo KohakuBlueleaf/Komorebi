@@ -103,6 +103,7 @@ class _Backend:
         self.control_offset = 0
         self.trace_tensor = None
         self.state_tensor = None
+        self.slots = None  # the cores' messages to each other, in L1
         self.inbox = None  # the X280 ranks' messages to each core, in L1
         self.direct = None  # each core's direct messages' tables and slots, in L1
         self.stamps = None  # stamps=True: each core's reader and writer sums, in L1
@@ -309,6 +310,10 @@ class _Backend:
             )
             self.io.append(self.inbox)
             x280 = x280 | {"inbox": self.inbox.address}
+        self.slots = programs.words_tensor(
+            self.card, np.zeros((cores, messages.slots_bytes(cores) // 4)), grid
+        )
+        self.io.append(self.slots)
         # the direct pairs over the ranks (the grid less a Tensix dispatcher's core)
         ranks = dispatch_module.ranks(self.port)
         messages.check(cores, MESSAGES_DRAM_BYTES, depth, ranks)
@@ -339,7 +344,9 @@ class _Backend:
             self.stamps = programs.words_tensor(self.card, zeros, grid)
             self.io.append(self.stamps)
             stamps = self.stamps.address
-        reader_writer = messages.args(queue.address, lines, body, x280, direct, stamps)
+        reader_writer = messages.args(
+            queue.address, lines, self.slots.address, body, x280, direct, stamps
+        )
         # another island's X280 ranks (island 0's, delivered): compute's alone
         elsewhere = getattr(program, "x280_elsewhere", 0)
         return reader_writer, messages.compute_args(cores, direct, elsewhere)
@@ -786,9 +793,10 @@ class _Backend:
 
     def release_l1(self):
         """A finished run's L1 tensors (its host transfer buffer, control blocks and
-        trace, all read back) given back, so a later load of the session has them."""
+        trace, all read back; its messages) given back, for the session's next load."""
         self.io = [tensor for tensor in self.io if tensor.in_dram]
         self.control = self.trace_tensor = None
+        self.slots = self.inbox = self.direct = None
         self.bounds_tensors = []
 
     def _held_bytes(self):

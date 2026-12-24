@@ -46,7 +46,7 @@ def test_handler_and_program_sit_above_the_mark():
 def test_several_dynamic_handlers_pack_one_a_byte():
     dynamic = Dynamic(handler=5, handlers=(5, 9, 200))
     assert dynamic.word() == 5 | 9 << 8 | 200 << 16
-    assert dynamic.args(0, 0)[0] == dynamic.word()
+    assert dynamic.args(0, 0, 0)[0] == dynamic.word()
     assert Dynamic(handler=7).handlers == (7,) and Dynamic(handler=7).word() == 7
 
 

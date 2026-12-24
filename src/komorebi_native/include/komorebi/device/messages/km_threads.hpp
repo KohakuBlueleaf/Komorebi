@@ -114,10 +114,26 @@ namespace km {
         return b > a ? b : a;
     }
 
+    // A word of a value of any type. The attribute is lost where a template deduces
+    // the type, so what copies values names Word itself.
+    using Word __attribute__((may_alias)) = uint32_t;
+
+    inline void copy(Word* to, const Word* from, uint32_t words) {
+        for (uint32_t k = 0; k < words; k++) {
+            to[k] = from[k];
+        }
+    }
+
+    inline void copy(Word* to, const volatile Word* from, uint32_t words) {
+        for (uint32_t k = 0; k < words; k++) {
+            to[k] = from[k];
+        }
+    }
+
     // A held object before its __init__: every field 0.
     template <typename T>
     inline void clear(T& object) {
-        uint32_t* words = reinterpret_cast<uint32_t*>(&object);
+        Word* words = reinterpret_cast<Word*>(&object);
         for (uint32_t word = 0; word < sizeof(T) / 4; word++) {
             words[word] = 0;
         }
@@ -263,6 +279,11 @@ namespace km {
     constexpr uint32_t kBoxTo = 2;    // the two threads
     constexpr uint32_t kBoxFrom = 3;
     constexpr uint32_t kBoxHead = 4;
+    // Word 1 of a value's message: the pair, the sending rank above it, then the number
+    // of the value among those from that rank to this one.
+    constexpr uint32_t kValueRank = 4;
+    constexpr uint32_t kValueNumber = 16;
+    static_assert(kThreadMethods * kThreadMethods <= 1u << kValueRank, "a pair");
     constexpr uint32_t kBoxValue = 1;
     constexpr uint32_t kBoxWaits = 2;
 
@@ -289,6 +310,7 @@ namespace km {
 
     struct ThreadMemory {
         uint32_t *status, *frames, *box;
+        uint32_t* turns;  // a rank: values sent to it (above), values taken from it
     };
 
     // What a rank wants units for, the first the most pressing.
@@ -312,6 +334,12 @@ namespace km {
             }
             for (uint32_t number = 0; number < layout_.frames; number++) {
                 frame(number)[kFrameState] = kFrameFree;
+            }
+            for (
+                uint32_t rank = 0; layout_.slots != 0 && rank < messages_.count();
+                rank++
+            ) {
+                memory_.turns[rank] = 0;
             }
         }
 
@@ -450,6 +478,14 @@ namespace km {
             frame_[kFrameState] = kFrameHeld;
         }
 
+        // Word 1 of the message with the next value from here to home rank `to`: two
+        // messages of a pair of ranks may overtake each other, two values may not.
+        uint32_t numbered(uint32_t pair, uint32_t to) {
+            const uint32_t number = memory_.turns[to] >> kValueNumber;
+            memory_.turns[to] += 1u << kValueNumber;
+            return number << kValueNumber | rank() << kValueRank | pair;
+        }
+
         // A value from thread `from` to thread `to`, at `to`'s home rank.
         template <typename T>
         KM_ONCE void deliver(
@@ -468,12 +504,27 @@ namespace km {
             }
         }
 
-        // The same of a value that came as a message: words 1 to 3, then the value.
+        // The same of a value that came as a message: words 1 to 3, then the value. One
+        // before its turn goes round this rank: a box may be full of others.
         void value(const volatile uint32_t* in) {
             const uint32_t words = layout_.value_words;
-            uint32_t* slot = met(kBoxWaits, in[1], in[2], in[3]);
+            const uint32_t pair = in[1] & ((1u << kValueRank) - 1);
+            const uint32_t number = in[1] >> kValueNumber;
+            uint32_t& turn = (
+                memory_.turns[(in[1] & ((1u << kValueNumber) - 1)) >> kValueRank]
+            );
+            if (((turn ^ number) & ((1u << kValueNumber) - 1)) != 0) {
+                copy(out_ + 1, in + 1, 3 + words);
+                messages_.forward(rank(), out_, layout_.box_value);
+                return;
+            }
+            turn = (
+                (turn & ~((1u << kValueNumber) - 1)) |
+                ((number + 1) & ((1u << kValueNumber) - 1))
+            );
+            uint32_t* slot = met(kBoxWaits, pair, in[2], in[3]);
             if (slot == nullptr) {
-                copy(store(kBoxValue, in[1], in[2], in[3]), in + 4, words);
+                copy(store(kBoxValue, pair, in[2], in[3]), in + 4, words);
                 leave();
             } else if (give(slot, in + 4, words)) {
                 leave();
@@ -489,7 +540,9 @@ namespace km {
         template <typename T>
         bool take(uint32_t pair, uint32_t to, uint32_t from, T& value) {
             uint32_t* slot = (
-                home(pair >> 8, to) == rank() ? met(kBoxValue, pair, to, from) : nullptr
+                home(pair / kThreadMethods, to) == rank()
+                    ? met(kBoxValue, pair, to, from)
+                    : nullptr
             );
             if (slot != nullptr) {
                 get(slot, kBoxHead, value);
@@ -502,7 +555,7 @@ namespace km {
         // here.
         KM_ONCE void wait(uint32_t pair, uint32_t to, uint32_t from, uint32_t entry) {
             const uint32_t number = park(kFrameWaits, entry, to);
-            if (home(pair >> 8, to) == rank()) {
+            if (home(pair / kThreadMethods, to) == rank()) {
                 uint32_t* words = store(kBoxWaits, pair, to, from);
                 words[0] = rank() | entry << 16;
                 words[1] = number;
@@ -514,10 +567,11 @@ namespace km {
             out_[3] = from;
             out_[4] = rank() | entry << 16;
             out_[5] = number;
-            pass(home(pair >> 8, to), layout_.box_waits);
+            pass(home(pair / kThreadMethods, to), layout_.box_waits);
         }
 
-        // A thread that waits elsewhere, at its home rank.
+        // A thread that waits elsewhere, at its home rank. No number: it waits for one
+        // value at a time, so no other wait of its own can overtake this one.
         void waits(const volatile uint32_t* in) {
             uint32_t* slot = met(kBoxValue, in[1], in[2], in[3]);
             if (slot == nullptr) {
@@ -614,19 +668,10 @@ namespace km {
         }
 
     private:
-        using Word __attribute__((may_alias)) = uint32_t;
-
         struct Starts {
             uint32_t next = 0, count = 0;
             bool framed = false;
         };
-
-        template <typename To, typename From>
-        static void copy(To* to, const From* from, uint32_t words) {
-            for (uint32_t k = 0; k < words; k++) {
-                to[k] = from[k];
-            }
-        }
 
         uint32_t after() const {
             return rank() + 1 < messages_.count() ? rank() + 1 : 0;

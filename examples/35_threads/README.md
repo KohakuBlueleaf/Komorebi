@@ -17,9 +17,8 @@ travels or stays there and its bytes.
 | [tile.py](tile.py) | a renderer's tile in five steps | its planes stay, one wait for its shadow |
 | [path.py](path.py) | plain path tracing in a grid of cells | one a path, one loop over its bounces |
 
-`lookup.py`, `handlers.py`, `selfplay.py`, `ask.py`, `wide.py` and `same.py` run on the
-cards; the others print their report. The [reference
-page](../../docs/reference/thread-programs.md) has the language.
+`path.py` prints its report; the others run on the cards. The
+[reference page](../../docs/reference/thread-programs.md) has the language.
 
 ```
 python lookup.py                 # 10000 threads of 43 steps on every core, checked
@@ -31,6 +30,8 @@ python ask.py                    # example 37's questions, asked of 1, 4 and 16 
 python wide.py                   # the same of a wide network on 12 cores
 python same.py                   # small products and convolutions on 1, 12 and more cores
 python same.py conv512 --cores all --report
+python product.py --threads 1 12 118
+python tile.py --ranks 1 12 64
 ```
 
 ## Measured
@@ -93,6 +94,27 @@ questions a second, 30.6 together. With weights whose sums need no rounding all 
 answers are exact; with random ones the error against float64 is 1.3 % of the answers'
 root mean square, most of it bfp8_b's own rounding of the weights (at HiFi4 it is 1.1 %,
 and 3.56 million a second).
+
+### Threads that send and wait for tiles
+
+Card 0, 2026-12-25, the median of 3 runs. `product.py`: 1 x 64 tiles by 64 x 7 (bfloat16,
+HiFi4), a thread a rank, their shares added up a tree; the error against float64 is
+1.7e-4 of the root mean square on every count.
+
+| Threads | 1 | 2 | 12 | 32 | 118 |
+|---|---:|---:|---:|---:|---:|
+| us | 55.2 | 33.3 | 19.0 | 21.5 | 24.8 |
+
+Past 12 threads a share is a few products and the tree is what takes the time: a level
+is 7 float32 tiles packed, sent, unpacked and added.
+
+`tile.py`: 64 tiles of five steps, `tile` started before `shadow`, so that every tile
+stands at its wait with its two planes in L1 while the core works on the others. The
+largest error against float64 is 9.4e-8.
+
+| Ranks | 1 | 12 | 64 |
+|---|---:|---:|---:|
+| us | 328.6 | 34.6 | 10.9 |
 
 ### One body, products and convolutions
 

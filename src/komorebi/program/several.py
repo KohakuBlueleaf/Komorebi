@@ -166,7 +166,7 @@ def chain_buffer():
 
 def runs_chains(program):
     """True when `program` declares the chain's words: buffer kChainBuffer, which a
-    dynamic handler's program holds as its message bins instead (kCbMessagesBins)."""
+    dynamic handler's program holds for the pages it fetches (kCbMessagesFetch)."""
     return program.messages is None and any(
         b.index == chain_buffer() for b in program.buffers
     )
