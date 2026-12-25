@@ -298,8 +298,9 @@ def test_each_program_has_room_for_its_own_layout_after_the_runtimes(tmp_path):
     at = c["kRecordBuffers"] + 4 * 17
     assert list(words[at : at + 4]) == [start + 4160, 48, 3, 16]
     wide = made(tmp_path, "wide", buffers=[km.Buffer(40, "uint32", 64, 1)])
-    with pytest.raises(ProgramError, match="0 to 31, and it sits at 32 or above"):
-        programs.plan({wide: (0, 10)}, 120)
+    programs.plan({wide: (0, 10)}, 120)
+    words = programs.record_words(0, {40: (start, 64, 1, 64)}, [(0, 0)] * 5)
+    assert words[c["kRecordMask"]] == 0 and words[c["kRecordMaskHigh"]] == 1 << 8
 
 
 def test_a_switching_run_refuses_a_program_that_runs_chains_by_name(tmp_path):

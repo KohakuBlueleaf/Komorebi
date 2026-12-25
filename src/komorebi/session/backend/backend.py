@@ -912,6 +912,7 @@ class _Backend:
             defines += kernel_module.guard_path(placed.programs)
             defines.append(("KM_OVERLAY_OWN", "1"))  # placed: every program's parts
             defines += overlay.slots_define(self.slots_most)
+            defines += overlay.home_define(placed.programs[0].overlay_slots)
             first = held[0] if held else None
             if placed.switch and first is None:
                 first = placed.programs[0]  # one build for every group's kernels
@@ -1060,7 +1061,7 @@ class _Backend:
             card.log,
         )
         program.overlays_built = built
-        rows[2:2] = kernel_module.slot_rows(built.slots, built.service, built.why)
+        rows[2:2] = kernel_module.slot_rows(built)
         table, fits = overlay.budget(card.l1()[1], rows)
         card.log(f"L1 budget of a core:\n{table}")
         if not fits:
@@ -1110,13 +1111,12 @@ class _Backend:
         area[c["kOverlayCount"]] = c["kOverlaysMax"]
         line = c["kOverlaySwitch"] // 4
         area[line + c["kSwitchHolding"]] = c["kSwitchNone"]
-        area[line + c["kSwitchMask"]] = 0
+        area[line + c["kSwitchMask"]] = area[line + c["kSwitchMaskHigh"]] = 0
         if group.programs:
             program_field = group.programs[0]
             area[line + c["kSwitchHolding"]] = program_field
-            area[line + c["kSwitchMask"]] = sum(
-                1 << index for index in self.switch_layouts[program_field]
-            )
+            low, high = programs.buffer_masks(self.switch_layouts[program_field])
+            area[line + c["kSwitchMask"]], area[line + c["kSwitchMaskHigh"]] = low, high
 
     def _switch_records(self, placed, image, placed_rows, symbols):
         """Each program's record in DRAM (its table entries and buffers), and why a
@@ -1248,9 +1248,7 @@ class _Backend:
                     )
                 # a switch: the service overlay counted where the common slots put it
                 shown = kernel_module.switch_group_slots(made, declared, placed.switch)
-                rows[2:2] = kernel_module.slot_rows(
-                    shown.slots, shown.service, shown.why
-                )
+                rows[2:2] = kernel_module.slot_rows(shown)
                 table, fits = overlay.budget(card.l1()[1], rows)
                 names = ", ".join(program.name for program in held)
                 card.log(f"L1 budget of a core of {names}:\n{table}")
@@ -1291,12 +1289,12 @@ class _Backend:
             )
             kernel_module._own_slots_kept(placed, common)
             built = [
-                overlay.Built(made.images, common.slots, common.service)
+                overlay.Built(
+                    made.images, common.slots, common.service, home=common.home
+                )
                 for made in built
             ]
-            rows[2:2] = kernel_module.slot_rows(
-                common.slots, common.service, common.why
-            )
+            rows[2:2] = kernel_module.slot_rows(common)
             added_program.grow_area(self, descriptor, rows, placed)
             table, fits = overlay.budget(card.l1()[1], rows)
             card.log(f"L1 budget of a core:\n{table}")

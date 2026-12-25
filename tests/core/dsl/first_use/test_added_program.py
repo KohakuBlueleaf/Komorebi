@@ -531,9 +531,8 @@ def test_a_loaded_program_with_own_overlays_gets_two_slots_in_their_kernels():
     own = Overlaid(l1=1 << 20, log=quiet, a=grid(2, 1), out=grid(2, 1),
                    form="runtime")  # fmt: skip
     plain = twice(form="runtime")
-    built = [SimpleNamespace(slots={"reader": (1, 4160), "writer": (1, 4032)},
-                             service=8640)]  # fmt: skip
-    declared = SimpleNamespace(count=None)
+    built = [overlay.Built({}, {"reader": (1, 4160), "writer": (1, 4032)}, 8640)]
+    declared = overlay.Slots()
     alone = programs.plan({own: (0, 120)}, 120)
     made = session_kernels._common_slots(alone, declared, built, 4)
     assert made.slots == {"reader": (2, 4160), "writer": (2, 4032)}
@@ -541,7 +540,7 @@ def test_a_loaded_program_with_own_overlays_gets_two_slots_in_their_kernels():
     made = session_kernels._common_slots(plain_alone, declared, built, 4)
     assert made.slots == {"reader": (1, 4160), "writer": (1, 4032)}  # pays nothing
     with pytest.raises(ProgramError, match=r"slots\(count=1\) for the reader"):
-        session_kernels._common_slots(alone, SimpleNamespace(count=1), built, 4)
+        session_kernels._common_slots(alone, overlay.Slots(count=1), built, 4)
     lowered = SimpleNamespace(slots={"reader": (1, 4160), "writer": (2, 4032)})
     with pytest.raises(ProgramError, match=r"reader slots lowered to 1"):
         session_kernels._own_slots_kept(alone, lowered)
@@ -568,9 +567,9 @@ def test_a_switching_run_puts_the_service_overlay_in_the_reader_slots_when_asked
         common = session_kernels._common_slots(placed, declared, [made], 4)
         common = session_kernels.fit_slots(common, declared, 1 << 20, [], quiet)
         checked = session_kernels.switch_group_slots(made, declared, True)
-        rows = session_kernels.slot_rows(common.slots, common.service, common.why)
+        rows = session_kernels.slot_rows(common)
         total = sum(size for _, size in rows)
-        group = session_kernels.slot_rows(checked.slots, checked.service)
+        group = session_kernels.slot_rows(checked)
         assert sum(size for _, size in group) == total  # the run's slots, counted
         totals[service] = (common.service, common.slots, total)
     assert totals[None] == (58816, {"reader": (1, 56320), "writer": (1, 30848)},

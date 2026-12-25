@@ -19,7 +19,7 @@ from komorebi.program.description import Program
 OUTPUT_BUFFERS = 16
 CB_ALIGN = 64  # the largest boundary tt-metal starts a buffer on (chips.cb_align)
 CBS = 64  # circular buffers of a Tensix core: one unpack-to-DST mode each
-SWITCH_BUFFERS = 32  # a load sets up buffers 0 to 31 (a record's mask is a word)
+SWITCH_BUFFERS = 64  # a load sets up buffers 0 to 63 (a record's two mask words)
 
 
 @dataclass(frozen=True)
@@ -178,7 +178,7 @@ def switch_refusal(program, high):
     named = ", ".join(buffer_named(buffer) for buffer in high)
     return (
         f"{program.name}: buffer {named}: a run whose groups switch program sets up "
-        f"each core's buffers for every program by a mask of one word, indices 0 to "
+        f"each core's buffers for every program by a mask of two words, indices 0 to "
         f"{SWITCH_BUFFERS - 1}, and {'it sits' if len(high) == 1 else 'they sit'} at "
         f"{SWITCH_BUFFERS} or above; run the program in a run of its own"
     )
@@ -289,11 +289,24 @@ def shift_overlays(programs):
         program.overlay_shift = shift
         shift += max((each.number for each in program.overlays.values()), default=0)
     declared = programs[0].overlay_slots  # the first program's slots are the run's
+    for program in programs[1:]:
+        if program.overlay_slots.home:
+            raise ProgramError(
+                f"{program.name}: slots(home=True), and the run's slots are its first "
+                f"program's, {programs[0].name}: one program is at home, the first"
+            )
+    if declared.home and hasattr(programs[0], "spill"):
+        raise ProgramError(
+            f"{programs[0].name}: slots(home=True) on a merged program: which of its "
+            "sources are in its part changes at the load"
+        )
+    # the program at home runs beside the shared slots
+    guests = programs[1:] if declared.home else programs
     for kernel in overlay.KERNELS:
         count = declared.count
         count = count.get(kernel) if isinstance(count, dict) else count
         if count == 1 and any(
-            kernel in each.sources for p in programs for each in p.overlays.values()
+            kernel in each.sources for p in guests for each in p.overlays.values()
         ):
             raise ProgramError(
                 f"{programs[0].name}: one {kernel} slot, and a program's {kernel} part "
@@ -588,12 +601,18 @@ def buffer_layout(buffers, base, align=CB_ALIGN):
     return out, at
 
 
+def buffer_masks(indices):
+    """The two words of a bit a buffer index: below 32, and from 32 on."""
+    whole = sum(1 << index for index in indices)
+    return whole & 0xFFFFFFFF, whole >> 32
+
+
 def record_words(program_field, layout, table):
     """A program's record (km_overlay.hpp): its buffers' mask, its field, its table
     entries [(address, bytes)] per part, then each buffer's four words at its index."""
     c = overlay.constants()
     words = np.zeros(c["kRecordBytes"] // 4, np.uint32)
-    words[c["kRecordMask"]] = sum(1 << index for index in layout)
+    words[c["kRecordMask"]], words[c["kRecordMaskHigh"]] = buffer_masks(layout)
     words[c["kRecordField"]] = program_field
     for part, (address, size) in enumerate(table):
         words[c["kRecordTable"] + 2 * part : c["kRecordTable"] + 2 * part + 2] = (

@@ -7,6 +7,7 @@
 #include "internal/circular_buffer_init.h"
 #include "../core/km_core.hpp"
 #include "../core/km_command.hpp"
+#include "km_overlay_buffers.hpp"
 #include "km_overlay_records.hpp"
 
 #if defined(TRISC_MATH)
@@ -23,6 +24,9 @@ namespace km {
 
     // The runtime's service overlay (PUSH, PULL, COPY: a reader part), in every run.
     constexpr uint32_t kOverlayService = kOverlaysMax - 1;
+
+    // The first slot of a part that any overlay may take: slot 0 unless one is at home.
+    const uint32_t kOverlayShared = KM_OVERLAY_HOME != 0 ? 1 : 0;
 
     // The overlay that holds program `program` of the run (a command's program field):
     // numbers from 62 down, below them the programs' own overlays.
@@ -103,14 +107,20 @@ namespace km {
         return kOverlaySlotsMax;
     }
 
-    // The slot a load of `number`'s `part` takes: an empty one, else the least recently
-    // used one not running; kOverlaySlotsMax: none.
+    // The slot a load of `number`'s `part` takes: its home, else an empty one, else the
+    // least recently used one not running; kOverlaySlotsMax: none.
     inline uint32_t overlay_free_slot(
         uint32_t control, uint32_t part, uint32_t number
     ) {
+        if (KM_OVERLAY_HOME != 0 && number == KM_OVERLAY_HOME) {
+            return 0;
+        }
         const uint32_t slots = overlay_area(control)[kOverlaySlots + part];
         uint32_t found = kOverlaySlotsMax, oldest = 0;
-        for (uint32_t slot = 0; slot < slots && slot < kOverlaySlotsMax; slot++) {
+        for (
+            uint32_t slot = kOverlayShared; slot < slots && slot < kOverlaySlotsMax;
+            slot++
+        ) {
             volatile tt_l1_ptr uint32_t* record = overlay_record(control, part, slot);
             if (record[kOverlayCalling] != 0) {
                 continue;
@@ -128,9 +138,12 @@ namespace km {
         return found;
     }
 
-    // The slot's bytes (the own slot's: the service's).
+    // The slot's bytes (the own slot's: the service's; the home's: its part's).
     inline uint32_t overlay_slot_bytes(uint32_t control, uint32_t part, uint32_t slot) {
         volatile tt_l1_ptr uint32_t* area = overlay_area(control);
+        if (KM_OVERLAY_HOME != 0 && slot == 0) {
+            return overlay_entry(control, KM_OVERLAY_HOME, part)[1];
+        }
         return (
             slot == kOverlayOwnSlot
                 ? area[kOverlayServiceSlot / 4]
@@ -260,6 +273,12 @@ namespace km {
         );
     }
 
+    // The buffers the last load gave this core.
+    inline Buffers program_mask(uint32_t control) {
+        volatile tt_l1_ptr uint32_t* line = program_line(control);
+        return {line[kSwitchMask], line[kSwitchMaskHigh]};
+    }
+
     // A follower's part of a load (`follower` 0 the writer, 1 to 3 compute): marks its
     // arrival, its earlier commands done, and parks until the reader's go.
     inline bool program_follow(
@@ -309,12 +328,12 @@ namespace km {
 
     // Whether each buffer in `mask` is where `buffers` puts it: the start's load of
     // the program the cores already hold checks the host's layout against the live one.
-    inline bool program_layout_live(const uint32_t tt_l1_ptr* buffers, uint32_t mask) {
-        for (uint32_t cb = 0; cb < 32; cb++) {
+    inline bool program_layout_live(const uint32_t tt_l1_ptr* buffers, Buffers mask) {
+        for (uint32_t cb = 0; cb < kCoreBuffers; cb++) {
             const LocalCBInterface& live = get_local_cb_interface(cb);
             const uint32_t* words = buffers + 4 * cb;
             if (
-                ((mask >> cb) & 1u) != 0 &&
+                mask.has(cb) &&
                 (live.fifo_size != words[1] || live.fifo_limit != words[0] + words[1])
             ) {
                 return false;
@@ -374,7 +393,10 @@ namespace km {
             }
         }
 #endif
-        const uint32_t mask = record[kRecordMask], both = mask | line[kSwitchMask];
+        const Buffers mask{record[kRecordMask], record[kRecordMaskHigh]};
+        const Buffers both{
+            mask.low | line[kSwitchMask], mask.high | line[kSwitchMaskHigh]
+        };
         if (code == kGaveNone && record[kRecordField] != field) {
             code = kGaveOverlay;
         }
@@ -388,9 +410,9 @@ namespace km {
             code = reader.poll_at(
                 kWhereProgramSwitch,
                 [&] {
-                    for (uint32_t cb = 0; cb < 32; cb++) {
+                    for (uint32_t cb = 0; cb < kCoreBuffers; cb++) {
                         if (
-                            ((both >> cb) & 1u) != 0 &&
+                            both.has(cb) &&
                             (
                                 (
                                     *get_cb_tiles_received_ptr(cb) ^
@@ -413,15 +435,13 @@ namespace km {
             );
             return false;
         }
-        for (uint32_t cb = 0; cb < 32; cb++) {
-            if (((both >> cb) & 1u) != 0) {
+        for (uint32_t cb = 0; cb < kCoreBuffers; cb++) {
+            if (both.has(cb)) {
                 *get_cb_tiles_received_ptr(cb) = 0;
                 *get_cb_tiles_acked_ptr(cb) = 0;
             }
         }
-        setup_local_cb_read_write_interfaces<true, true, false>(
-            program_buffers(control), 0, mask
-        );
+        set_up_buffers<true, true, false>(program_buffers(control), mask);
         const uint32_t held = line[kSwitchHolding];
         for (uint32_t part = 0; part < kOverlayParts; part++) {
             if (held != kSwitchNone) {
@@ -437,7 +457,8 @@ namespace km {
             entry[1] = record[kRecordTable + 2 * part + 1];
         }
         line[kSwitchHolding] = field;
-        line[kSwitchMask] = mask;
+        line[kSwitchMask] = mask.low;
+        line[kSwitchMaskHigh] = mask.high;
         volatile tt_l1_ptr uint32_t* epoch = overlay_epoch(control);
         *epoch = (*epoch + 1) &
             kOverlayEpochMask;  // the table changed: every check again
@@ -665,13 +686,13 @@ namespace km {
 #if KM_WRITER_COLD
     public:
         // At a load's start, before the writer runs L1 code (no meet): its part read
-        // into its first slot, kept (marked running), its cache invalidated.
+        // into the first slot, kept (marked running), its cache invalidated.
         bool load_kept(uint32_t control) {
             const uint32_t slot = fetch(control, kOverlayPartWriter);
             if (slot == kOverlaySlotsMax) {
                 return false;
             }
-            if ((slot & 0xFFu) != 0) {  // the first slot was not free at the start
+            if ((slot & 0xFFu) != kOverlayShared) {  // not free at the start
                 return give_up(kGaveOverlay, kWhereOverlaySlots);
             }
             if (!landed()) {
@@ -679,7 +700,7 @@ namespace km {
             }
             overlay_invalidate(overlay_cache_bit(kOverlayPartWriter));
             volatile tt_l1_ptr uint32_t* record = (
-                overlay_record(control, kOverlayPartWriter, 0)
+                overlay_record(control, kOverlayPartWriter, kOverlayShared)
             );
             record[kOverlayCalling] = 1;
             record[kOverlayHeld] = number_;
@@ -820,7 +841,7 @@ namespace km {
     bool cold_hold(Kernel& writer) {
         const uint32_t control = writer.args().control;
         volatile tt_l1_ptr uint32_t* record = (
-            overlay_record(control, kOverlayPartWriter, 0)
+            overlay_record(control, kOverlayPartWriter, kOverlayShared)
         );
         const uint32_t number = kOverlayService + KM_OVERLAY_SHIFT;
         const uint32_t code = writer.poll_at(

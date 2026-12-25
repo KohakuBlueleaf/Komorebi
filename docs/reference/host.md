@@ -263,7 +263,7 @@ commands for `program`.
 - **What must fit.** A core holds one program's buffers at a time: the session reserves,
   on every core, room for the largest buffer layout among the dict's programs, beside
   the slots for every program's parts; `km.L1BudgetError` with the L1 budget table when
-  it does not fit. Buffer indices are below 32.
+  it does not fit. Buffer indices are below 64.
 - **One build of the runtime's kernels.** A program's parts run on any group's kernels,
   so the groups' runtime kernels must be the same build: programs of a dict share
   compute options and `opt` levels. Each program's parts carry its own buffers' format

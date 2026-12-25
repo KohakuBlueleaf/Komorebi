@@ -40,12 +40,15 @@ def make(
     fidelity="HiFi4",
     chain=False,
     log=None,
+    form="kernel",
+    compute=None,
     **given,
 ):
     """Makes the class for its tensors and constants (`given`, by name) on `session`:
     `cores` ((columns, rows), or the most it may use) and `step`, the loop's turns a
     cast, are the plan's own choice when not given; `chain`: its command may stand in
-    a chain."""
+    a chain; `form`, as any class's, and `compute`, its compute options: for a program
+    that joins a run of others (docs/reference/classes.md, the runtime's form)."""
     cls = type(self)
     tensors = {name: given.pop(name, None) for name in reader.tensors_of(cls)}
     missing = [name for name, tensor in tensors.items() if tensor is None]
@@ -75,7 +78,7 @@ def make(
         )
         for name in plan.sides
     }
-    self.source = source(thread, plan, tensors, fidelity)
+    self.source = source(thread, plan, tensors, fidelity, compute)
     folder = builds(Path(thread.where.file)) / f"{thread.name}-{text_key(self.source)}"
     ((file, text),) = self.source.items()
     put(folder / file, text)
@@ -88,6 +91,7 @@ def make(
         rect=(0, 0, *plan.shape.cores),
         log=log or (lambda line: None),
         chain=chain,
+        form=form,
         **{name: tensors[name] for name in named},
     )
     self.session, self.folder = session, folder
@@ -160,7 +164,7 @@ komorebi.dsl.threads from {file}."""
 import komorebi as km
 
 
-class {name}(km.Program):
+class {name}(km.Program{compute}):
     """{block[0]} x {block[1]} threads ({own[0]}, {own[1]}) a core; a step is {step}
     of the loop's {turns} turns of {loop}."""
 
@@ -186,7 +190,7 @@ class {name}(km.Program):
 '''
 
 
-def source(thread, plan, tensors, fidelity):
+def source(thread, plan, tensors, fidelity, compute=None):
     """{file: the program as a class of one handler}: what a person would write."""
     shape = plan.shape
     fields, lines, takings = [], [], []
@@ -212,6 +216,7 @@ def source(thread, plan, tensors, fidelity):
         cls=thread.where.cls,
         thread=thread.name,
         name=class_name(thread),
+        compute=f", compute={dict(compute)}" if compute else "",
         file=Path(thread.where.file).name,
         columns=shape.cores[0],
         rows=shape.cores[1],

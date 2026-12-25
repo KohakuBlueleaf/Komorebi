@@ -961,8 +961,8 @@ declared pair or another buffer finds no free index in its range, the own field 
 the highest index of that range moves to the upper indices, until it fits; a field a
 line fills, writes or sums stays below 26. The runtime's clean-up after a give-up covers
 the indices below 29: an own field at 32 or above is not rewound after a give-up, so a
-body that leaves pages in one clears it itself. A switching run and an added class
-refuse a program with a buffer at 32 or above, naming the buffer.
+body that leaves pages in one clears it itself. A switching run and an added class take
+them as any others.
 
 ### A body on a reduce's sum
 
@@ -3614,7 +3614,7 @@ start-up (the class's `km.Startup`, else the one on the program's first buffers)
 then the bodies (`km_program_start` in the generated sources). In a dict's run it runs
 when the group takes the program, again at each `run.load` of it. A class alone (or
 alone in a list) is run as a dict over every core, so its run loads it before the first
-command (buffer indices below 32, as any dict's). With `startup=`, each command's two
+command. With `startup=`, each command's two
 format calls are left out: the class's start-up set the formats, on cores that hold
 the program alone. The names a start body declares are not seen by the handlers here
 (the body is the load's function): a value a handler needs goes in an own field. On
