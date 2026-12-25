@@ -805,10 +805,13 @@ key, waits on y and reads y's `data`
 ([projects/nn](../../projects/nn/README.md#one-submission-a-call)).
 
 The session takes the channel's address from the driver's own record of the card's
-host memory and checks it against the process's mappings (1 GiB, read-write, a file
-named `tenstorrent` for card 0 and `device_<n>_tenstorrent` for card n). The channel
+host memory and checks it against the process's mappings: 1 GiB, read-write. Without an
+IOMMU it is a hugepage file, named `tenstorrent` for card 0 and `device_<n>_tenstorrent`
+for card n. Where an IOMMU translates the card's addresses (Linux without `iommu=pt`),
+the driver pins 1 GiB of the process's own memory instead, in a hugepage if one is free,
+and a card reaches no other host memory. The channel
 falls back (reads through the device API, logged once at the open) when the driver did
-not map one (no hugepage). A session given a device with `device=` maps the channel
+not map one. A session given a device with `device=` maps the channel
 at its first transfer; it did not see the open, so it cannot read the driver's
 warning, and a transfer whose sequence words do not arrive raises `km.ChannelError`
 within its timeout. If the open logged the driver's warning that the channel's NoC address
