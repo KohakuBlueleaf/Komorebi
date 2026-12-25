@@ -72,6 +72,7 @@ compute.run([&](const km_command_t& command) {
 | `packet.count`, `packet[index]` | the number of messages, and the L1 address of message `index` |
 | `forward(destination, message)` | the message joins the queue of rank `destination` of the run's group (a rank, not a core index), with the handler of the message being handled; a forward to the core itself takes the same path |
 | `forward(destination, message, handler)` | the same, and the message is handled by `handler` where it lands |
+| `reserve(destination)`, then `commit(destination, handler)` | on pack alone: a forwarded message written where it leaves from, without a copy. `reserve` gives the L1 words of the next outgoing message (`nullptr` once the run was given up), to be written from word 1 on; `commit` sends it. One message at a time |
 | `consume()` | the message ends; one unit of quota returns to this core |
 | `send(destination, message)` | a new message at rank `destination`, with the handler of the message being handled (during seeding, the `RUN` command's); false, and nothing is sent, when this core has no quota left |
 | `send(destination, message, handler)` | the same, with handler `handler` |

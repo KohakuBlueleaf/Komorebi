@@ -2436,21 +2436,21 @@ namespace km {
             }
             PACK(({
                 if (!failed_) {
-                    push_out(
-                        (
-                            destination < count_ ? ranks_.flat_of(destination)
-#if defined(KM_DELIVER)  // island 0's X280 ranks, from every island
-                                                 : KM_X280_FLAT(destination - count_)
-#else
-                                                 : islands_at(control_).first() +
-                                    KM_X280_RANK_CORE(destination - count_)
-#endif
-                        ) | (handler & 0xFF) << kMessagesOutHandlerShift,
-                        message,
-                        0
-                    );
+                    push_out(header(destination, handler), message, 0);
                 }
             }));
+        }
+
+        // Pack: the L1 words of a message to rank `destination`, written in place from
+        // word 1 on and sent by commit(); nullptr once the run is given up.
+        volatile tt_l1_ptr uint32_t* reserve(uint32_t destination) {
+            return !failed_ && reaches(destination) ? free_line() : nullptr;
+        }
+
+        // Pack: the message of the last reserve() goes to `destination`, handled by
+        // `handler` there; one that is never committed is never seen.
+        void commit(uint32_t destination, uint32_t handler) {
+            push_line(header(destination, handler));
         }
 
         // The same with `body` (L1, 64-byte aligned, at most the program's body bytes)
@@ -2823,19 +2823,50 @@ namespace km {
         // Pack: one outgoing message, word 0 the destination core and the handler; in a
         // program with bodies word 1 is `body` (bytes, address / 64 above; 0: none).
         void push_out(uint32_t destination, const uint32_t* message, uint32_t body) {
-            if (!reserve()) {
+            volatile tt_l1_ptr uint32_t* outgoing = free_line();
+            if (outgoing == nullptr) {
                 return;
             }
-            volatile tt_l1_ptr uint32_t* outgoing = (
-                l1(get_local_cb_interface(kCbMessagesOut).fifo_wr_ptr << cb_addr_shift)
-            );
             for (uint32_t word = 1; word < message_bytes_ / 4; word++) {
                 outgoing[word] = message[word];
             }
             if (body_bytes_ != 0) {
                 outgoing[kMessagesBodyWord] = body;
             }
-            outgoing[0] = destination;
+            push_line(destination);
+        }
+
+        // Pack: word 0 of a message to rank `destination`: its core and the handler.
+        uint32_t header(uint32_t destination, uint32_t handler) const {
+            return (
+                (
+                    destination < count_ ? ranks_.flat_of(destination)
+#if defined(KM_DELIVER)  // island 0's X280 ranks, from every island
+                                         : KM_X280_FLAT(destination - count_)
+#else
+                                         : islands_at(control_).first() +
+                            KM_X280_RANK_CORE(destination - count_)
+#endif
+                ) |
+                (handler & 0xFF) << kMessagesOutHandlerShift
+            );
+        }
+
+        // Pack: the page the next message is written in.
+        volatile tt_l1_ptr uint32_t* line() const {
+            return (
+                l1(get_local_cb_interface(kCbMessagesOut).fifo_wr_ptr << cb_addr_shift)
+            );
+        }
+
+        // Pack: that page once it is free; nullptr when the run was given up.
+        volatile tt_l1_ptr uint32_t* free_line() {
+            return page_free() ? line() : nullptr;
+        }
+
+        // Pack: that page, written from word 1 on, to the writer with its word 0.
+        void push_line(uint32_t header) {
+            line()[0] = header;
             __sync_synchronize();  // the message is in L1 before the push
             cb_push_back(kCbMessagesOut, 1);
             pushed_++;
@@ -2876,18 +2907,16 @@ namespace km {
 
         // Pack: the writer leaves its loop on this message.
         void end_marker() {
-            if (!reserve()) {
+            if (!page_free()) {
                 return;
             }
-            l1(
-                get_local_cb_interface(kCbMessagesOut).fifo_wr_ptr << cb_addr_shift
-            )[0] = kMessagesEnd;
+            line()[0] = kMessagesEnd;
             __sync_synchronize();  // the message is in L1 before the push
             cb_push_back(kCbMessagesOut, 1);
         }
 
         // Pack: a free outgoing page (with a timeout, observes the stop flag).
-        bool reserve() {
+        bool page_free() {
             volatile tt_reg_ptr uint32_t* acked = (
                 get_cb_tiles_acked_ptr(kCbMessagesOut)
             );
