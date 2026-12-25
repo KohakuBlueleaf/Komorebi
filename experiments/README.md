@@ -75,8 +75,13 @@ the data-movement CPUs and the wall clock.
   0.51 us a command on Blackhole with out and in on two processors, 0.90 on one.
 - [thread_lanes](core/thread_lanes/README.md): two segments of a thread (path tracing's cell
   step and scattering) a ray at a time, in pack's vector registers and for 32 rays in the
-  vector unit's lanes. The core's own float instructions, which threads are not compiled
-  for, take a cell step from 1,695 to 203 cycles; the lanes to 57, 51 of them copying.
+  vector unit's lanes. The core's own float instructions take a cell step from 1,695
+  cycles to 203, 314 with an exact divide and root; the lanes to 57, 51 of them copying.
+- [pack_floats](core/pack_floats/README.md): what each float instruction of pack's CPU
+  gives against numpy's fp32. Add, subtract and multiply are equal but for denormals,
+  which are zeros; a cast to an integer rounds to nearest; `fmadd` is no IEEE fused
+  product. A thread's `/`, `//`, `%` and square root on them: 0 of 12.6 million
+  differ.
 - [page_index](core/page_index/README.md): whether the compute kernel can read page k of a
   circular buffer it waited for in full, by index, with nothing popped before it. Yes:
   two runs, exact. Values put into fixed slots reach compute as the whole buffer.

@@ -1,6 +1,6 @@
 ---
 title: Dynamic Handlers
-summary: How a program author writes a dynamic handler, in which messages move between cores as the data decides, through per-core queues in DRAM, and how the run ends by itself.
+summary: How a program author writes a dynamic handler, in which messages move between cores as the data decides, from L1 to L1 with a queue in DRAM for what finds no room, and how the run ends by itself.
 tags:
   - reference
   - runtime
@@ -10,10 +10,8 @@ tags:
 
 Status: implemented on one Blackhole card, through a `Session` (the dispatcher reads
 the status lines and ends the run) and under the test feeder. One dynamic run at a time.
-The last cores of every dynamic run's group are counter tiles that hold the queue tails
-([Counter tiles](#counter-tiles)). With them, 10^6 forwards were exact in 91 of 91 runs through
-a `Session` on 120 cores and in 3 of 3 under the test feeder on 119
-([05_forward](../../examples/05_forward/README.md#measured)).
+The last cores of every dynamic run's group are counter tiles, which number the messages
+that go through DRAM ([Counter tiles](#counter-tiles)).
 
 A channel is known before the run: who sends what to whom and how many arrive.
 A routed message is known only from the data: a ray goes to the core that holds the
@@ -30,8 +28,8 @@ kernels of a dynamic run are generic and ship with the runtime
 other form, each handler's body is an overlay that a core loads when a message for it
 arrives, and a program has up to 16 handlers
 ([Handlers as overlays](#handlers-as-overlays)). A message can carry data of up to
-4 KiB beside its line ([A message with a body](#a-message-with-a-body)). Beside the
-queues, a message can go straight into the L1 of a declared receiver
+4 KiB beside its line ([A message with a body](#a-message-with-a-body)). A program can
+also declare pairs of ranks and ask, at each message, whether it went at once
 ([A direct message](#a-direct-message)). A handler can ask for pages of a tensor in
 DRAM: its core goes on with other messages, and the message goes on when the pages are
 in L1 ([A page from DRAM](#a-page-from-dram)).
@@ -94,23 +92,21 @@ example uses words 1 to 4.
 `km_messages.hpp`: its constants as a dict and the field order of `MessagesArgs`.
 
 ```python
-program.dynamic(
-    "forward", message_bytes=64, max_live=1 << 16, queue_messages=1 << 16, bins=16
-)
+program.dynamic("forward", message_bytes=64, max_live=1 << 16, queue_messages=1 << 16)
 ```
 
 `Program.dynamic` makes one handler dynamic, or several (`program.dynamic("lookup",
 "value", "report", ...)`, up to four, by name or number; up to 16 with `parts=`, see
-[Handlers as overlays](#handlers-as-overlays)), and adds the runtime's three buffers to
+[Handlers as overlays](#handlers-as-overlays)), and adds the runtime's buffers to
 the program (circular buffers 26 to 28: incoming packets, outgoing messages,
-fetched pages). All of a program's dynamic handlers share the options and the queues. The
+and, with fetches, their pages). All of a program's dynamic handlers share the options and the queues. The
 options are those of `komorebi.program.Dynamic`:
 
 | Option | Default | Meaning |
 |---|---|---|
 | `message_bytes` | 64 | size of a message: 64, 128, 192 or 256 |
 | `max_live` | 65536 | the most messages alive at once in the whole group |
-| `queue_messages` | 65536 | each core's queue in DRAM, a power of two |
+| `queue_messages` | 65536 | each core's queue in DRAM, for the messages that find no free slot, a power of two |
 | `idle_cycles` | 20000 | how long a core must stay idle before its line says so |
 | `counters` | 2 | counter tiles, 1 to 4: the last cores of each run's group |
 | `body_packet` | 4 | in a program with bodies, the most messages of a packet, 1 to 32: two packets' bodies lie in L1 (`2 * body_packet * body_bytes`) |
@@ -238,7 +234,7 @@ with a thread by name: where the thread lands, the reader loads the part from DR
 tile does not hold it, then compute calls it. A handler that only `send` or `forward`
 names (not the `RUN` command's) is loaded nowhere until a message for it arrives.
 Example 23's `--send` run: each of 12 ranks loaded the chain handler once, at the
-thread's first arrival, 8.32 µs against 6.51 µs for a later arrival
+thread's first arrival, 9.84 µs against 7.31 µs for a later arrival
 ([23_message_body](../../examples/23_message_body/README.md#an-overlay-sent-by-name)).
 
 **The limits.**
@@ -258,27 +254,22 @@ thread's first arrival, 8.32 µs against 6.51 µs for a later arrival
 - The compute kernel does no hardware start-up (as the forward and handler examples):
   a part that uses the matrix or vector unit calls the compute API's own `*_init` calls.
 
-**What it costs.** Card 0, AICLK 1,350 MHz, the three handlers of the
+**What it costs.** AICLK 1,350 MHz, 2026-12-25, the three handlers of the
 [message handlers example](../../examples/14_message_handlers/README.md) in its form and
 as parts ([20_message_overlays](../../examples/20_message_overlays/README.md#measured)):
 
 | | 120 cores, 1,013,360 messages | 1 core, 82,938 messages |
 |---|---|---|
-| bodies in the compute kernel (example 14) | 10.83 ms, 93.6 M messages a second | 20.90 ms, 340 cycles a message |
-| as parts, 3 slots | 10.76 ms, 94.2 M a second; 3 loads a core (the first messages) | 21.69 ms, 353 cycles; 3 loads |
-| as parts, 2 slots | 10.77 ms, 94.1 M a second; 13,230 loads, 112 a core, one per 77 messages | 21.67 ms; 3 loads |
-| as parts, 1 slot | 11.40 ms, 88.9 M a second; 97,394 loads | 22.20 ms, 361 cycles; 601 loads, 0.85 µs each |
+| bodies in the compute kernel (example 14) | 3.09 ms, 328 M messages a second | 19.88 ms, 324 cycles a message |
+| as parts, 3 slots | 4.13 ms, 245 M a second; 3 loads a core (the first messages) | 24.84 ms, 404 cycles; 3 loads |
+| as parts, 2 slots | 4.24 ms, 239 M a second; 6,700 loads, 57 a core | 24.85 ms; 31 to 48 loads |
+| as parts, 1 slot | 4.94 ms, 205 M a second; 58,799 loads | 29.39 ms, 478 cycles; 2,623 loads, 1.7 µs each |
 
-Medians of 10 runs (3 for one slot); the run time is the `RUN` command's, submit to
-completion. The one-core column is from card 1 on the same day (host load 4 to 5, three
-runs each), after the writer's mark change. A load stops the core's message loop while
-compute finishes the packet before it and the parts are read: about 0.8 µs of the run's
-time on one core and on the grid, where the loads of 118 cores share the DRAM banks. The
-grid's run is bound by its queues in
-DRAM, not by compute, so 112 loads a core cost it nothing measurable. Serving the held
-handlers of a packet first (the order above) is what keeps loads few: without it, a packet
-with all three handlers and two slots loads three times, and the same runs loaded 20,249
-times (2 slots, grid) and 5,137 times (1 slot, one core: 28.70 ms, 1.3 µs a load).
+Medians of 10 runs (3 for one slot and for one core); the run time is the `RUN` command's,
+submit to completion. Even with every part in its slot the grouping and the calls cost
+about 80 cycles a message on one core. A load stops the core's message loop while compute
+finishes the packet before it and the parts are read. Serving the held handlers of a
+packet first (the order above) keeps loads few.
 
 ## A message with a body
 
@@ -314,14 +305,14 @@ with `shard_grid`, as the example's area) or a body that arrived, 64-byte aligne
 since the call waits until every thread has reached it.
 A handler that is an [overlay part](#handlers-as-overlays) takes bodies the same way:
 `packet.body(index)` follows the part's own order of the packet's messages (example 23's
-`--parts`: 6.39 µs a hop on 12 cores against 5.45 with the body in the compute kernel).
+`--parts`: 7.14 µs a hop on 12 cores against 6.12 with the body in the compute kernel).
 
 **How a body travels.** Every queue position has a DRAM page of `body_bytes` beside its
 line (`cores * queue_messages * body_bytes` more DRAM: 60 MiB for 120 cores, 128
-positions and 4 KiB). The writer takes a message with a body as any other, then sends its
-bin at once: after the reservation it writes the body to the page of the message's
-position and the lines, and the packet's commit waits for both, so a reader that sees the
-mark finds the body landed. The writer then counts the body as written, which is what the
+positions and 4 KiB). A message with a body always goes through the queue, never through
+a slot: after the reservation the writer writes the body to the page of the message's
+position and then the line, and the line's commit waits for both, so a reader that sees
+the mark finds the body landed. The writer then counts the body as written, which is what the
 pack thread waits for before `forward` returns (or `done`, for bodies of the packet in
 hand). The reader reads the bodies of a packet's
 messages into the packet's page after its lines; a packet of a program with bodies holds
@@ -338,30 +329,25 @@ written a body within the wait limit.
 
 | | 64-byte message | with a 4 KiB body | with a 4 KiB body changed at every hop |
 |---|---|---|---|
-| 12 cores, 1200 hops | 1.97 µs a hop | 2.39 µs | 5.45 µs |
-| the grid (118 ranks), 1180 hops | 2.09 µs | 2.53 µs | 5.57 µs |
+| 12 cores, 1200 hops | 1.75 µs a hop | 3.05 µs | 6.12 µs |
 
-A body adds about 0.4 µs to a hop, in which it goes to DRAM and back and the writer
-sends the bin at once instead of filling it; the times do not split that further.
+The message alone goes from L1 to L1; with a body it goes to DRAM and back, which adds
+about 1.3 µs to the hop.
 Changing the 1024 words on the three compute threads takes the rest.
 
 No core copies a body: the writer sends it from where it lies in L1 (the program's
 buffer, or the packet it arrived in), and the reader reads it into the packet page.
 Over the grid, 2048 messages forwarding their bodies as they arrived to ranks drawn
-from a ray tracer's traffic move 34.6 million 2 KiB bodies a second, 33.8 million of
-4 KiB ([ray_moves](../../experiments/programs/ray_moves/README.md#part-b-the-transport-card)).
-The bound there is each core's writer: a body is one reservation, its writes and one
-commit. The writer overlaps them across bins: it commits the last bin while the next
-bin's reservation travels, and a forward of a body that arrived does not wait for its
-bin (before both: 30.3 and 29.4 million, `forward` waiting about 2,100 cycles).
+from a ray tracer's traffic move 41.8 million 2 KiB bodies a second
+([ray_moves](../../experiments/programs/ray_moves/README.md#part-b-the-transport-card)).
+The writer has several of them on their way at once, and a forward of a body that arrived
+does not wait for it to leave: `done(packet)` does.
 
 ## A direct message
 
 Beside its queues, a program can declare pairs of ranks between which a message goes
-straight from the sender's L1 into a slot in the receiver's L1: no DRAM, no
-reservation, no counter tile. The call returns false while the slot still holds the
-pair's last message; the program then tries again later or forwards through the
-queue.
+into a slot of the pair's own in the receiver's L1. The call returns false while the slot
+still holds the pair's last message; the program then tries again later or forwards.
 
 ```python
 program.dynamic("ring", max_live=1024, queue_messages=1024, direct=(1,))  # r to r + 1
@@ -402,9 +388,9 @@ slot after the line's place, before the line and its mark; the reader reads it b
 NoC from the slot into the packet page after the lines, as a queued body, then hands
 the slot back. Compute sees a
 direct message as any other: `next()`, `packet[index]`, the handler named in its word 0
-(handlers as parts group it as an inbox packet: example 23's `--parts --direct`, 1199 of
-1199 hops direct, 3.05 µs a hop, 6.30 with a 4 KiB body changed, against 3.13 / 8.25
-through the queue).
+(handlers as parts group it as an inbox packet: example 23's `--parts --direct`, 1179 of
+1179 hops direct on the grid, 3.10 µs a hop, 6.37 with a 4 KiB body changed, against 3.53
+/ 7.67 by forwards).
 
 A class's dynamic handler writes it as a name's value, as a class names any value a
 line gives: `went = self.direct(rank, message)` (with `to=Class.handler` as `forward`)
@@ -429,15 +415,21 @@ version). The tables hold ranks of runs whose group starts at core 0: a run whos
 starts elsewhere gives up with reason 77 (`direct`), and so does `direct()` to a rank
 that is not a declared receiver of this core.
 
-**What it costs.** Card 1, 2026-11-16, AICLK 1,350 MHz, host load 3.9 to 6.2, one
-token a rank, 8475 hops each (1,000,050 hops), every token replayed on the host and
-exact ([direct_ring](../../experiments/programs/direct_ring/README.md)):
+**What it costs.** AICLK 1,350 MHz, 2026-12-25, one token a rank, 8475 hops each
+(1,000,050 hops), every token replayed on the host and exact
+([direct_ring](../../experiments/programs/direct_ring/README.md)):
 
-| 118 ranks | direct, forward when busy | queue only |
+| 118 ranks | direct, forward when busy | forward only |
 |---|---|---|
-| a ring, r to r + 1 | 16.44 ms, 1.94 µs a hop; 75 % of hops direct | 97.93 ms, 11.55 µs a hop |
-| pairs, r to 5r + 1 or r² + 3 (mod 118) | 26.20 ms, 3.09 µs a hop; 67 % direct | 26.93 ms, 3.18 µs a hop |
-| a ring with a 2 KiB body each token | 22.32 ms, 2.63 µs a hop; 72 % direct | 43.99 ms, 5.19 µs a hop |
+| a ring, r to r + 1 | 15.72 ms, 1.85 µs a hop; 83 % of hops direct | 28.18 ms, 3.33 µs a hop |
+| pairs, r to 5r + 1 or r² + 3 (mod 118) | 26.15 ms, 3.09 µs a hop; 66 % direct | 25.46 ms, 3.00 µs a hop |
+| a ring with a 2 KiB body each token | 20.14 ms, 2.38 µs a hop; 80 % direct | 35.19 ms, 4.15 µs a hop |
+
+A forward goes from L1 to L1 by itself, so declared pairs without a body gain nothing in
+the second row (3.09 µs against 3.00): they are for bodies, which a forward takes through
+DRAM. The first row's ring gains without one because each rank hears from one sender
+only, which has 4 of the receiver's 512 slots: its tokens bunch, and 16 % of the forwards
+go through the queue.
 
 ## A page from DRAM
 
@@ -482,7 +474,7 @@ A class writes it as `self.fetch(...)`
 
 ### Why it is safe
 
-The area lies in L1 after the writer's bins: five lines of counts, 128 requests, their
+The area is a buffer in L1: five lines of counts, 128 requests, their
 messages, `fetch_pages` slots and one more for `fetch_now`
 (8 slots of 4 KiB: 47,232 bytes a core). Each word has one writer.
 
@@ -498,8 +490,8 @@ messages, `fetch_pages` slots and one more for `fetch_now`
   late holds back those after it.
 - **The reader never waits for compute.** While both packet pages are compute's, it goes
   on starting and landing reads, so `fetch_now` always gets its answer. Its own reads
-  (tails, queue lines) have a transaction id apart, so waiting for a tail is not waiting
-  for the fetches.
+  (queue lines) have a transaction id apart, so waiting for them is not waiting for the
+  fetches.
 - **There is always a record for a request.** The reader takes messages from the queue
   only while those that wait for a page or are in compute's hands leave room for a
   packet more within 64. Each holds at most two of the 128 records: the one it came
@@ -527,78 +519,90 @@ second:
 
 | | 4 KiB pages | 1 KiB | 64 B |
 |---|---|---|---|
-| 1 thread a rank | 82 (335 GB/s) | 99 | 101 |
-| 4 threads | 87 (354 GB/s) | 270 | 282 |
-| 16 threads | 89 (364 GB/s) | 344 | 384 |
-| 34 threads | 94 (387 GB/s) | | |
-| `fetch_now`, 1 thread | 83 (339 GB/s) | | |
+| 1 thread a rank | 79 (325 GB/s) | 88 | 89 |
+| 4 threads | 100 (410 GB/s) | 222 | 231 |
+| 16 threads | 98 (403 GB/s) | 343 | 340 |
+| 34 threads | 100 (408 GB/s) | | |
+| `fetch_now`, 1 thread | 80 (330 GB/s) | | |
 | readers alone, the best of 1, 4 and 14 in flight | 104 (427 GB/s) | 369 | 514 |
 
-On a run of one rank, a thread alone takes 1.3 µs a page and 16 threads 0.38 µs a page.
+On a run of one rank, a thread alone takes 1.4 µs a page and 16 threads 0.39 µs a page.
 
 ## How a message travels
 
-Every core has a queue of `queue_messages` messages in DRAM. A sender never waits for the
-receiver: the writer collects outgoing messages in bins (one destination each, up to 32
-messages), reserves positions in the receiver's queue with one atomic add on the
-receiver's tail word on its counter tile, writes the messages to DRAM and counts them as sent. The receiver's
-reader takes messages from the head of its queue in order, as packets of up to 32. A bin is sent when
-it is full, when its slot is needed for another destination, when the core runs
-out of input, so nothing waits in a bin while the core is idle, and when no line comes
-and its first message is `flush_age` cycles old.
+Every core has `slots` in its L1: 512 places for messages, 256 when a message is longer
+than 128 bytes. The ranks of a run share them alike, each sender the largest power of two
+that fits, at most 128: 4 places from each of 118 ranks, 32 from each of 12. A sender
+alone writes its places, so no two cores ever agree on one.
+
+1. The writer takes the messages compute has made and sends those for one receiver
+   together, into this core's free slots there: it counts what it sent, and the receiver
+   writes back what it has freed (a **credit**, a byte a pair of cores).
+2. When the NoC has acknowledged the messages, the writer writes its count, one byte,
+   into the receiver's list of counts.
+3. The receiver's reader compares that list with what it has taken. It hands compute a
+   packet of up to 32 messages: their addresses, not a copy. Compute reads each message
+   in its slot.
+4. When compute has left the packet, the slots go back: the reader writes the credit for
+   half of a sender's slots at a time, or for all when it has nothing else to do.
+
+A sender never waits for a receiver. A message goes through the receiver's **queue** in
+DRAM (`queue_messages` places) when its slots are all full, when it has a
+[body](#a-message-with-a-body), or when its receiver is an [X280 rank](#x280-ranks): the
+writer reserves a position with an atomic add on the receiver's tail on its counter tile,
+writes the message to DRAM, commits it with its mark, and adds one to the receiver's count
+of queued messages. The messages waiting for one receiver share a reservation. The reader
+looks at its queue only while that count is ahead of what it took; a packet takes from the
+slots first and fills up from the queue, and every other one from the queue alone.
+
+**Two messages from one rank to another can arrive in either order**, since one may go
+through a slot and the other through the queue. Where an order is promised, between the
+values one thread sends another ([threads](thread-programs.md)), each value carries its
+number, and one that comes before its turn is sent round its own rank until the turn is
+its own: that rank does not go idle meanwhile, and the run does not end.
+
+**Which programs meet the queue.** Those whose ranks send many messages to few others.
+Example 14's messages go through it half of the time
+at 4 and at 12 ranks and one time in ten at 118. A message through the queue costs a
+reservation, a write to DRAM and a read from it, so such a program gains little over one
+whose every message goes through DRAM: at 12 ranks example 14 takes 23.77 ms, and took
+23.36 ms so. The forward example's 10^6 forwards take 2.85 ms to ranks drawn at random; a
+tenth of them, all to one rank, take 22.0 ms.
+
+**L1.** The slots take 35,328 bytes a core for 64-byte messages, 68,096 for 128, 51,712
+for 192 and 68,096 for 256, whatever the ranks; the load's L1 table names them "messages
+between cores (slots)".
+
+**Why it is safe.** Every count, credit and slot has one writer. A count is a byte, and at
+most 128 messages of a pair are ever not given back, half its range, so it never laps.
+The count waits for the acknowledgement because the NoC orders two writes to L1 only in
+the bytes both of them write, and an atomic add not at all
+([NoC ordering](https://github.com/tenstorrent/tt-isa-documentation/blob/main/WormholeB0/NoC/Ordering.md)):
+a count sent right behind its message can be seen before the message is there.
 
 ### What a queued hop costs
 
 `Dynamic(stamps=True)` builds the reader and writer with stamps (`KM_MESSAGES_STAMPS`,
 a build apart): each core adds up, in an L1 area the load gives
-(`run.backend.stamps`, words `kStamp*` of km_messages.hpp), the cycles a line waits in
-its bin, the reservation's round trip, the waits for written lines, the time from a bin
-written to its commit, the reader's tail reads and line reads, the reads that found no
-mark at the head, and the time from a new tail to the packet's push. Card 1,
-2026-11-16, 118 ranks, 10^6 hops ([direct_ring](../../experiments/programs/direct_ring/README.md)
-`--stamps`, before `flush_age`), cycles at 1,350 MHz:
+(`run.backend.stamps`, words `kStamp*` of km_messages.hpp), the messages it sent and those
+of them that went through a queue, the cycles of their reservations, the packets and
+messages its reader handed over, and the cycles of its reads from DRAM.
 
-| | spread (pairs): 3.35 µs a hop | the ring: 11.55 µs a hop |
-|---|---|---|
-| lines a flush, a packet | 1.4, 1.5 | 22.6, 22.6 |
-| a line in its bin | 815 | 5,360 |
-| reservation, lines landed, commit | 394, 423, 329 | 394, 456, 337 |
-| reader: tail read; lines read; new tail to push | 330; 592; 1,135 | 403; 875; 1,956 |
-| compute: a packet in hand to `done` | 629 | 8,710 (386 a token) |
+One thread alone over 12 ranks ([23_message_body](../../examples/23_message_body/README.md)
+without a body), cycles at 1,350 MHz, 1.92 µs a hop with a clock read at each step built
+in, 1.75 µs without:
 
-Spread traffic, as a ray tracer's, has no one large part. The ring was a convoy: its
-tokens bunched into about five groups, each token waiting in its bin while its core
-handled the whole packet, since a bin was sent only when full or when compute waited.
-`flush_age` sends such a bin while compute is still busy, and the groups break up
-(1.3 lines a flush at 1000). Card 1, 2026-11-17, AICLK 1,350 MHz, host load 3.2 to 8.0,
-`flush_age` at eight values, the median of three runs each (every run exact); a hop is
-the `RUN` command's time over the hops, cycles at 1,350 MHz:
+| Step of a hop | Cycles |
+|---|---|
+| the writer issues the message | 230 |
+| until its count is sent (the acknowledgement) | 547 |
+| until the receiver's reader has taken it | 925 |
+| the reader's packet, until unpack has it | 136 |
+| unpack, the handler, until pack hands on the message | 337 |
+| until the writer has it | 413 |
 
-| `flush_age` | 0 | 100 | 250 | 500 | 1000 | 2000 | 4000 | 16000 |
-|---|---|---|---|---|---|---|---|---|
-| ring, queue only (µs a hop) | 10.69 | 2.58 | 2.58 | 2.52 | 3.79 | 4.08 | 5.63 | 10.80 |
-| ring, direct and forward when busy | 1.91 | 1.91 | 1.91 | 1.91 | 1.91 | 1.91 | 1.91 | 1.91 |
-| pairs, queue only | 3.08 | 3.12 | 3.12 | 3.11 | 3.10 | 3.08 | 3.10 | 3.12 |
-| one thread with a 4 KiB body (example 23) | 7.47 | 7.47 | 7.47 | 7.47 | 7.48 | 7.47 | 7.47 | 7.47 |
-| ray_moves bodies, 2 KiB (millions a second) | 33.82 | 33.73 | 33.78 | 33.78 | 33.86 | 33.71 | 33.78 | 33.77 |
-| ray_moves bodies, 4 KiB (millions a second) | 32.88 | 32.90 | 32.88 | 32.95 | 32.97 | 32.90 | 32.93 | 32.99 |
-
-A bin is aged only while some bin besides the one awaiting its commit waits, so a lone
-body's bin is committed as before.
-The bodies are about 2% slower than before the stamps and the age came in (7.33 µs and
-34.7 / 33.7 M a second), at either age and without stamps: the cost follows the build of
-the writer, and neither taking that bookkeeping off a body's path nor moving the age scan
-out of line brought it back.
-
-Only the ring through the queues alone moves with the age: its tokens form convoys, so
-each waits in its bin until the age, and a small one (100 to 500) makes it about four
-times faster (2.5 µs a hop against 10.7 at 0). Above 500 the age costs it: 3.79 at
-1000, 5.63 at 4000, and at 16000 (11.9 µs, longer than a hop) as much as at 0.
-Traffic with many destinations (the pairs, a ray tracer's), the direct ring and bodies
-stay within 1.5 % at every value, so the age neither helps nor hurts them. 0 sends a
-bin only when it is full, needed for another destination, or compute waits. The
-default is 500: the ring's best value, with every other row within 1.5 % of its own
-best there (the default was 1000 until 2026-11-17).
+The third is the rest of the hop, not a measurement of its own: the count's way over the
+NoC, and the reader's loop, whose pass takes about 220 cycles while nothing arrives.
 
 **Marks.** Word 0 of a message in a queue is `mark | handler << 16 | program << 24`. The
 mark, in the low 16 bits, is the position's lap of the queue, `position /
@@ -615,7 +619,7 @@ before: a core rejects a run once its positions have reached 2^30 (reason `full`
 10^9 messages a core); reload the program then.
 
 **Commit.** Only a 16-byte chunk is known to land whole, so a packet commits
-explicitly: the writer sends the packet's messages with the first message's mark 0, waits
+explicitly: the writer sends the messages of a reservation with the first message's mark 0, waits
 for those writes, then rewrites the first message's first 16 bytes with its mark. The
 reader takes the prefix of valid marks from its head; it cannot pass an uncommitted
 first message, and once that message is valid the whole packet had landed.
@@ -628,8 +632,8 @@ naming the destination, never with a wrong result. A program that adds its own b
 must allow more than the launch skew: under slow dispatch a timeout of 7 ms let 47 of
 119 cores give up; the reservation probe allows one second.
 
-So a full inbox cannot deadlock the grid, and while `max_live <= queue_messages` holds no
-queue can overflow. The cost is that every forward goes through DRAM twice.
+So a full receiver cannot deadlock the grid, and while `max_live <= queue_messages` holds
+no queue can overflow.
 
 **Quota.** Each rank starts a run with `max_live // ranks` sends, where ranks are the RUN's
 ranks: its group's cores over every island without the counter tiles, plus the load's X280
@@ -651,15 +655,15 @@ and ran out in the next.
 
 ## Counter tiles
 
-The tails do not live on the receivers. The last K cores of a run's group (`counters`,
-2 by default; `komorebi.layout.counter_tiles` gives the layout) are counter tiles: core
-core c's tail is a 16-byte line on counter tile c mod K, at `KM_CONTROL_TAILS`. Every
-reservation is an atomic add on that line; a core learns its tail by a timed
-16-byte read of it. A counter tile runs the same three kernels: at the start of a run it
-sets the tails of the cores it serves to their heads and shows READY (cores wait
-for it, with a timeout, reason 35 `counter`), then takes no message, never submits an atomic, goes
-idle like any core and leaves on the end command. `run.state()` names it
-(`dynamic.counter`: the run and the cores it served).
+The tails of the queues do not live on the receivers. The last K cores of a run's group
+(`counters`, 2 by default; `komorebi.layout.counter_tiles` gives the layout) are counter
+tiles: core c's tail is a 16-byte line on counter tile c mod K, at `KM_CONTROL_TAILS`.
+Every reservation is an atomic add on that line; a message that goes into a slot makes
+none. A counter tile runs the same three kernels: at the start of a run it sets the tails
+of the cores it serves to their heads and shows READY (a core waits for it before its
+first reservation, with a timeout, reason 35 `counter`), then takes no message, never
+submits an atomic, goes idle like any core and leaves on the end command. `run.state()`
+names it (`dynamic.counter`: the run and the cores it served).
 
 **Why.** On the card, the returned value of a non-posted atomic add is sometimes lost
 when the tile that answers it submits atomics of its own on the same NoC (with a return
@@ -673,25 +677,20 @@ count acknowledgements and never use a returned value.
 
 **Cost.** K cores of the group take no message. Every core's control block grows by the
 tail lines (`KM_CONTROL_TAILS`): 2,112 bytes of L1 on every core for every
-program, dynamic or not. Card 0, 120 cores, X280 at 1000 MHz, 10000 messages
-of 100 forwards (10^6 forwards), submit to completion: 11.8 ms with K = 2 (median of 30 runs,
-11.6 to 12.0 ms), 11.6 ms with K = 1 (10 runs); 10^5 forwards 3.43 ms, 10^3 forwards 172 µs.
-At the 1750 MHz opt-in: 11.8 ms (median of 91 runs), 11.6, 3.44 ms and 158 µs. In the probe
-one counter tile answered 126 M reservations a second (one per 10.7 cycles) and two
-answered 229 M: a program that reserves more often than the example may need K = 2 or
-more.
+program, dynamic or not. In the probe one counter tile answered 126 M reservations a
+second (one per 10.7 cycles) and two answered 229 M.
 
 ## How the run ends
 
 Nobody counts the messages in advance. Each core keeps two counters, messages sent (forwards and
 sends) and messages consumed, and writes a 16-byte status line `{run, state, sent,
-consumed}` to the submitter when it has been idle for `idle_cycles`: its queue empty, its
-compute waiting in `next()`, every bin sent. Before it takes a message again it writes a
+consumed}` to the submitter when it has been idle for `idle_cycles`: its slots and its
+queue empty, its compute waiting in `next()`, every message it sent landed and told. Before it takes a message again it writes a
 busy line and waits until that write has landed.
 
 The submitter reads every line of the group twice. When both passes show every core idle
 with the same counters, and the total sent equals the total consumed, no message is in a
-queue or on the way: the submitter sends an end command (`KM_HANDLER_MESSAGES_END`) to the group,
+slot, a queue or on the way: the submitter sends an end command (`KM_HANDLER_MESSAGES_END`) to the group,
 `next()` returns an empty packet on every core, and the `RUN` command completes through
 the usual group completion. Under a `Session` the submitter is the dispatcher: the
 lines are in its local memory (`KMD_LIM_MESSAGES`), it checks them on every pass of its loop
@@ -821,9 +820,6 @@ and island 0's X280 ranks sending to each other.
 
 ## Not in this version
 
-- A direct path the runtime chooses by itself, with DRAM as overflow: a
-  [direct message](#a-direct-message) is the program's call, and a false is the
-  program's to handle.
 - A fetch of a page another island holds (a message goes to a rank there and asks), and
   a write to DRAM from a handler.
 - Quota moving between cores; dynamic handlers with different message sizes in one

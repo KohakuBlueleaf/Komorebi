@@ -48,14 +48,16 @@ than the ranks).
 
 | Ranks | handlers.py | example 14 | lookup.py |
 |---:|---:|---:|---:|
-| 1 | 16.53 ms | 206.19 ms | 21.81 ms |
-| 12 | 27.54 ms | 23.60 ms | 24.08 ms |
-| 118 | 3.60 ms | 3.07 ms | 3.17 ms |
+| 1 | 16.53 ms | 208.19 ms | 21.81 ms |
+| 12 | 27.37 ms | 23.77 ms | 23.91 ms |
+| 118 | 3.59 ms | 3.09 ms | 3.15 ms |
 
 The row of one rank is no merit of the form: example 14 sends each of its 860,000 steps
 as a message to its own core, about 0.24 us each, and a thread that goes to an index of
-its own core sends none. At 12 ranks the cores' work is the limit, and the thread takes
-17 % longer because it also keeps its counts in L1 and checks its indices.
+its own core sends none. The thread takes about 15 % longer than example 14 because it
+also keeps its counts in L1 and checks its indices. At 12 ranks half of the messages find
+no free slot and go through DRAM, one in ten at 118
+([which programs meet the queue](../../docs/reference/dynamic.md#how-a-message-travels)).
 
 `selfplay.py`: 8 games a core in all, 32 simulations a move, a position's worth four
 random playouts at the core the game asks. The games end the same however many a core
@@ -85,7 +87,8 @@ them and 24 to 81 % beside 16.
 (`network.py --servers 1 4 16 --window 32`), on 118 cores: a network of 128 inputs, one
 hidden layer of 128 and 8 outputs, 32 questions out a core, the median of 3 runs. Every
 answer of `ask.py` is exact. Its question is 4 words, a bit an input, spread into a row
-where the network is; example 37 sends its 128 inputs as bfloat16.
+where the network is; example 37 sends its 128 inputs as bfloat16, a body of 256 bytes
+that goes through DRAM.
 
 | Cores with the network | ask.py, million questions a second | example 37 |
 |---:|---:|---:|
@@ -119,12 +122,12 @@ One card, 2026-12-25, 262,144 paths of 31.6 cells, the median of 3 runs of
 
 | Cores a copy | Cores | ms | million paths a second | million cells a second | cores busy |
 |---:|---:|---:|---:|---:|---:|
-| 1 | 118 | 119.1 | 2.20 | 69.5 | 97 % |
-| 2 | 118 | 151.3 | 1.73 | 54.7 | 78 % |
-| 4 | 116 | 188.3 | 1.39 | 44.0 | 65 % |
-| 8 | 112 | 204.2 | 1.28 | 40.5 | 65 % |
-| 16 | 112 | 254.8 | 1.03 | 32.5 | 56 % |
-| 118 | 118 | 719.3 | 0.36 | 11.5 | 20 % |
+| 1 | 118 | 20.8 | 12.61 | 398 | 98 % |
+| 2 | 118 | 29.5 | 8.88 | 280 | 77 % |
+| 4 | 116 | 36.0 | 7.29 | 230 | 72 % |
+| 8 | 112 | 44.7 | 5.87 | 185 | 71 % |
+| 16 | 112 | 60.1 | 4.36 | 138 | 68 % |
+| 118 | 118 | 267.2 | 0.98 | 31 | 17 % |
 
 **Right** is judged against the same algorithm in numpy with the same random words, in
 fp64. A ray that passes within rounding of an edge goes another way, so some paths end
@@ -132,31 +135,32 @@ elsewhere in any fp32 (by more than 1/256, a step of an 8-bit picture):
 
 | | The card | Bound | Where the bound is from |
 |---|---:|---:|---|
-| paths that end elsewhere, of 16,384 | 509 | 592 | numpy's own fp32 has 467; 4 standard errors of the two counts' difference |
+| paths that end elsewhere, of 16,384 | 512 | 592 | numpy's own fp32 has 467; 4 standard errors of the two counts' difference |
 | the picture's error (rms) | 0.0072 | 0.0251 | such a path is at worst another path of its pixel: noise x sqrt(2 x their share) |
-| the mean light's error, in its standard errors | 0.6 | 4 | |
+| the mean light's error, in its standard errors | 0.5 | 4 | |
 
 The noise of the picture itself is 0.0933. One path a pixel gives the same film bit for
-bit on every number of cores and every `--group`.
+bit on every number of cores and every `--group`, and on the host (`Paths.on_host`).
 
 Where a path's time goes, in us of a core (its wall time x cores / paths):
 
 | Cores a copy | 1 | 8 | 118 |
 |---|---:|---:|---:|
-| the thread's own lines (one core alone) | 52.1 | 52.1 | 52.1 |
-| messages, on the thread's CPU | about 0 | 4.6 | 11.9 |
-| idle | 1.8 | 30.6 | 259.8 |
-| together | 53.6 | 87.2 | 323.7 |
+| the thread's own lines (one core alone) | 8.7 | 8.7 | 8.7 |
+| messages, on the thread's CPU | 0.4 | 4.8 | 11.6 |
+| idle | 0.2 | 5.6 | 100.0 |
+| together | 9.4 | 19.1 | 120.3 |
 | goes that leave their core, a path | 0 | 7.5 | 18.4 |
 
 The idle cores wait for one of each copy: every path begins in the eye's cell, and the
 core that holds it is busy 99 to 100 % of the run. Six cores more than whole groups make
-it worse (`--ranks 118`, 14 copies: 327.0 ms), since they all go to the last copy.
+it worse (`--ranks 118`, 14 copies: 47.3 ms).
 
-The thread's lines run on pack's CPU, which does float arithmetic in software: 58 cycles
-an addition, 102 a product, 216 a division, 581 a square root. By the operations a path
-makes, 47 of its 52 us are float: 14 the divisions that find the next cell, 13 the rest of
-that, 9 the balls, 11 the scattering.
+The thread's lines run on pack's CPU, by its own float instructions. It has none for a
+division and a square root: about 2.7 of the 8.7 us are what it takes to round those as
+numpy does, beyond an estimate good to a few units of the last place
+([measured](../../experiments/core/pack_floats/README.md)). In software, as on a Wormhole
+chip, a path's lines took 52.1 us of the same core.
 
 ### Threads that send and wait for tiles
 

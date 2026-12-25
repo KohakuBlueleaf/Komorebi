@@ -4,10 +4,13 @@
 
 #include <stdint.h>
 
+#include "../../../../src/komorebi_native/include/komorebi/device/core/km_float.hpp"
 #include "layout.hpp"
 
+#if !KM_FLOAT_INSTRUCTIONS
 extern "C" float __divsf3(float, float);
 extern "C" float __ieee754_sqrtf(float);
+#endif
 
 namespace scalar {
 
@@ -59,6 +62,17 @@ namespace scalar {
             y = y * (1.5f - half * y * y);
             y = y * (1.5f - half * y * y);
             return x * y;
+        }
+    };
+
+    // A thread's: the same estimates, then rounded as numpy's by the remainder.
+    struct Exact {
+        static float divide(float a, float b) {
+            return km::quotient(a, b);
+        }
+
+        static float root(float x) {
+            return km::root(x);
         }
     };
 

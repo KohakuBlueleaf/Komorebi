@@ -16,6 +16,7 @@ from komorebi.dsl.threads.making import running
 from komorebi.errors import ProgramError
 
 FLAGS = ["-std=c++17", "-O2", "-Wall", "-Wno-unused-variable"]
+FLAGS += ["-ffp-contract=off"]  # a * b + c rounded twice, as Python's
 
 
 class State:

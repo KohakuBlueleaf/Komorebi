@@ -48,22 +48,24 @@ readers that do nothing else, the best of 1, 4 and 14 in flight.
 
 | Threads a rank | 4 KiB pages | 1 KiB | 64 B |
 |---|---|---|---|
-| 1 | 82.0 M a second, 336 GB/s | 98.5 M | 100.8 M |
-| 4 | 86.4 M, 354 GB/s | 270.2 M | 282.5 M |
-| 16 | 88.8 M, 364 GB/s | 343.9 M | 383.6 M |
-| 34 | 94.4 M, 387 GB/s | | |
-| 1, `fetch_now` | 82.8 M, 339 GB/s | | |
+| 1 | 79.3 M a second, 325 GB/s | 88.4 M | 89.3 M |
+| 4 | 100.3 M, 411 GB/s | 221.7 M | 231.1 M |
+| 16 | 98.4 M, 403 GB/s | 343.3 M | 340.3 M |
+| 34 | 99.7 M, 408 GB/s | | |
+| 1, `fetch_now` | 80.4 M, 330 GB/s | | |
 | readers alone | 104.3 M, 427 GB/s | 368.8 M | 513.9 M |
 
-So the loop reads 4 KiB pages at 85 % of what the DRAM gives random reads with 16
-threads a rank, and 91 % with 34. The class form gives 78.7, 86.1, 87.9 and 93.6 M at 1,
-4, 16 and 34 threads.
+So the loop reads 4 KiB pages at 94 to 96 % of what the DRAM gives random reads with 4
+threads a rank or more. The class form gives 79.9, 99.8, 96.3 and 96.8 M at 1, 4, 16 and
+34 threads. Small pages are slower than while messages came through DRAM alone (4 threads
+then read 270 M pages of 1 KiB and 283 M of 64 B); the reader's loop now also looks
+through the counts of 118 senders, which may be why.
 
 | Case | Result |
 |---|---|
-| 1 rank (`--count 3`), 200 pages a thread | 1 thread 255 µs, 1.3 µs a page; 16 threads 1,225 µs, 0.38 µs a page |
-| 16 threads, a move every 4 pages (`--steps 400 --moves 4`) | exact; 73 M pages a second |
-| 34 threads, a move after every page (`--steps 400 --moves 1`) | exact; 62 M pages a second |
+| 1 rank (`--count 3`), 200 pages a thread | 1 thread 271 µs, 1.4 µs a page; 16 threads 1,249 µs, 0.39 µs a page |
+| 16 threads, a move every 4 pages (`--steps 400 --moves 4`) | exact; 100 M pages a second |
+| 34 threads, a move after every page (`--steps 400 --moves 1`) | exact; 99 M pages a second |
 | 16 threads, 1 slot (`--steps 400 --slots 1`) | exact; 83 M pages a second: one slot is about a thread alone |
 | pages past the table's end (`--past-end`) | the run given up: `fetch (page 37056: past its tensor's last page)` |
 
