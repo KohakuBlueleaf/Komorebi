@@ -111,6 +111,28 @@ class Tiles:
         return self.count * TILE_BYTES
 
 
+@dataclass(frozen=True)
+class Several:
+    """`tuple[T, ...]`: the values a function returns together."""
+
+    parts: tuple
+
+    @property
+    def name(self):
+        return f"tuple[{', '.join(part.name for part in self.parts)}]"
+
+    @property
+    def cxx(self):
+        return f"std::tuple<{', '.join(part.cxx for part in self.parts)}>"
+
+
+def parts_of(kind):
+    """The types of the values `kind`, what a call gives, is taken apart into."""
+    if isinstance(kind, Several):
+        return kind.parts
+    return (kind.element,) * kind.count if isinstance(kind, Array) else ()
+
+
 MATRICES = [front.FORMATS[name] for name in ("bf16", "bfp8_b")]  # of a matrix
 
 

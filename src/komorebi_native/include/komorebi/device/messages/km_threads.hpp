@@ -4,6 +4,8 @@
 
 #include <stdint.h>
 
+#include <tuple>
+
 #include "komorebi/device/core/km_bits.hpp"
 
 // One copy in the kernel, wherever it is called: a core's kernel buffer is small.
