@@ -3221,9 +3221,15 @@ namespace km {
     // bfloat16 a word (each added in float32, rounded to nearest even).
     enum class Sum : uint32_t { Int32 = 0, Float32 = 1, Bfloat16 = 2 };
 
+#if defined(KM_SERVICE_PIECE)  // built for size but for the sums, its inner loop
+#define KM_SUMS __attribute__((noinline, optimize("O2")))
+#else
+#define KM_SUMS __attribute__((noinline))
+#endif
+
     // float32 a + b, rounded to nearest even (IEEE 754, subnormals kept), in integer
     // arithmetic: an overlay cannot call the soft-float routines the kernels hold.
-    __attribute__((noinline)) inline uint32_t sum_float32(uint32_t a, uint32_t b) {
+    KM_SUMS inline uint32_t sum_float32(uint32_t a, uint32_t b) {
         if ((a & 0x7FFFFFFFu) < (b & 0x7FFFFFFFu)) {  // |a| >= |b|
             const uint32_t t = a;
             a = b, b = t;

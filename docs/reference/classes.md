@@ -95,14 +95,13 @@ its own L1 table, made from the real sizes, and logs a service part over the con
 The build's table shows the reserve, the load's the real slot, so a class has the bytes
 between them to spare. A class made with an
 island session (a card split, or two cards) reserves `overlay.ISLAND_SERVICE_SLOT_MOST`,
-45,056 B, and checks the first island's table: the island loads' service part has the
-links' and the tensor table's services built in, at most 43,584 B logged (a card split
-in four as the 2 x 2 with puts two links away; 41,856 B on two cards, 39,512 B on a card
-split in three, 39,552 B in two), and 1,472 B of margin. The load
+24,576 B, and checks the first island's table: an island load's slot holds one of the
+service part's four pieces ([overlays](overlays.md#transfers-to-and-from-the-host)), the
+largest of them the reduces. The load
 logs a part over the reserve. The host transfer row is the load's own: its chunk counts
 the page of the dispatcher's state area (40,960 B), which every load makes before the
 transfer buffer. On card 0 split in two, example 01's class: the build's table and the
-load's are equal in every row but the slot (45,056 B reserved, 39,552 B loaded): host
+load's are equal in every row but the slot: host
 transfer buffer 82,000 B in both (the build counted 32,848 B before). The room a
 class's buffers are made against (a field's last symbol takes it, "its buffers take
 ... B, ... B left" refuses past it) counts that row at its least, the 16 KiB chunk's
@@ -555,10 +554,10 @@ it ([host](host.md#a-class-added-to-a-live-run)). The five things it needs are m
    before the load (the islands' tensor table is written at the load): a class made
    with one made after is refused by name. `run.addon` on one island's run is refused
    by name, and so is a card split into islands (one launch, the kernel form). A
-   part takes whole rows of the room, a row the load's widest part: 41,280 B on an
-   island (the service overlay with the link code; 9,088 B on one card), so a load
+   part takes whole rows of the room, a row the load's widest part: about 22 KB on an
+   island (the service overlay's largest piece; 9,088 B on one card), so a load
    naming a class ahead reserves at least a row for each of its parts and its own
-   overlays' (a class with two own overlays: 15 rows, 619,200 B of DRAM a bank copy);
+   overlays' (a class with two own overlays: 15 rows);
    the room is written while the run lives in pieces within the run's transfer chunk
    (host.md). Parts packed several to a row are not built.
 

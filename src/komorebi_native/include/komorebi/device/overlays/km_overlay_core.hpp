@@ -25,6 +25,12 @@ namespace km {
     // The runtime's service overlay (PUSH, PULL, COPY: a reader part), in every run.
     constexpr uint32_t kOverlayService = kOverlaysMax - 1;
 
+    // Its pieces where islands are joined, each in the table's row of number 0.
+    constexpr uint32_t kServiceHost = 0;    // PUSH, PULL, ENTRY
+    constexpr uint32_t kServiceCopy = 1;    // COPY, across islands too
+    constexpr uint32_t kServiceGather = 2;  // GATHER: gathers and broadcasts
+    constexpr uint32_t kServiceReduce = 3;  // REDUCE
+
     // The first slot of a part that any overlay may take: slot 0 unless one is at home.
     const uint32_t kOverlayShared = KM_OVERLAY_HOME != 0 ? 1 : 0;
 
@@ -822,10 +828,54 @@ namespace km {
     };
 
 #if !defined(COMPILE_FOR_NCRISC)
+#if defined(KM_PAGE_LINKS)
+    // On joined islands the service overlay is in pieces, a command in one of them
+    // (service_reader.cpp): their table entries are the row of number 0, no overlay's.
+    inline uint32_t service_piece(const km_command_t& command) {
+        const uint32_t served = handler(command);
+        return (
+            served == KM_HANDLER_COPY
+                ? kServiceCopy
+                : served == KM_HANDLER_GATHER
+                    ? kServiceGather
+                    : served == KM_HANDLER_REDUCE
+                        ? kServiceReduce
+                        : kServiceHost
+        );
+    }
+
+    // Makes `piece` the service overlay: when it was another, no slot holds it now.
+    __attribute__((noinline)) inline void service_take(
+        uint32_t control, uint32_t piece
+    ) {
+        volatile tt_l1_ptr uint32_t* wanted = overlay_entry(control, 0, piece);
+        volatile tt_l1_ptr uint32_t* entry = (
+            overlay_entry(control, kOverlayService, kOverlayPartReader)
+        );
+        if (entry[0] == wanted[0]) {
+            return;
+        }
+        entry[0] = wanted[0];
+        entry[1] = wanted[1];
+        const uint32_t slot = (
+            overlay_held_slot(control, kOverlayPartReader, kOverlayService)
+        );
+        if (slot != kOverlaySlotsMax) {
+            overlay_record(control, kOverlayPartReader, slot)[kOverlayHeld] = 0;
+        }
+        overlay_own_record(control)[kOverlayHeld] = 0;
+        volatile tt_l1_ptr uint32_t* epoch = overlay_epoch(control);
+        *epoch = (*epoch + 1) & kOverlayEpochMask;
+    }
+#endif
+
     // A PUSH, PULL or COPY: loads the service overlay unless a slot holds it, then
     // calls it with the command. A failed load gives up (recorded).
     template <typename Kernel>
     void serve(Kernel& reader, const km_command_t& command) {
+#if defined(KM_PAGE_LINKS)
+        service_take(reader.args().control, service_piece(command));
+#endif
         Overlay<Kernel> service(reader, kOverlayService);
         if (service.load()) {
             service.call(command);

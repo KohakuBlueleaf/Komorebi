@@ -856,8 +856,7 @@ word, a2 the row's DRAM address), hands every island's command before it waits f
 and returns the tensor once every island is done. No command can name the word before,
 and every page call reads the table after an L1 cache invalidate, so a kernel on any
 island sees the new row; a freed word keeps its row until a later tensor rewrites it.
-The service overlay's reader part grows by 384 B in island loads (40,896 to 41,280 B
-for example 26) and not at all on one card. Measured on two cards (2026-11-16): a
+The code of it is 384 B of the service overlay in island loads, none on one card. Measured on two cards (2026-11-16): a
 tensor made while a class's run lived took 3.7 to 6.9 ms to make (its parts, its
 writes and its row); the class then wrote 40 pages of it from each island into the
 other's part, and every page read back exact, again after it was freed and its word

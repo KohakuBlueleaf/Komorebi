@@ -380,7 +380,7 @@ beside the program's own overlays: a program declares nothing. A core's reader l
 on the first such command (`km::serve`) and holds it while no other reader overlay
 needs its slot. The load chooses where it goes and the L1 budget table says why (`slots:
 service (reader), ...`): its own slot, a record more than the reader's, as large as the
-service part (9,088 bytes on one card, 41,280 on an island of two cards), when the L1
+service part (9,088 bytes on one card, 22,144 on an island of two cards), when the L1
 left has the room beside the program's slots; else the reader slots, as large as the
 service part at least, when that holds more of the program's parts at once or leaves
 more L1 (as before this choice). A program's slots are sized to its own parts and
@@ -393,6 +393,17 @@ kernel only the load stays, about 3.7 KB less text in the ray tracer than with t
 code compiled in. Handlers 241 to 248 are the runtime's for this: the writer and the
 compute kernel skip them with one range check, so a later handler of the runtime in
 that range adds nothing to them.
+
+On joined islands (two cards, a card split) the service overlay is built in four
+**pieces**, and a slot holds one of them: the host's transfers and the entry commands
+(PUSH, PULL, ENTRY; about 7 KB), the copy (COPY, with what crosses islands), the gathers
+and broadcasts (GATHER), and the reduces (REDUCE, the largest, 22 KB). The first is what
+a program meets all the time; the other three are built for size (`-Os`). Their table
+entries are the row of number 0, which names no overlay, and `km::serve` puts the piece
+a command needs in the row of 63 (`km::service_take`): it is loaded when the last service
+command was of another piece. One part held all of it before, 49,984 bytes. On one card
+the four are together 9 KB and stay one part. Messages between islands are not in it: the
+link cores' own kernels carry them.
 
 On Wormhole the service overlay has a **writer part** too
 (`src/komorebi_native/kernels/program/service_writer.cpp`), as the writer's CPU
