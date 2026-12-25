@@ -18,6 +18,7 @@ from komorebi.errors import (
     KomorebiError,
 )
 from komorebi.session import process
+from komorebi.session.dispatch import left
 
 # The last bytes _output_seen writes into each pipe: the echo ends there, not at the
 # pipe's end, which a process the runtime starts (MPI's orted) keeps open for good
@@ -170,9 +171,12 @@ class OpenMixin:
             )
         process.card_ready([card])  # the driver's files: CardNotReady before tt-metal
         before = [opened for (opened,) in process._OPENED["alone"] if opened != card]
+        first = not process.opened_here(card)
         process.refuse_reopen("alone", [card])
         mock.choose_cluster()  # set before the native module loads (issue 64717)
         self._module = self._module or native.load_module(self.tree)
+        if first and left.take_back(card, self._module):
+            self._said(left.ended_said(card))
         if self._region is None:
             with mock.cluster_visible():  # program cache off
                 self.device = self._module.Device(self._worker_l1)
