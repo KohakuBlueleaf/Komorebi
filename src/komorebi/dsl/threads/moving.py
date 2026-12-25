@@ -361,8 +361,9 @@ class Moving:
             out += self.cases(lines, lines.cuts, "entry")
         out += [
             "            default:  // an answer: word 1 its thread's frame",
-            "                km_t.resume(in[1]);",
-            "                resume(km_t, entry, in + 2, km_args);",
+            "                if (km_t.answered(in)) {",
+            "                    resume(km_t, entry, in + 2, km_args);",
+            "                }",
         ]
         return [*out, "        }", "    }", "};"]
 

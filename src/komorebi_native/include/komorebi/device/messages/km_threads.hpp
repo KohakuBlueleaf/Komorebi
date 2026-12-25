@@ -275,6 +275,7 @@ namespace km {
     constexpr uint32_t kFrameHeld = 1;   // its thread runs
     constexpr uint32_t kFrameWaits = 2;  // for an answer or a value
     constexpr uint32_t kFrameReady = 3;  // the value is in it
+    constexpr uint32_t kFrameMeets = 4;  // for a value, its permit given back
 
     // A slot of a rank's box, where a value sent and the thread that waits for it meet:
     // the value's words, or the thread's rank and entry, then its frame.
@@ -321,12 +322,15 @@ namespace km {
     constexpr uint32_t kWantSend = 0;   // a thread here waits to emit a value
     constexpr uint32_t kWantStart = 1;  // threads wait to start or to go on
     constexpr uint32_t kWantNone = 2;
+    constexpr uint32_t kLacksUnits = 1;  // what its token goes round for, a bit each
+    constexpr uint32_t kLacksPermits = 2;
 
     // A rank's threads of one run. A message (a thread, a value, a token) takes a unit
     // where it is sent and leaves it where it ends; a token goes round for more.
     class Threads {
-        // Some rank can always send: each keeps a unit for its token, and the token of
-        // the lowest rank that waits to send takes every free unit it passes.
+        static constexpr uint32_t kPermitsAll = 1u << 20;  // no thread needs two units
+        // Some rank can always send: each keeps a unit for its token, and the threads
+        // that hold one are fewer than the units: each has a permit, half the quota.
 
     public:
         Threads(
@@ -401,12 +405,14 @@ namespace km {
         void end() {
             release();
             leave();
+            permits_++;
             memory_.status[kThreadsEnded]++;
         }
 
         // The thread ends with a value for the merge `entry` of rank `to`.
         void last(uint32_t to, uint32_t entry) {
             memory_.status[kThreadsEnded]++;
+            permits_++;
             go(to, entry);
         }
 
@@ -478,7 +484,27 @@ namespace km {
         void later(uint32_t entry, uint32_t thread) {
             park(kFrameReady, entry, thread);
             ready_++;
+            permits_++;
+            stalled_ = false;
             leave();
+        }
+
+        // Whether the thread the answer `in` is for goes on now. With no permit it is
+        // ready: more(), after every packet, starts it or sends the token for one.
+        bool answered(const volatile uint32_t* in) {
+            uint32_t* waiting = frame(in[1]);
+            if (waiting[kFrameState] == kFrameMeets) {
+                if (permits_ == 0) {
+                    copy(waiting + kFrameHead, in + 2, layout_.value_words);
+                    waiting[kFrameState] = kFrameReady;
+                    ready_++;
+                    leave();
+                    return false;
+                }
+                permits_--;
+            }
+            resume(in[1]);
+            return true;
         }
 
         // The thread of frame `number` goes on.
@@ -563,7 +589,8 @@ namespace km {
         // Thread `to`, its state in its frame, goes on as `entry` when that value is
         // here.
         KM_ONCE void wait(uint32_t pair, uint32_t to, uint32_t from, uint32_t entry) {
-            const uint32_t number = park(kFrameWaits, entry, to);
+            const uint32_t number = park(kFrameMeets, entry, to);
+            permits_++;
             if (home(pair / kThreadMethods, to) == rank()) {
                 uint32_t* words = store(kBoxWaits, pair, to, from);
                 words[0] = rank() | entry << 16;
@@ -602,19 +629,22 @@ namespace km {
             starts.count = at < layout_.spans[method].count ? count : 0;
             starts.framed = framed;
             units_ = most(units_, units);
+            const uint32_t quota = messages_.quota();  // the rest is the values'
+            permits_ = units_ == 1 ? kPermitsAll : quota / 2;
         }
 
         // Goes on with the threads whose value came, then starts new ones.
         template <typename Start, typename Resume>
         void more(Start start, Resume resume_at) {
-            for (bool moved = true; moved && free() >= units_;) {
+            for (bool moved = true; moved && may_go();) {
                 moved = false;
                 for (uint32_t n = 0; ready_ != 0 && n < layout_.frames; n++) {
-                    if (free() < units_) {
+                    if (!may_go()) {
                         break;
                     }
                     if (frame(n)[kFrameState] == kFrameReady) {
                         ready_--;
+                        permits_--;
                         resume(n);
                         fresh_ = moved = true;
                         resume_at(frame_[kFrameEntry], frame_ + kFrameHead);
@@ -622,12 +652,13 @@ namespace km {
                 }
                 for (uint32_t method = 0; method < kThreadMethods; method++) {
                     Starts& starts = starts_[method];
-                    while (may_start(starts) && free() >= units_) {
+                    while (may_start(starts) && may_go()) {
                         const uint32_t index = starts.next;
                         const uint32_t ranks = layout_.spans[method].count;
                         starts.next = (
                             starts.count - index > ranks ? index + ranks : starts.count
                         );
+                        permits_--;
                         fresh_ = moved = true;
                         start(method, index);
                     }
@@ -639,30 +670,40 @@ namespace km {
         }
 
         // A token at a rank it passes. The most pressing want, then the lowest rank,
-        // gets all the units the others have free: one of them can always go on.
+        // gets all that the others have free of what it lacks: permits, then units.
         void token(const volatile uint32_t* in) {
-            const uint32_t owner = in[1];
-            uint32_t units = in[2];
+            const uint32_t owner = in[1], wanted = in[3], mine = want();
+            uint32_t units = in[2], permits = in[4];
             if (owner == rank()) {
                 asked_ = false;
+                permits_ += permits;
                 for (units++; units != 0; units--) {  // its own unit too
                     messages_.consume();
                 }
                 return;
             }
-            const uint32_t wanted = in[3], mine = want();
-            if (units == 0) {
-                if (mine == kWantNone) {
-                    units = (free() + 1) / 2;
-                } else if (wanted < mine || (wanted == mine && owner < rank())) {
-                    units = free();
+            const bool half = mine == kWantNone;
+            const bool first = wanted < mine || (wanted == mine && owner < rank());
+            if ((in[5] & kLacksPermits) != 0 && permits == 0 && (half || first)) {
+                permits = half ? (permits_ + 1) / 2 : permits_;
+                permits_ -= permits;
+            }
+            // Units are of no use to a rank with no permit, nor to a token with none.
+            const bool may = (in[5] & kLacksPermits) == 0 || permits != 0;
+            bool found = may && (in[5] & kLacksUnits) == 0;
+            if (may && !found) {
+                if (half || first || (wanted == mine && permits_ == 0)) {
+                    units = half ? (free() + 1) / 2 : free();
+                    messages_.take(units);
                 }
-                messages_.take(units);
+                found = units != 0;
             }
             out_[1] = owner;
             out_[2] = units;
             out_[3] = wanted;
-            messages_.forward(units != 0 ? owner : after(), out_, layout_.token);
+            out_[4] = permits;
+            out_[5] = in[5];
+            messages_.forward(found ? owner : after(), out_, layout_.token);
         }
 
         // Pack's CPU has worked since `started`.
@@ -804,6 +845,11 @@ namespace km {
             );
         }
 
+        // Whether a thread may start, or go on from its frame.
+        bool may_go() const {
+            return permits_ != 0 && free() >= units_;
+        }
+
         // Units free: the quota less a started thread's own and the token's.
         uint32_t free() const {
             const uint32_t kept = fresh_ + !asked_;
@@ -825,10 +871,15 @@ namespace km {
             if (asked_ || messages_.count() == 1) {
                 return;
             }
-            asked_ = true;
             out_[1] = rank();
             out_[2] = 0;
             out_[3] = want();
+            out_[4] = 0;
+            out_[5] = (
+                (free() < units_ || stalled_ ? kLacksUnits : 0) |
+                (permits_ == 0 && !stalled_ ? kLacksPermits : 0)
+            );
+            asked_ = true;
             messages_.send_or_give_up(after(), out_, layout_.token);
         }
 
@@ -843,6 +894,7 @@ namespace km {
         bool asked_ = false;    // the token is on its way
         bool stalled_ = false;  // a thread goes round this rank for want of a unit
         uint32_t units_ = 1;    // a thread needs to go on
+        uint32_t permits_ = 0;  // threads that may start here, or go on from a frame
         uint32_t asker_ = 0;    // who gets the answer being made: its rank, its entry
         Starts starts_[kThreadMethods];
         uint32_t out_[kThreadMessageWords] = {};
