@@ -599,19 +599,20 @@ class Function:
             for name in poked(node.statement) if not node.role else ():
                 poking.setdefault(name, node.statement)
         shared = {}  # a name -> the names of its array
+        joined = []  # the lines that made two names one: (line, name, the other)
         for node in self.nodes:
             if isinstance(node.statement, SIMPLE):
                 for name, value in given(node.statement):
                     if node.word is None:
-                        self.shares(node.statement, name, value, shared)
+                        self.shares(node.statement, name, value, shared, joined)
         for name, statement in poking.items():
             local = self.locals.get(name)
             if local is not None:
-                self.may_poke(statement, local, shared)
+                self.may_poke(statement, local, joined)
         for node in self.nodes:
             self.stores(node)
 
-    def shares(self, s, name, value, shared):
+    def shares(self, s, name, value, shared, joined):
         """Notes what `name = value` makes one array of, or refuses it."""
         kind = self.typing.of(value)
         local = self.locals[name]
@@ -634,6 +635,7 @@ class Function:
         elif source is not None and value.id not in self.taken():
             both = shared.get(name, {name}) | shared.get(value.id, {value.id})
             shared.update(dict.fromkeys(both, both))
+            joined.append((s, name, value.id))
             for each in both:
                 self.locals[each].copied |= local.copied | source.copied
         elif many or not made(value):
@@ -653,7 +655,7 @@ class Function:
             return "use one name for it"
         return f"write {name} = {kind.name}({text}), which copies it"
 
-    def may_poke(self, s, local, shared):
+    def may_poke(self, s, local, joined):
         """Refuses `row[k] = v` where Python would change another array with it."""
         name, line = local.name, ast.unparse(s)
         if local.place:
@@ -669,7 +671,15 @@ class Function:
                 f"work on a copy, mine = {local.type.name}({name}), and return it "
                 f"beside the value: -> tuple[{', '.join(parts)}], return value, mine",
             )
-        others = sorted(shared.get(name, {name}) - {name})
+        for other, taker, giver in joined:
+            if name in (taker, giver):
+                both = giver if name == taker else taker
+                self.refuse(
+                    s,
+                    f"{name} and {both} are one array in Python, by line "
+                    f"{other.lineno}, and this line would change both",
+                    self.copy_of(taker, local.type, giver) + ", on that line",
+                )
         if local.copied:
             home, place = next(iter(local.copied.items()))
             self.refuse(
@@ -677,13 +687,6 @@ class Function:
                 f"{name} is {place} in Python, and this line would change it there",
                 self.copy_of(name, local.type, place)
                 + f", at its own line, or set {place} itself",
-            )
-        if others:
-            self.refuse(
-                s,
-                f"{name} and {others[0]} are one array in Python, and this line would "
-                "change both",
-                self.copy_of(name, local.type, others[0]) + ", where it gets it",
             )
 
     def read_only(self, s, name):
@@ -764,3 +767,14 @@ class Function:
                     f"give {name} a value before the if or the loop that sets it",
                 )
             queue += [] if name in node.defs else node.next
+
+
+def ways_on(node):
+    """Every node the thread may come to after `node`."""
+    seen, queue = set(), list(node.next)
+    while queue:
+        after = queue.pop()
+        if after not in seen:
+            seen.add(after)
+            queue += after.next
+    return seen

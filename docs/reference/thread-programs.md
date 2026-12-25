@@ -51,6 +51,8 @@ others are the same for every thread.
 
 A word stands on a line of its own. A `wait` or an `ask` gives a value with a type
 (`value: km.fp32 = km.ask(...)`), or adds to a name that has one (`total += km.wait(...)`).
+A method that is asked works on what it is given and on `km.Everywhere` states, not on a
+home, which may live on another core: the thread goes there, reads it and passes the value.
 
 ## Where state lives
 
@@ -249,8 +251,10 @@ a report but are not lowered yet. A class has one batch method.
 
 A thread at a `wait` or an `ask` keeps its state in a **frame** of its core's L1, with its
 held objects, which are never copied; its core goes on with other threads. A thread that
-waits, asks or holds an object starts when a frame is free; one that comes to a core by a
-`go` and waits there must find one, or the run ends saying so. More frames fill a core's
+waits, asks or holds an object starts when a frame is free. One that comes to a core by a
+`go` and finds none goes round that core until an answer frees one, which costs time when
+many come: give more `frames`. In a class with a `wait`, which may stand for ever, the run
+ends instead and says so. More frames fill a core's
 time ([self-play](../../examples/35_threads/README.md#measured): 38 % busy with one game
 a core, 88 % with eight) and cost L1: every core sets aside `frames` times the largest
 frame, a held object's fields included, whether it runs such a thread or not. A held

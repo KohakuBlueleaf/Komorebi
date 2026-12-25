@@ -424,6 +424,11 @@ namespace km {
             fresh_ = false;
         }
 
+        // Whether the thread has a frame, or one is free.
+        bool room() const {
+            return frame_ != nullptr || held_ < layout_.frames;
+        }
+
         // The thread's frame, taken if it has none: its state's words (`held()`: its
         // held objects'). None free: the fault of `site`.
         KM_ONCE uint32_t* hold(uint32_t site) {

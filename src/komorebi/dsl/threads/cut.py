@@ -23,6 +23,7 @@ from komorebi.dsl.threads.graph import (
     Local,
     changed,
     names,
+    ways_on,
     word_of,
 )
 from komorebi.dsl.threads.moving import Moving, lowers
@@ -295,7 +296,8 @@ class Thread(Function):
                 and place_key(other.word.name, other.word.index)
                 == place_key(name, index)
             ]
-            why = f"{text} is read where the thread does not stand"
+            does = "read" if isinstance(item.ctx, ast.Load) else "set"
+            why = f"{text} is {does} where the thread does not stand"
             if there:
                 why += f": it went to {', '.join(there)}"
             elif went:
@@ -489,17 +491,6 @@ class Thread(Function):
                 return after.line
             queue += [] if name in after.defs else after.next
         return node.line
-
-
-def ways_on(node):
-    """Every node the thread may come to after `node`."""
-    seen, queue = set(), list(node.next)
-    while queue:
-        after = queue.pop()
-        if after not in seen:
-            seen.add(after)
-            queue += after.next
-    return seen
 
 
 def place_key(name, index):

@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from komorebi.dsl.front.names import spelling
 from komorebi.dsl.threads.batch import Batch, Runtime
 from komorebi.dsl.threads.front import MERGES, Merge, Object, Several, Tiles
+from komorebi.dsl.threads.graph import ways_on
 from komorebi.dsl.threads.lines import Lines, Unit, Value, cxx, state_cxx
 from komorebi.errors import ProgramError
 
@@ -71,6 +72,11 @@ class Moving:
         self.asked = {}  # a method -> (its questions' number, its Lines)
         self.batch = None  # (its questions' number, its Batch), a km.batch method
         self.pairs = {}  # (to, from), two thread methods -> (the type sent, its line)
+        self.waits = any(
+            node.word is not None and node.word.kind == "wait"
+            for thread in threads.values()
+            for node in thread.nodes
+        )
         self.threads = [
             ThreadLines(thread, self, number)
             for number, thread in enumerate(threads.values(), 1)
@@ -653,6 +659,25 @@ class ThreadLines(Lines):
             f"{cxx(word.result)} = {text};",
         ]
 
+    def comes_again(self, node):
+        """The way back to an ask for a thread that came by a go and finds no frame: it
+        goes round its core until an answer frees one. None: it has one, its state is
+        too long for a message, or a thread of the class waits, maybe for ever."""
+        came = any(
+            other.word is not None
+            and other.word.kind == "go"
+            and node in ways_on(other)
+            for other in self.f.nodes
+        )
+        state = self.f.kept(node, node.before)
+        if self.held or not came or self.program.waits:
+            return None
+        if self.places(state, HEADER_WORDS)[1] > MESSAGE_WORDS:
+            return None
+        number = self.entry(node, self.cuts)
+        self.enter(number, state)
+        return number
+
     def word_ask(self, node, word):
         """The question: here when the method is asked at this rank, else a message, and
         the thread waits in its frame."""
@@ -660,6 +685,7 @@ class ThreadLines(Lines):
             self, node.statement, word.name
         )
         state = self.f.kept(node, node.after - {word.result})
+        again = self.comes_again(node)
         number = self.entry(node, self.resumes)
         to = self.temporary()
         index = self.word(word.index, "an index")
@@ -684,6 +710,13 @@ class ThreadLines(Lines):
         else:
             self.put("{")
         self.depth += 1
+        if again is not None:
+            self.put("if (!km_t.room()) {")
+            self.depth += 1
+            self.put_state(node, self.f.kept(node, node.before), "km_t.rank()")
+            self.put(f"km_t.go(km_t.rank(), {again});")
+            self.put("return;")
+            self.closed()
         self.keep_state(node, state)
         places, at = [], QUESTION_WORDS
         for name, kind in given:
