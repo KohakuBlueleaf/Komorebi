@@ -11,6 +11,7 @@ from typing import Any
 
 from komorebi import abi
 from komorebi.device import chips, extents, kernel_buffer, mock, native, remembered
+from komorebi.device.channel import CHUNK_DEFAULT
 from komorebi.errors import (
     KernelSizeError,
     KomorebiError,
@@ -826,8 +827,9 @@ class LoadMixin:
                     if self.island is not None:
                         graph, here = self.island
                         thread_run.island = here | len(graph.islands) << 16
-                    if backend.transfer is not None:
-                        thread_run.buffer = backend.transfer.address
+                    transfer = backend.transfer  # its copies are cut for full chunks
+                    if transfer is not None and transfer.chunk >= CHUNK_DEFAULT:
+                        thread_run.buffer = transfer.address
                     if plan is not None:
                         thread_run.ports = thread_module.Ports(
                             backend.control_addr,

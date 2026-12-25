@@ -969,7 +969,9 @@ other island's dispatcher; a page command and a line on that CPU run in turn.
   other island, counted at port `port` (default 7) of core `counted`.
   `session.wait_pages(island, core, pages, port=None)` queues a bounded wait for a
   count. Both return handles of the islands' own runs.
-- A page CPU passes pages through its chunk of the run's transfer buffer: on two cards
+- Link cores that run the runtime's own kernels have chunks of their own, up to 512 KiB a
+  CPU of the L1 no rank's program takes there, in a load of one program and of several.
+- Else a page CPU passes pages through its chunk of the run's transfer buffer: on two cards
   the session asks for a chunk of 64 KiB (`LINK_CHUNK`) where a core has room for two
   of them in half of what its program leaves, else the 16 KiB default. A 64 KiB chunk
   holds 15 slots of 4 KiB pages. A CPU's share of 32 pages or more is read in groups:

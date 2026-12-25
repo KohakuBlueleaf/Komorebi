@@ -747,6 +747,12 @@ of a tensor whose pages do not fit that buffer is refused with both sizes
 A load reserves that buffer: two chunks of the largest page among the DRAM tensors the
 session has made, when those take at most half of what a core has left after its
 buffers (a run with overlays, or whose groups switch program, keeps 16 KiB chunks). A
+session whose L1 is scarce sets `session.transfer_chunk` before the load, to fewer bytes
+(a multiple of 64): on a p150a chunks of 4 KiB moved 4 KiB to 128 MiB of 2 and 4 KiB pages
+as fast as chunks of 16 KiB, with 16 cores. Its threads have no `kmx_fetch` and
+`kmx_store`, whose chunks are 16 KiB (`KMX_BAD`), and a load over islands whose link
+cores have no L1 left for chunks of their own is refused: they would pass pages through
+this buffer. A
 tensor with larger pages made after the load, or a page too large for the L1 or for
 the region's data, is read through the device API.
 A write while a run is loaded of a DRAM page wider than the run's chunk goes in
