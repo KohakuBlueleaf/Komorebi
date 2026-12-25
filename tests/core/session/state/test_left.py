@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 
-from komorebi.session import left, process
+from komorebi.session import process
+from komorebi.session.dispatch import left
 
 
 def test_a_card_a_live_process_holds_is_never_touched(monkeypatch):

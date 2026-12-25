@@ -17,7 +17,8 @@ from komorebi.errors import (
     ChannelError,
     KomorebiError,
 )
-from komorebi.session import left, process
+from komorebi.session import process
+from komorebi.session.dispatch import left
 
 # The last bytes _output_seen writes into each pipe: the echo ends there, not at the
 # pipe's end, which a process the runtime starts (MPI's orted) keeps open for good

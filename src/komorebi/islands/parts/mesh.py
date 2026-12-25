@@ -16,8 +16,8 @@ from komorebi.errors import (
 )
 from komorebi.islands import graph as islands
 from komorebi.session import dispatch, process
-from komorebi.session import left as left_module
 from komorebi.session import session as session_module
+from komorebi.session.dispatch import left as left_module
 
 # The transfer chunk a session over two cards asks for: a page CPU passes pages through
 # it, one L1 slot a read in flight (15 slots of 4 KiB); with no room: the default.
