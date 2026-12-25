@@ -281,6 +281,7 @@ class OpenMixin:
             self.log(f"host channel not used ({where}): reads go through the device")
             self._channel_said = True
             return
+        channel_module.keep_from_children(address)
         self.channel = channel_module.view(address, self._region)
         channel_module.words_view(
             self.channel, self._region, abi.headers()["KM_CORES_MAX"]
