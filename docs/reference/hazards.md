@@ -194,6 +194,11 @@ of 10^6 forwards ended with reason 32 (`lost`).
 
 **The rule.** A program counts acknowledgements and never reads a returned value, as the
 runtime's ports and group completion do.
+A program that must read one knows a lost one by this: the atomic is acknowledged
+(`flushed(kFlushAtomics)`) and the value has not come. It then goes by the count itself, so
+that one core too many acts and none too few. The completion of an ordered program does so
+(`km::left_last`) and counts those it met in word 0 of the control block: about one in
+10^7 answers with calls packed on two cards (2026-12-26).
 
 **The guard.** For a dynamic run, a switch: the tails live on counter tiles, the last
 cores of the run's group (`counters`, 2 by default, 1 to 4), which only answer. A lost
@@ -295,7 +300,7 @@ that reads what the earlier one writes, above all) is submitted with `exclusive=
 or after the earlier one's event, or both are calls of one chain (its marks order them).
 A program made with `ordered=True` settles the order alone: every core takes the
 commands of its groups in the order they were given. It does not settle the overlap: the
-program itself waits for the cores whose pages it reads.
+program itself waits for the cores whose pages it reads (`km::wait_left`).
 
 **The guard.** The flag is the guard, and it has a cost: the dispatcher submits an
 exclusive command only when no command in flight overlaps it (a command reported done

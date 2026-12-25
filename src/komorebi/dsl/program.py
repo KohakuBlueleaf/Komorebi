@@ -232,6 +232,7 @@ def make(
     defines=None,
     handlers=None,
     broadcast_wait=False,
+    ordered=False,
     guard=True,
     chain=False,
     chain_stamps=False,
@@ -268,6 +269,7 @@ def make_at(
     defines=None,
     handlers=None,
     broadcast_wait=False,
+    ordered=False,
     guard=True,
     chain=False,
     chain_stamps=False,
@@ -278,8 +280,7 @@ def make_at(
 ):
     """Compiles the class, its buffers shared the way `step` says (compile.shared):
     `tensors` an example of each tensor parameter, `plan` sizes by name; `session` or
-    `l1`; `rect`, `nocs`, `defines`, `handlers`, `broadcast_wait`, `guard`, `chain`,
-    `chain_stamps`, `form`, `beside`, `out_of_line` as a Program's make takes them."""
+    `l1`; the others as a Program's make takes them."""
     cls = type(self)
     thread_words = class_thread.words_given(tensors)
     thread_tensors = class_thread.tensors_given(tensors)
@@ -359,7 +360,7 @@ def make_at(
         "plan": plan, "tensors": tensors, "constants": values, "sets": sets,
         "session": session, "l1": l1, "trace": trace, "depth": depth, "rect": rect,
         "nocs": nocs, "defines": defines, "broadcast_wait": broadcast_wait,
-        "guard": guard, "out_of_line": out_of_line,
+        "ordered": ordered, "guard": guard, "out_of_line": out_of_line,
     }  # fmt: skip
     padded = padded_rings(compiled)  # not km.merge's: its compile shares no pair
     if padded:  # read pairs handlers of other blocks share (km_core.hpp ring_pad)
@@ -474,6 +475,7 @@ def make_at(
         depth=depth,
         handlers=built.folder / header_name(compiled),
         broadcast_wait=broadcast_wait,
+        ordered=ordered,
         guard=guard,
         port_handlers=self.port_handlers,  # the init would set it back to none
     )

@@ -4,7 +4,9 @@
 
 #include <stdint.h>
 
+#include "km_command.hpp"
 #include "km_core.hpp"
+#include "km_ordered.hpp"
 
 namespace km {
 
@@ -42,15 +44,16 @@ namespace km {
     }
 
 #if KM_ORDERED
-    // An ordered run: whether this core leaves the command last of `count`. Each adds
-    // one at the first core and is told how many came before: none waits for another.
+    // An ordered run: whether this core has to say that all `count` have left: each adds
+    // one at the first core and is told how many came before, so none waits.
     inline bool left_last(
         const Core& core, uint64_t counter, uint32_t count, bool& last
     ) {
+        constexpr uint32_t kNone = 0xFFFFFFFFu;
         const uint32_t control = core.args().control;
-        volatile tt_l1_ptr uint32_t* before = out_slot(control, kOutAck);
-        before[0] = 0xFFFFFFFFu;  // the atomic's answer not yet in
-        invalidate_l1_cache();    // the store lands before the answer can
+        volatile tt_l1_ptr uint32_t* before = out_slot(control, kOutHello);
+        before[0] = kNone;
+        invalidate_l1_cache();  // the store lands before the answer can
         noc_fast_atomic_increment<noc_mode, true>(
             noc_index,
             write_at_cmd_buf,
@@ -60,33 +63,28 @@ namespace km {
             31,
             false,
             false,
-            control + KM_CONTROL_OUT + 16 * kOutAck
+            control + KM_CONTROL_OUT + 16 * kOutHello
         );
         atomic_return_reset(noc_index, write_at_cmd_buf);
-        const uint32_t code = core.poll_at(
-            kWhereComplete,
-            [&] {
-                invalidate_l1_cache();
-                return before[0] != 0xFFFFFFFFu;
-            },
-            core.args().wait_limit
-        );
-        if (code != kGaveNone) {
-            core.gave_up(
-                kStWriter,
-                code,
-                kWhereComplete,
-                core.running_slot(),
-                core.running_sequence()
-            );
+        if (!core.flushed(kFlushAtomics, kStWriter)) {
             return false;
         }
-        last = before[0] == count - 1;
-        if (last) {
-            before[0] = 0;
-            small_write<kOutAck, 4>(control, counter, 0);
-            return core.flushed(kFlushWrites, kStWriter);
+        const uint32_t from = wall();
+        while (before[0] == kNone && wall() - from < 1024) {
+            invalidate_l1_cache();
         }
+        if (before[0] != kNone) {
+            last = before[0] == count - 1;
+            return true;
+        }
+        // The add has landed and its answer is lost (hazards.md): the count itself. All
+        // are in: the last may not know it either, and to say it twice does no harm.
+        noc_async_read(counter, control + KM_CONTROL_OUT + 16 * kOutHello, 16);
+        if (!core.flushed(kFlushReads, kStWriter)) {
+            return false;
+        }
+        last = before[0] == count;
+        add_sat(core.control(KM_CONTROL_RESERVED), 1);
         return true;
     }
 #endif
@@ -118,11 +116,14 @@ namespace km {
             return false;
         }
         const uint64_t left = core.core_noc(part.first, arguments.control + counter);
+        core.control(KM_CONTROL_BOUND)[kPlaceLeft] = command.sequence;
         bool last = false;
         if (!left_last(core, left, part.count, last)) {
             return false;
         }
-        if (last && !acknowledge(core, command, result)) {
+        if (
+            last && (!tell_left(core, command) || !acknowledge(core, command, result))
+        ) {
             return false;
         }
 #else

@@ -167,7 +167,6 @@ typedef struct {
     uint64_t full, busy;                 /* bit k: slot k */
     uint32_t sequence;                   /* last sequence number submitted */
     uint32_t ordered, apart; /* args ordered; its last number of a line no core sees */
-    uint64_t slot_left;      /* bit k: slot k's last command was given up (ordered) */
     uint32_t exited;         /* an EXIT command was submitted */
     uint32_t slot_sequence[KM_RING_SLOTS]; /* last sequence: the ack word once free */
     uint32_t slot_request[KM_RING_SLOTS];

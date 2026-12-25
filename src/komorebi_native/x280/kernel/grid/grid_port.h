@@ -61,17 +61,29 @@ static inline uint32_t sequence_apart(kmd_t* dispatcher) {
     return *last;
 }
 
-/* The count of the cores that left a command given up in `slot`, zero again. */
-KMD_COLD __attribute__((noinline)) void grid_store_left(
-    kmd_t* dispatcher, uint32_t slot
+/* A command given up in an ordered run, its cores out of it: every core's word that all
+ * have left it (km_ordered.hpp), which its own cores did not tell. */
+KMD_COLD __attribute__((noinline)) void grid_tell_left(
+    kmd_t* dispatcher, uint32_t slot, uint32_t sequence
 ) {
+    x280_fence_ow();
+    for (uint32_t panel = 0; panel < dispatcher->panels; panel++) {
+        *(volatile uint32_t*)(
+            dispatcher->control[panel] + KM_CONTROL_DONE + 16u * slot + 12u
+        ) = sequence;
+    }
+    x280_fence_ow();
+}
+
+/* An ordered run: the count of the cores that have left the command in `slot`, zero for
+ * the next one there (km_completion.hpp), before its line. */
+static inline void grid_store_left(kmd_t* dispatcher, uint32_t slot) {
     for (uint32_t panel = 0; panel < dispatcher->panels; panel++) {
         *(volatile uint32_t*)(
             dispatcher->control[panel] + KM_CONTROL_DONE + 16u * slot
         ) = 0u;
     }
     x280_fence_ow();
-    dispatcher->slot_left &= ~(1ull << slot);
 }
 
 /* Stores the ring bound into every core's control block through each panel, the lines'

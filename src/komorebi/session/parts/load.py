@@ -934,6 +934,10 @@ class LoadMixin:
             raise RuntimeError("a run is loaded: stop it first")
         if not isinstance(program, Program) or program.form() == "program":
             raise ValueError("a card split into islands loads one Program")
+        if program.ordered:
+            raise ProgramError(
+                f"{program.name}: ordered=True is not served on a card split in islands"
+            )
         if (
             program.threads
             or program.x280_ports

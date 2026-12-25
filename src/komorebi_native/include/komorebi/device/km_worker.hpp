@@ -319,6 +319,7 @@ namespace km {
                 control(KM_CONTROL_DONE)[slot_index * 4] = 0;
                 control(KM_CONTROL_DONE)[slot_index * 4 + kDoneCompute] = 0;
                 control(KM_CONTROL_DONE)[slot_index * 4 + kDoneReader] = 0;
+                control(KM_CONTROL_DONE)[slot_index * 4 + kDoneAll] = 0;
             }
             for (uint32_t word = 0; word < kStateWords; word++) {
                 state()[word] = 0;
@@ -346,6 +347,10 @@ namespace km {
             control(KM_CONTROL_LIVE)[kLvTraceCap] = trace_.base() ? arguments.trace_cap
                                                                   : 0;
             *control(KM_CONTROL_STOP) = 0;
+            control(KM_CONTROL_RESERVED)[0] = 0;
+            for (uint32_t word = 1; word < 4; word++) {
+                control(KM_CONTROL_BOUND)[word] = 0;
+            }
             *control(KM_CONTROL_BOUND) = arguments.depth;  // the dispatcher's from here
             for (
                 uint32_t word = 0; word < KM_BROADCASTS * KM_BROADCAST_BYTES / 4; word++
@@ -477,7 +482,11 @@ namespace km {
                     break;
                 }
 #if KM_ORDERED
+                const uint32_t from = next_;
                 const Pass found = look(ring, next_, arguments.depth, rank, link);
+                if (next_ != from) {
+                    control(KM_CONTROL_BOUND)[kPlacePassed] = next_ - 1;
+                }
 #else
                 const uint32_t bound = *control(KM_CONTROL_BOUND);
                 const uint32_t slots = scanned(bound);
@@ -497,6 +506,8 @@ namespace km {
                         last[found.pick] = found.pick_sequence;
 #if KM_ORDERED
                         next_ = sequence_after(found.pick_sequence);
+                        control(KM_CONTROL_BOUND)[kPlaceTaken] = found.pick_sequence;
+                        control(KM_CONTROL_BOUND)[kPlacePassed] = found.pick_sequence;
 #else
                         waiting_.head = (waiting_.head + 1) & (KM_RING_DEPTH_MAX - 1);
                         waiting_.count--;  // the list's first: the pick
@@ -653,6 +664,9 @@ namespace km {
                     break;
                 }
                 begin(command);
+#if KM_ORDERED
+                control(KM_CONTROL_BOUND)[kPlaceLeft] = command.sequence - 1;
+#endif
                 result_ = 0;
                 const bool report = (
                     pages(command)
@@ -672,7 +686,11 @@ namespace km {
                     trace_.timestamp(command.sequence, kTraceSent);
                 } else if (given_up(command)) {  // no report: the counts it got go
                     add_sat(control(KM_CONTROL_LIVE) + kLvGivenUp, 1);
+#if KM_ORDERED  // the dispatcher tells the others, once every core is out
+                    control(KM_CONTROL_BOUND)[kPlaceLeft] = command.sequence;
+#else
                     control(KM_CONTROL_DONE + slot(command) * 16)[0] = 0;
+#endif
                 }
                 add_sat(state() + kStCompleted, 1);
                 finish(command, kStWriter);

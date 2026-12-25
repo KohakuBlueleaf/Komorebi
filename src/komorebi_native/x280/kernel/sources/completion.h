@@ -365,7 +365,7 @@ KMD_HOT void command_submit(
     if (KMD_EXPECT(slot >= dispatcher->bound, 0)) {
         bound_raise(dispatcher, slot, now);
     }
-    if (dispatcher->slot_left & (1ull << slot)) { /* what its cores had counted */
+    if (dispatcher->ordered) {
         grid_store_left(dispatcher, slot);
     }
     grid_store_command(dispatcher, slot, line);

@@ -425,7 +425,7 @@ KM_STATIC_ASSERT(
 
 /* Control block in L1: the same address on every core. Offsets in bytes. The command
    ring is last, so the words the kernels use most sit at small offsets. */
-#define KM_CONTROL_RESERVED 0x000u /* reserved, 16 bytes */
+#define KM_CONTROL_RESERVED 0x000u /* 16 bytes; ordered: word 0, answers lost */
 /* nonzero: every wait gives up */
 #define KM_CONTROL_STOP (KM_CONTROL_RESERVED + 0x10u)
 /* ring slots a pass scans (the reader sets the depth at start; the X280 dispatcher may

@@ -243,6 +243,13 @@ acknowledges. A result word is that last core's. Command n lies in ring slot n m
 depth, so that a core looks for its next command in one place (`km::look`): a slot is not
 used again before the command in it is done, and a busy core misses none.
 
+That last core first writes the command's number to the first core of every grid row.
+`km::wait_left(core, sequence)` (`km_ordered.hpp`), called by a mover, reads it there until
+every core has left command `sequence`: what they wrote in it is in memory, and what they
+read may be overwritten. So a command can be given while those it depends on still run, and
+its own cores wait. Wait only for commands before one's own; then the oldest can always go
+on. A command that was given up counts as left once all its cores are out of it.
+
 ### Start-up arguments
 
 Reader and writer: runtime arguments 0 to `kArgs - 1` (19 words, `km::Args`), then
