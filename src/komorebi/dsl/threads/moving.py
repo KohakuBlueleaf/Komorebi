@@ -570,8 +570,8 @@ class ThreadLines(Lines):
         to = self.temporary()
         self.opened(
             f"const uint32_t {to} = {state_cxx(word.name)}.owner"
-            f"({self.index_of(node, word)}, km_t.rank());",
-            f"if ({to} != km_t.rank()) {{",
+            f"({self.index_of(node, word)}, km_rank);",
+            f"if ({to} != km_rank) {{",
         )
         self.depth += 1
         self.put_state(node, state, to)
@@ -598,8 +598,8 @@ class ThreadLines(Lines):
         self.opened(
             f"const uint32_t {at} = {self.index_of(node, word)};",
             taken(kind, value, given),
-            f"const uint32_t {to} = {state_cxx(word.name)}.owner({at}, km_t.rank());",
-            f"if ({to} == km_t.rank()) {{",
+            f"const uint32_t {to} = {state_cxx(word.name)}.owner({at}, km_rank);",
+            f"if ({to} == km_rank) {{",
             f"    merge_{word.name}({at}, {value});",
         )
         self.given_away(last, to, merge, (at, value))
@@ -635,7 +635,7 @@ class ThreadLines(Lines):
             self.keep_state(node, state)
             self.put(f"km_t.later({number}, {self.own_index()});")
         else:
-            self.put_state(node, state, "km_t.rank()")
+            self.put_state(node, state, "km_rank")
             self.put(f"km_t.again({number});")
         self.put("return;")
         self.closed()
@@ -698,7 +698,7 @@ class ThreadLines(Lines):
             self.put(taken(kind, given[-1][0], text))
         if local is not None:
             answer = f"{local}({', '.join(name for name, _ in given)})"
-            self.put(f"if ({to} == km_t.rank()) {{")
+            self.put(f"if ({to} == km_rank) {{")
             if word.result is not None:
                 kind = self.f.locals[word.result].type
                 answer = self.fit(
@@ -713,8 +713,8 @@ class ThreadLines(Lines):
         if again is not None:
             self.put("if (!km_t.room()) {")
             self.depth += 1
-            self.put_state(node, self.f.kept(node, node.before), "km_t.rank()")
-            self.put(f"km_t.go(km_t.rank(), {again});")
+            self.put_state(node, self.f.kept(node, node.before), "km_rank")
+            self.put(f"km_t.go(km_rank, {again});")
             self.put("return;")
             self.closed()
         self.keep_state(node, state)
@@ -741,7 +741,7 @@ class ThreadLines(Lines):
             f"const uint32_t {at} = {self.word(word.index, 'an index')};",
             taken(kind, value, given),
             f"const uint32_t {to} = home_{word.name}({at});",
-            f"if ({to} == km_t.rank()) {{",
+            f"if ({to} == km_rank) {{",
             f"    km_t.deliver({pair}, {at}, {self.own_index()}, {value});",
         )
         words = (f"km_t.numbered({pair}, {to})", at, self.own_index(), value)
@@ -787,6 +787,7 @@ class ThreadLines(Lines):
             "    const volatile uint32_t* km_in,",
             "    const uint32_t* km_args",
             ") {",
+            "    [[maybe_unused]] const uint32_t km_rank = km_t.rank();  // read once",
             *self.locals_(self.held),
         ]
         for at, argument in enumerate(shared, 1):
