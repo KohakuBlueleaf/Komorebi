@@ -3,6 +3,9 @@
 #include <stdint.h>
 
 #include "api/dataflow/dataflow_api.h"
+#if defined(KM_LINKS)
+#include "komorebi/device/links/km_link.hpp"
+#endif
 #include "komorebi/device/km_worker.hpp"
 
 #if !defined(KM_LINK_SERVICES)

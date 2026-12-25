@@ -115,6 +115,17 @@ namespace km {
 #endif
     }
 
+    // A counted write's header again, to where it goes, for another payload and `add`.
+    inline void link_counted_again(LinkHeaderAt header, uint32_t add, uint32_t bytes) {
+#if defined(KM_WIRE)
+        (void)bytes;
+        header->add = add;
+#else
+        header->command_fields.unicast_seminc_fused.val = add;
+        header->payload_size_bytes = bytes;
+#endif
+    }
+
 #if !defined(KM_WIRE)
     // Pages a packet carries to as many addresses (a scatter write), at most; a counted
     // packet at most kCountedPages (the fabric's fused scatter and increment).

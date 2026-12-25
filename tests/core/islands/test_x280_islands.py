@@ -43,7 +43,7 @@ def plan(islands=2, ranks=238):
     planned = LinkPlanMixin.__new__(LinkPlanMixin)
     planned.graph = SimpleNamespace(islands=list(range(islands)), ranks=ranks)
     planned.log = lambda line: None
-    planned._regions, planned.message_links, planned.split = [], False, 1
+    planned._blocks, planned.split = 0, 1
     planned.links, planned.sessions = 1, (None,) * islands
     planned.link_cores = ()  # none: no X280 rank's send reaches another island
     return planned

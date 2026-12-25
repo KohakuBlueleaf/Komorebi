@@ -2,7 +2,6 @@
 
 import copy
 import dataclasses
-import secrets
 import time
 from collections.abc import Callable
 from typing import Any
@@ -23,10 +22,7 @@ from komorebi.program.description import Program
 from komorebi.session import sizes
 from komorebi.session import state as device_state
 
-# The message service on link core 0 (km_link.hpp): LinkArgs words, the region's
-# sizes (words, outbox, inbox, sending packet, reports and two passes of lines).
-LINK_ARGS = 14
-LINK_OUTBOX_AT, LINK_PREFIX, LINK_PACKET_BYTES = 0x190, 16, 4352
+LINK_PACKET_BYTES = 4352  # tt-metal's default packet: the least a session takes
 ISLANDS_MAX = 16  # km_abi.h's KM_ISLANDS_MAX: a load of more islands defines its own
 ROUND_ISLANDS_MAX = 64  # a dispatcher's round answers, a bit an island (waves.h)
 # The X280 dispatcher's wave (waves.h): a packet to every other island in one turn, into
@@ -34,26 +30,24 @@ ROUND_ISLANDS_MAX = 64  # a dispatcher's round answers, a bit an island (waves.h
 X280_WAVE_ISLANDS_MAX = 17
 
 
-def link_tail(count):
-    """The message region's tail (km_link.hpp): lines, a report an island, 3 lines."""
-    return 0x20 + 2 * 16 * 256 + 16 * max(count, ISLANDS_MAX) + 3 * 16
-
-
-LINK_OUTBOX, LINK_INBOX = 128, 4  # entries; packets
-LINK_NONE = 0xFFFFFFFF  # no link core (km_link.hpp kLinkNone)
 # A link core's L1 for deliveries (km_deliver.hpp), shared by the source islands
 DELIVER_ROOM = 64 << 10
-# Less than this: a dynamic program's messages on link 0's service alone.
-KERNEL_BYTES_SERVICES = 160 * 1024
 CROSS_PAGE = 64  # bytes of a link CPU's row of what crossed, as COUNTS writes it
 X280_FLAT = 0xFFF0  # km_abi.h KM_X280_FLAT(0): X280 rank r's flat rank over islands
 
 
-def _with_link(program, words, services=1):
-    """A copy of `program` whose reader and writer take `words` (or a core's
-    `words(core)`) after their own arguments (as many on both), built with KM_LINKS
-    (and KM_MESSAGE_SERVICES for more than one message service a side)."""
-    words_of = words if callable(words) else (lambda core: words)
+def _blocks_bytes(ranks):
+    """A link CPU's region for the blocks of `ranks` ranks (link_region_bytes): where
+    its blocks begin, and its bytes."""
+    h = program_module.blocks_header()
+    slots = h["kBlockSlots"] * ranks
+    begin = h["kLinkHeaders"] + (slots + 2) * h["kLinkHeaderBytes"]
+    return begin, begin + slots * h["kBlockBytes"]
+
+
+def _with_blocks(program, words):
+    """A copy of `program` whose reader and writer take `words` (BlocksArgs) after
+    their own arguments (as many on both), built with KM_LINKS."""
     own = program.core_args(0)
     after = len(own[0])
     if len(own[1]) != after:
@@ -69,14 +63,11 @@ def _with_link(program, words, services=1):
                 f"{program.name}: core {core}'s reader and writer arguments are not "
                 f"{after} each"
             )
-        mine = words_of(core)
-        return [*reader, *mine], [*writer, *mine], compute
+        return [*reader, *words], [*writer, *words], compute
 
     linked = copy.copy(program)
     linked.args = args
     linked.defines = {**program.defines, "KM_LINKS": 1, "KM_LINK_ARGS_AFTER": after}
-    if services > 1:
-        linked.defines["KM_MESSAGE_SERVICES"] = services
     return linked
 
 
@@ -231,8 +222,7 @@ class LinkPlanMixin:
     # the state of the session's other parts this one reads or sets, owned there
     arch: str  # IslandSession
     log: Callable  # IslandSession
-    message_links: bool  # IslandSession
-    _regions: list  # MeshMixin
+    _blocks: int  # MeshMixin
     channels: tuple  # MeshMixin
     graph: Any  # MeshMixin
     kernel_bytes: int | None  # MeshMixin
@@ -245,7 +235,7 @@ class LinkPlanMixin:
     def _apart(self, programs):
         """Whether the link cores of a load of `programs` (programs or plans) run their
         own kernels (session._link_kernels): the link area then lives on them
-        alone, at their circular buffers' base."""
+        alone, at their circular buffers' base, and after it their blocks (_linked)."""
         held = [
             each
             for one in programs
@@ -254,7 +244,9 @@ class LinkPlanMixin:
             )
         ]
         return self.split == 1 and all(
-            isinstance(one, Program) and one.messages is None for one in held
+            isinstance(one, Program)
+            and (one.messages is None or "KM_LINKS" in one.defines)
+            for one in held
         )
 
     def _check_links(self, runs, plans):
@@ -273,6 +265,13 @@ class LinkPlanMixin:
                 f"({sorted(seen)}), and a put across the link lands at its sender's "
                 "addresses: the session prepares every island alike, so this is a "
                 "defect of the framework, not of the program; report these values"
+            )
+        slots = sorted({run.backend.slots.address for run in runs if self._blocks})
+        if len(slots) > 1:
+            raise KomorebiError(
+                f"the islands' message slots differ ({slots}), and a rank's lines land "
+                "at its partner's address across: make every L1 tensor on the session "
+                "(shard_grid=), which places it on every island at one address"
             )
         controls = sorted({run.backend.control.address for run in runs})
         if len(controls) != 1:
@@ -402,66 +401,13 @@ class LinkPlanMixin:
                 raise KomorebiError(f"the put batches' landing: {wrong}")
         return landings
 
-    def _link_words(self, island, message_bytes, token):
-        """LinkArgs of island `island`'s cores: its link core 0, the far one's; over
-        more than two islands link cores 1 and 2's far ones, and island 0's link core
-        0 (the island reports' end); between two cards with links over two, link core
-        1's far one; the services and the second region's stride."""
-
-        def at(there, core):  # x | y << 16
-            noc = self.noc_of(there, core)
-            return (noc & 0xFF) | (noc >> 8) << 16
-
-        far, _, core = self.pair(island, 0)
-        place = at(far, core)
-        fars = [LINK_NONE, LINK_NONE]
-        root = LINK_NONE
-        if len(self.graph.islands) > 2:
-            for k in range(1, len(self.link_cores[island])):
-                there, _, core = self.pair(island, k)
-                fars[k - 1] = at(there, core)
-            root = at(0, self.link_cores[0][0])
-        elif self.message_services() > 2:
-            there, _, core = self.pair(island, 1)
-            fars[0] = at(there, core)
-        words = [
-            self.link_cores[island][0],
-            self._regions[island].address,
-            LINK_OUTBOX,
-            LINK_INBOX,
-            LINK_PACKET_BYTES // (LINK_PREFIX + message_bytes),
-            island,
-            place,
-            self._regions[far].address,
-            token,
-            *fars,
-            root,
-            self.message_services(),
-            getattr(self, "_stride", 0),
-        ]
-        assert len(words) == LINK_ARGS
-        return words
-
     def _linked(self, programs):
-        """The dynamic programs with the message service's arguments after their own
-        reader and writer arguments and KM_LINKS defined: a region on every core of
-        each island, link core 0's NoC place across, one token for both hellos."""
-        for region in {id(region): region for region in self._regions}.values():
-            region.free()
-        self._regions = []
+        """The dynamic programs as they cross: with hold_links in blocks on every link
+        (km_blocks.hpp, _blocks the bytes a link CPU keeps), else as deliveries."""
+        self._blocks = 0
         dynamic = [one.messages for one in programs if one.messages is not None]
         if not dynamic:
             return programs
-        if (
-            self.message_links
-            and self.message_services() == 1
-            and self.links > 1
-            and self.split == 1
-        ):
-            self.log(
-                f"messages on link 0 alone: a service a link takes kernel_bytes >= "
-                f"{KERNEL_BYTES_SERVICES} (this session's: {self.kernel_bytes})"
-            )
         held = {messages.hold_links for messages in dynamic}
         if any(messages.x280_ranks for messages in dynamic):
             if True in held:
@@ -476,7 +422,7 @@ class LinkPlanMixin:
                 )
         if held == {True} and (self.split > 1 or len(self.graph.islands) > 2):
             raise ValueError(
-                "hold_links=True (the message service, every rank) runs between two "
+                "hold_links=True (messages in blocks, every rank) runs between two "
                 "cards only: this session has "
                 f"{'a split card' if self.split > 1 else 'more than two islands'}"
             )
@@ -484,58 +430,51 @@ class LinkPlanMixin:
             raise ValueError("the dynamic programs of a load differ in hold_links")
         if held == {False}:  # deliveries by the link service (km_deliver.hpp)
             return [self._delivered(one, island) for island, one in enumerate(programs)]
-        entry = LINK_PREFIX + max(messages.message_bytes for messages in dynamic)
-        for messages in dynamic:  # a message and its body cross in one packet
-            one = LINK_PREFIX + messages.message_bytes
-            most = (LINK_PACKET_BYTES // one - 1) * one // 64 * 64
-            if messages.body_bytes > most:
-                raise ValueError(
-                    f"body_bytes {messages.body_bytes} over a link: at most {most} "
-                    f"bytes, a message of {messages.message_bytes} bytes and its body "
-                    f"cross in one packet of {LINK_PACKET_BYTES} bytes"
-                )
-        size = (
-            LINK_OUTBOX_AT + LINK_OUTBOX * entry + (LINK_INBOX + 1) * LINK_PACKET_BYTES
-        ) + link_tail(len(self.graph.islands))
-        self._stride = (size + 63) // 64 * 64 if self.message_services() > 1 else 0
-        # a split card: one region, every island's at one address; a second CPU's
-        # services: a second region after the first
-        for session in self.sessions[: 1 if self.split > 1 else None]:
-            columns, rows = session.grid
-            self._regions.append(
-                session.empty(
-                    (
-                        columns * rows,
-                        (size + 63) // 64 * 16 * (2 if self._stride else 1),
-                    ),
-                    "uint32",
-                    shard_grid=session.grid,
-                )
+        if any(messages.body_bytes for messages in dynamic):
+            raise ValueError(
+                "bodies with hold_links=True are not done yet: deliveries "
+                "(hold_links=False, the default) take them"
             )
-        token = secrets.randbits(31) | 1
-        if self.split > 1:
-            self._regions *= self.split
-            (one,) = programs
-            if one.messages is None:
-                return programs
-            words = [
-                self._link_words(island, one.messages.message_bytes, token)
-                for island in range(self.split)
-            ]
-            island_of = {
-                core: island
-                for island, part in enumerate(self.graph.islands)
-                for core in part.cores
-            }
-            return [_with_link(one, lambda core: words[island_of[core]])]
+        counts = [self.graph.count(island) for island in range(2)]
+        if counts[0] != counts[1]:
+            raise ValueError(
+                f"hold_links=True: islands of {counts[0]} and {counts[1]} ranks, and "
+                "each rank's lines are handed on by the rank at its place across"
+            )
+        ranks = counts[0] - min(messages.counters for messages in dynamic)
+        self._blocks = _blocks_bytes(-(-ranks // self.links))[1]
+        self._blocks = -(-self._blocks // 64) * 64
         out = []
         for island, one in enumerate(programs):
-            if one.messages is None:
-                out.append(one)
-                continue
-            words = self._link_words(island, one.messages.message_bytes, token)
-            out.append(_with_link(one, words, self.message_services()))
+            if one.messages is not None:
+                area = self.sessions[island].l1_bytes - self.sessions[island].l1()[1]
+                region = area + abi.headers()["KM_LINK_AREA_BYTES"]
+                words = [self.link_cores[island][0], region, self._blocks, self.links]
+                one = _with_blocks(one, words)
+            out.append(one)
         return out
+
+    def _block_words(self, island):
+        """The words of island `island`'s link cores after their link area: a region a
+        CPU, zeros but the far link core's place and its ranks' partners'."""
+        h = program_module.blocks_header()
+        far = 1 - island
+
+        def place(there, core):  # x | y << 16
+            noc = self.noc_of(there, core)
+            return (noc & 0xFF) | (noc >> 8) << 16
+
+        cores = []
+        for k in range(len(self.link_cores[island])):
+            words = np.zeros((self.per, self._blocks // 4), np.uint32)
+            for cpu in range(self.per):
+                link = k * self.per + cpu
+                words[cpu, h["kLinkPeer"] // 4] = place(far, self.pair(island, k)[2])
+                partners = range(link, self.graph.count(far), self.links)
+                at = h["kLinkFar"] // 4
+                words[cpu, at : at + len(partners)] = [place(far, c) for c in partners]
+            cores.append(words.reshape(-1).tolist())
+        return cores
 
     def _links(self, programs=None):
         """Each island's LinkPlan (two islands, or a split card), else None each: link
@@ -555,16 +494,7 @@ class LinkPlanMixin:
         self._counts_puts = []  # the same with each put block (crossings(puts=True))
         self._quiet_links = []  # the clear's rows of the words that count lines (QUIET)
         self._quiet_ranks = {}  # and each card's rows of its ranks' own put words
-        # the page CPUs (links 1 on when a pair has more): every link when no message
-        # service holds link 0, else links 1 on (link 0 alone)
-        cpus = self.links if not self._regions else max(self.links - 1, 1)
-        if cpus < self.links and self.per == 1:  # km_pages.hpp's page_lead
-            raise ValueError(
-                f"message services on link 0 beside {self.links - 1} page links: on "
-                f"{self.arch}, one link a link core, link core 0 would hold no page "
-                "link, and the lead page CPU, which confirms the put queue's lines, is "
-                "link core 0's"
-            )
+        cpus = self.links  # the page CPUs: every link
         landings = self._landings(h)
         self._coll_gen = {}  # a card's collectives' generation pages (session: tensor)
         self._tree_landing = self._tree_landing_of(programs)
@@ -648,9 +578,13 @@ class LinkPlanMixin:
                 words[h["KM_PUT_CPUS"] // 4] = cpus
                 words[h["KM_PUT_LANDING"] // 4] = _address(landings[far])
                 words[h["KM_PUT_LANDED"] // 4] = _address(landings[island])
+                cores = self.link_cores[island]
+                blocks = [[]] * len(cores)
+                if self._blocks:
+                    blocks = self._block_words(island)
                 plans[-1].apart = (
-                    [(c % columns, c // columns) for c in self.link_cores[island]],
-                    words.tolist(),
+                    [(c % columns, c // columns) for c in cores],
+                    [words.tolist() + block for block in blocks],
                 )
             for k, link_core in enumerate(self.link_cores[island]):
                 there, _, peer = self.pair(island, k)
@@ -975,16 +909,6 @@ class LinkPlanMixin:
         self.run._served(
             h["KM_HANDLER_ENTRY"], [words] * len(self.graph.islands), timeout
         )
-
-    def message_services(self):
-        """The message services an island runs: between two cards with
-        message_links and a kernel buffer of KERNEL_BYTES_SERVICES or more, one a link
-        (a rank's messages take link rank % links); else 1 (link core 0's)."""
-        if self.split > 1 or len(self.sessions) != 2 or not self.message_links:
-            return 1
-        if (self.kernel_bytes or 0) < KERNEL_BYTES_SERVICES:
-            return 1
-        return max(1, self.links)
 
     def noc_of(self, island, core):
         """x | y << 8: the NoC place of local core `core` of `island` (core table)."""

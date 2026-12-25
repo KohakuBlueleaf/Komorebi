@@ -304,7 +304,7 @@ namespace km {
         }
 
         bool started() const {
-            return group().pages != 0;
+            return (group().pages | group().handed) != 0;
         }
 
         // No group is on its way or open.
@@ -351,8 +351,8 @@ namespace km {
             );
         }
 
-        // The outgoing pages `places` from `base` on, `bodies` with a body put before,
-        // into core `to`'s next `count` slots. The first is this turn's page.
+        // The lines `places` from `base` on, `bodies` with a body put before, into core
+        // `to`'s next `count` slots; `handed`: how many of them another card sent.
         template <typename CoreType>
         void lines(
             const CoreType& core,
@@ -360,7 +360,8 @@ namespace km {
             uint32_t base,
             const uint8_t* places,
             uint32_t count,
-            uint32_t bodies = 0
+            uint32_t bodies = 0,
+            uint32_t handed = 0
         ) {
             id(1 + head_ % kSlotsGroups);
             for (uint32_t line = 0; line < count;) {
@@ -382,7 +383,19 @@ namespace km {
             open.to[open.receivers] = to;
             open.count[open.receivers++] = sent_[to];
             open.lines += count;
-            page(bodies);
+            took(bodies, handed);
+            if (open.lines >= kSlotsGroupLines) {
+                close();
+            }
+        }
+
+        // `count` outgoing pages, the first this turn's, written since join() for the
+        // other card.
+        void crossed(uint32_t count) {
+            Group& open = group();
+            open.crossed += count;
+            open.lines += count;
+            page();
             if (open.lines >= kSlotsGroupLines) {
                 close();
             }
@@ -406,7 +419,8 @@ namespace km {
             uint32_t mark,
             uint64_t bell,
             uint32_t lines,
-            uint32_t bodies
+            uint32_t bodies,
+            uint32_t handed = 0
         ) {
             Group& open = group();
             open.source = source;
@@ -414,7 +428,7 @@ namespace km {
             open.mark = mark;
             open.bell = bell;
             open.queued = lines;
-            page(bodies);
+            took(bodies, handed);
             close();
         }
 
@@ -435,8 +449,8 @@ namespace km {
             }
         }
 
-        // Tells the receivers of every group that has landed, oldest first. `done` gets
-        // the pages (messages) and bodies that are free.
+        // Tells the receivers of every group that has landed, oldest first; done(free
+        // pages, bodies, lines that crossed, lines handed on).
         template <typename CoreType, typename Done>
         void settle(const CoreType& core, Done done) {
             while (tail_ != head_ && landed(1 + tail_ % kSlotsGroups)) {
@@ -465,7 +479,7 @@ namespace km {
                     join();
                 }
                 pages_ -= group.pages;
-                done(group.pages, group.bodies);
+                done(group.pages, group.bodies, group.crossed, group.handed);
                 const bool full = !open();
                 tail_++;
                 if (full) {
@@ -487,10 +501,20 @@ namespace km {
     private:
         struct Group {
             uint8_t pages = 0, lines = 0, receivers = 0, queued = 0, bodies = 0;
+            uint8_t crossed = 0, handed = 0;  // lines put for, and come from, a card
             uint8_t to[kSlotsGroupLines] = {}, count[kSlotsGroupLines] = {};
             uint32_t source = 0, mark = 0;
             uint64_t commit = 0, bell = 0;
         };
+
+        // What a group's lines are: this turn's page, or lines handed on.
+        void took(uint32_t bodies, uint32_t handed) {
+            if (handed != 0) {
+                group().handed += handed;
+            } else {
+                page(bodies);
+            }
+        }
 
         uint32_t stages() const {  // from the area's base
             return area_.stages() - area_.base;

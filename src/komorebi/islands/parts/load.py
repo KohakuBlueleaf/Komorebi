@@ -20,7 +20,6 @@ from komorebi.islands import run as island_run
 from komorebi.islands.parts.link_plan import (
     CROSS_PAGE,
     ISLANDS_MAX,
-    KERNEL_BYTES_SERVICES,
     ROUND_ISLANDS_MAX,
     X280_WAVE_ISLANDS_MAX,
 )
@@ -109,8 +108,7 @@ class LoadMixin:
     arch: str  # IslandSession
     dispatcher: str  # IslandSession
     log: Callable  # IslandSession
-    message_links: bool  # IslandSession
-    _regions: list  # MeshMixin
+    _blocks: int  # MeshMixin
     card_dram: bool  # MeshMixin
     cards: tuple  # MeshMixin
     graph: Any  # MeshMixin
@@ -434,7 +432,7 @@ class LoadMixin:
         self.run = island_run.IslandRun(
             self.graph,
             runs,
-            linked=bool(self._regions),
+            linked=self._blocks != 0,
             counts=self._crossings if self.links else None,
         )
         self.run.session = self  # its chains see card_dram (one tensor, no gather)
@@ -557,7 +555,7 @@ class LoadMixin:
         hosts = [getattr(run, "host", None) for run in runs]
         if any(host is None for host in hosts):
             return None
-        host = island_run.IslandRun(self.graph, hosts, linked=bool(self._regions))
+        host = island_run.IslandRun(self.graph, hosts, linked=self._blocks != 0)
         host.session = self
         return host
 
@@ -590,8 +588,7 @@ class LoadMixin:
 
     def _remembered(self, expect):
         """The kernel buffer this session opens at: the size remembered for the script
-        (or `expect`, a made Program) with headroom, else KERNEL_BYTES; a message
-        service a link keeps KERNEL_BYTES_SERVICES (message_services)."""
+        (or `expect`, a made Program) with headroom, else KERNEL_BYTES."""
         shape = remembered.chip_shape(
             f"islands {len(self.cards)} cards x {self.split}", self.arch
         )
@@ -599,8 +596,6 @@ class LoadMixin:
             self.log, expect, shape, default=f"{KERNEL_BYTES:,} B", room=True
         )
         size = self._memory.opened or KERNEL_BYTES
-        if self.message_links:
-            size = max(size, KERNEL_BYTES_SERVICES)
         return min(size, sizes.kernel_buffer_max(self.arch))
 
     def load(self, program, *args, **options):
@@ -723,7 +718,7 @@ class LoadMixin:
         self.run = island_run.IslandRun(
             self.graph,
             runs,
-            linked=bool(self._regions),
+            linked=self._blocks != 0,
             counts=self._crossings if self.links else None,
         )
         self.run.session = self

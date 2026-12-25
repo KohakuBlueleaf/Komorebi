@@ -19,7 +19,6 @@ class TableMixin:
     # its state the constructor sets (komorebi.islands.session)
     tensor_cache: int | bool | None
     # the state of the session's other parts this one reads or sets, owned there
-    _regions: list  # MeshMixin
     links: int  # MeshMixin
     run: Any  # MeshMixin
     sessions: tuple  # MeshMixin
@@ -66,7 +65,7 @@ class TableMixin:
         """What island `island`'s session keeps in the L1 of every core, at the top
         (the load's L1 budget counts it): [(row name, bytes)] of the tensors it holds
         now: its own words, its link area when the link cores do not hold
-        them alone, its tensor table, its message service's region."""
+        them alone, its tensor table."""
         held = dict(getattr(self, "_held", [{}] * (island + 1))[island])
         form = (
             f"tensor table, cached ({self._cache_k()} rows a RISC)"
@@ -74,7 +73,6 @@ class TableMixin:
             else f"tensor table, flat ({self._table_size} entries)"
         )
         held[form] = self._tables[island : island + 1]
-        held["message region"] = self._regions[island : island + 1]
         rows = []
         for name, tensors in held.items():
             size = sum(t.aligned_page_bytes for t in tensors if not t.freed)

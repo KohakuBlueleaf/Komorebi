@@ -204,7 +204,7 @@ def test_before_the_first_load_the_held_rows_are_those_the_load_keeps():
     the load makes (own words, island table, tensor table) are counted already, and
     a card session counts no page bounds list (the load's table bounds the pages)."""
     made = two_islands(tensors=32)
-    made.graph, made._regions = SimpleNamespace(islands=[0, 1]), []
+    made.graph, made._blocks = SimpleNamespace(islands=[0, 1]), 0
     before = made._held_l1(0)
     sizes = {
         "own words": H["KM_OWN_ALL_BYTES"],
@@ -231,7 +231,7 @@ def test_a_split_card_counts_before_its_first_load_what_that_load_makes():
     none, as l1_taken counts the tensors made."""
     made = IslandSession([0], islands=3, tensors=32)
     made.sessions = (None, None, None)  # entries of 64 B
-    made.graph, made._regions = SimpleNamespace(islands=[0, 1, 2]), []
+    made.graph, made._blocks = SimpleNamespace(islands=[0, 1, 2]), 0
     at = " (made at the first load)"
     sizes = {
         "own words": H["KM_OWN_ALL_BYTES"],

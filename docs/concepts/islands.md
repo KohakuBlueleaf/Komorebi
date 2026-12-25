@@ -311,51 +311,34 @@ change. By default a message to another island's rank is a delivery by the link
 service: the writer hands it to its link core, which pushes it to the far
 island's link core, which writes it into the rank's queue; any group runs, and pages
 cross the same links meanwhile ([islands](../reference/islands.md#the-run)). A program
-declared with `hold_links=True`, between two cards, takes the faster old path below
-instead: its RUN is every rank and the links are its own while it runs. The
-writer flush puts a message for another island into the outbox of its link; beside the
-RUN the session starts the message service on the CPU that holds link 0, over the
-connection it opened at load. With `message_links=True` (opt-in: one run of three of example 05's 10^6 forwards over four links stalled at 81 % of its visits, cause not found yet) every
-link has a service, and a rank's messages take link `rank % links`, so one rank's stay
-in order. A service sends its outbox across, many messages to a packet (at most
-4352 bytes) and one count a packet, and issues what landed from the far island to its
-ranks. A message's body crosses in its message's packet, right after it (at most 4,224
-bytes for 64-byte messages), and is written into the rank's body page before the
-message: example 23 takes 3.001 µs a hop with the message alone, 6.109 µs with a 4 KiB
-body (one service; four: 2.990 and 6.056). Every wait is bounded and the link has credits, so a full far
-inbox holds the sender. The run ends when both islands are quiet: link 0's service decides for its
-island over the run's cores and the other services' state lines, sends its island's
-quiet report across, and the dispatcher's quiet test counts link core 0's line (sent:
-messages issued again here; consumed: messages sent across, every link's). Link 0's
-service calls its island quiet once two passes alike find every core idle and every
-other service empty in this run, with every service's counts balanced; both islands
-quiet with the sums sent across one way equal to those issued the other, nothing is in
-flight on any link.
+declared with `hold_links=True`, between two cards, sends its messages across in blocks
+instead: its RUN is every rank, and the links are its own while it runs.
 
-[05_forward](../../examples/05_forward/README.md) runs this on two Blackhole p150a cards,
-one link: 16 messages of 4 forwards over 234 message ranks of 238, exact against its
-replay, 27 of the 64 forwards across. 10^6 forwards (`hold_links=True`): 302.0 ms
-with one service (one link; by deliveries 1,531.5 ms), 80.1 to 80.4 ms with four (`message_links=True`, every link about 62,500
-messages each way); one card: 11.77 ms. Measured before the service moved onto the link
-cores (a link core of its own as a rank, one link,
-[link_service](../../experiments/islands/link_service/README.md)): 6.5 µs a crossing for a single
-message, 4.7 µs in a run of 1000 round trips; about 4.7 million 64-byte messages a second
-each way when messages wait to be batched, 0.6 million a packet a message.
+Every rank has a partner, the rank at the same place on the other card. A rank's writer
+puts its lines for the other card, whatever their ranks there, into an open block of
+2 KiB that lies on its link core, in one of the rank's two slots. The block leaves when it
+is full, when the writer has nothing more to send, or after 128 further lines of the
+writer. The link's CPU sends it as one packet into the partner's L1, from where it lies,
+and never looks inside. The partner's writer hands each line on to its rank by the path of
+a message on one card, then gives the slot back; that credit crosses the link the other
+way. A rank uses link `rank % links`, every link with a CPU of its own.
 
-While a run holding the links is served, its links' CPUs serve nothing else: a
-dispatcher's command line or a page waits until the run ends.
+A writer hands on what came in before it sends its own, and handing on never waits for a
+link, so two full cards cannot wait for each other. The run is quiet when every link has
+begun it, both cards' ranks are idle in two passes alike, and the lines each card put
+into blocks are the lines the other handed on. Until then the links' CPUs serve nothing
+else: a dispatcher's command line or a page across waits until the run ends.
 
-Over more than two islands the end of a run is decided once for the whole run, not a
-pair at a time. Every link core serves its link. Each island's link core 0 checks its
-island quiet (the run's cores idle, every link core empty, the counts balanced) and
-reports {quiet, received across, sent across, round} toward island 0, which holds the
-group's first rank, forwarded like any line. When two successive rounds show every
-island quiet and the sum sent across equal to the sum received across, with the same
-counts, island 0 sends the verdict to every link core, and each island's link core 0
-shows its line idle; each dispatcher then ends its part. Every wait is bounded. Example
-05 on card 0 as three and four islands in a line ran exact against its replay, each
-link's messages equal to the replayed crossings (56 and 75); island 0's part took 179.4
-µs (the median of 12 runs) and 216.9 µs, against 146.6 µs over two islands.
+What it costs, plainly: two cards give twice the memory, and speed only where the placement keeps messages
+local. On two Blackhole p150a
+cards with four links (232 message ranks, 64-byte messages, 2026-12-25) forwards to random
+ranks, half of them across, run at 380 million a second, against 322 million on one card:
+1.2 times. A single message takes about 5 µs over a crossing and 2.4 µs within a card.
+With one link the same forwards run at 298 million a second, less than one card.
+
+[05_forward](../../examples/05_forward/README.md) runs this, exact against its replay:
+10^6 forwards take 2.80 ms over four links and 8.2 ms over one, against 1,531.5 ms by
+deliveries.
 
 ## Acting by island
 
@@ -427,7 +410,7 @@ The far link core needs nothing.
 
 - **Over a link:** X280 ranks on a split card or more than one link away (between two
   cards they run, across one link); with `hold_links=True` a dynamic run's RUN
-  takes every rank of two cards (by default its messages are delivered over any group).
+  takes every rank of two cards, without bodies or X280 ranks (by default its messages are delivered over any group).
   Between two cards a kernel's ask and put use every page CPU of
   every link; over more than two islands an ask is forwarded (queued on by the lead page
   CPU of each island between), and so are a command's page writes, ring puts and

@@ -113,7 +113,7 @@ options are those of `komorebi.program.Dynamic`:
 | `full_packets` | False | True: while compute works, its next packet stays open and is handed over when it is full, or when compute has none; for handlers that work on a packet together (a class with `batch=` sets it) |
 | `fetch_pages` | 0 | L1 slots for the pages handlers ask for ([A page from DRAM](#a-page-from-dram)), 1 to 32; 0: none, and the kernels have no code for them |
 | `fetch_bytes` | 4096 | the bytes of a slot: a multiple of 64 to 16384 |
-| `hold_links` | False | across islands: False, a message to another island's rank is a delivery by the link service (any group, the links shared with pages); True, between two cards only, a RUN of every rank holds the links and the message service carries its messages, pages across waiting meanwhile (example 05's 10^6 forwards: 307.4 ms against 1,531.5 ms by deliveries; [islands](islands.md#the-run)) |
+| `hold_links` | False | across islands: False, a message to another island's rank is a delivery by the link service (any group, the links shared with pages); True, between two cards only, a RUN of every rank holds the links and its messages cross in blocks, pages across waiting meanwhile; no `body_bytes`, no `x280_ranks` (example 05's 10^6 forwards: 2.80 ms over four links, 8.2 over one, against 1,531.5 ms by deliveries). Two cards give twice the memory, and speed only where the placement keeps messages local: random targets run 1.2 times as fast as on one card ([islands](islands.md#the-run)) |
 | `stamps` | False | a measurement: each core's reader and writer add up the cycles of each step of a message ([What a queued hop costs](#what-a-queued-hop-costs)) |
 
 The launcher rejects, before any device opens:

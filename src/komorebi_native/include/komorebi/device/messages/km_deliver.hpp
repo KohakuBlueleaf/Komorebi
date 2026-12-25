@@ -72,6 +72,8 @@ namespace km {
     // Where a writer's messages for another island's ranks go: a delivery line each, in
     // that rank's queue when it returns. The run's id, from this island's entry.
     struct DeliverOut {
+        static const bool kCrosses = false;
+
         uint32_t id = 0;
 
         bool takes(uint32_t destination) const {

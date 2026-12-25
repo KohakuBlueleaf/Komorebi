@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 #if defined(KM_LINKS)
-#include "../links/km_link.hpp"
+#include "km_blocks.hpp"
 #elif defined(KM_DELIVER)
 #include "km_deliver.hpp"
 #endif
@@ -17,20 +17,13 @@
 
 namespace km {
 
-    // The reader's start, before READY (nobody sends yet): its queue, its fetches' area
-    // and a link core's region (KM_LINKS) zeroed. False: a write stalled.
+    // The reader's start, before READY (nobody sends yet): its queue and its fetches'
+    // area zeroed. False: a write stalled.
     template <typename ReaderType>
     inline bool messages_open(ReaderType& reader) {
         const bool filled = messages_zero_fill(reader);
 #if defined(KM_MESSAGES_FETCH) && defined(COMPILE_FOR_BRISC)
         FetchReads::clear();
-#endif
-#if defined(KM_LINKS)
-        const LinkArgs link = link_args(reader);
-        // each link core (its connection is opened after this)
-        if (link_core(islands_at(reader.args().control), reader.args().me)) {
-            link_zero(link, messages_args(reader).message_bytes);
-        }
 #endif
         return filled;
     }
@@ -48,12 +41,12 @@ namespace km {
 #endif
     }
 
-    // The writer's part of a RUN: this core's messages (another island's: KM_LINKS by
-    // link core 0, KM_DELIVER by the link service). True: the run ended.
+    // The writer's part of a RUN: this core's messages (another card's: KM_LINKS in
+    // blocks, KM_DELIVER by the link service). True: the run ended.
     template <typename WriterType>
     inline bool messages_give(WriterType& writer, const km_command_t& command) {
 #if defined(KM_LINKS)
-        return messages_writer(writer, command, LinkOut(writer));
+        return messages_writer(writer, command, Blocks(writer, command));
 #elif defined(KM_DELIVER)
         return messages_writer(writer, command, DeliverOut());
 #else
