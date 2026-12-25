@@ -94,6 +94,18 @@ def _hook_exit(log=None):
     _SIGTERM_HOOKED.append(True)
 
 
+def _forked():
+    """A forked child (a DataLoader's worker): the sessions are its parent's, which a
+    signal to the child must not stop; a SIGTERM ends it as without Komorebi."""
+    _LIVE.clear()
+    _SIGTERM_HOOKED.clear()
+    if signal.getsignal(signal.SIGTERM) is _on_sigterm:
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+
+
+os.register_at_fork(after_in_child=_forked)
+
+
 def _command(pid):
     """A process's command line, shortened, or "?"."""
     try:
