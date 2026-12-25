@@ -116,6 +116,7 @@ void kernel_main() {
     out[1] = static_cast<uint32_t>(static_cast<int32_t>(x));
     alone(1, scalar::Library());
     alone(2, scalar::Newton());
+    alone(5, scalar::Exact());
     each(
         3,
         [&](uint32_t* frames, uint32_t* at) {

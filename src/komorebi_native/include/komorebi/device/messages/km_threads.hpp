@@ -7,16 +7,9 @@
 #include <tuple>
 
 #include "komorebi/device/core/km_bits.hpp"
+#include "komorebi/device/core/km_float.hpp"
 
-// One copy in the kernel, wherever it is called: a core's kernel buffer is small.
-#define KM_ONCE __attribute__((noinline))
-
-// Where math.sqrt, exp and log note an error, which nobody reads. The C library's own
-// brings its whole state along, 1.7 KB, more than a compute CPU has.
-extern "C" __attribute__((weak)) int* __errno() {
-    static int noted;
-    return &noted;
-}
+KM_FLOATS_BEGIN
 
 namespace km {
 
@@ -87,31 +80,6 @@ namespace km {
 
     inline uint32_t right(uint32_t a, uint32_t by) {
         return by < 32 ? a >> by : 0;
-    }
-
-    // int(x): toward zero, a negative one as its word mod 2^32.
-    inline uint32_t whole(float x) {
-        return (
-            x < 0.0f
-                ? static_cast<uint32_t>(static_cast<int32_t>(x))
-                : static_cast<uint32_t>(x)
-        );
-    }
-
-    inline float magnitude(float x) {
-        return x < 0.0f ? -x : x;
-    }
-
-    inline float floor_of(float x) {
-        if (!(magnitude(x) < 8388608.0f)) {  // 2^23: a whole number already
-            return x;
-        }
-        const float toward_zero = static_cast<float>(static_cast<int32_t>(x));
-        return toward_zero > x ? toward_zero - 1.0f : toward_zero;
-    }
-
-    inline float remainder(float a, float b) {
-        return a - floor_of(a / b) * b;
     }
 
     // min(a, b) and max(a, b): the first of two equals.
@@ -968,3 +936,5 @@ namespace km {
     };
 
 }  // namespace km
+
+KM_FLOATS_END

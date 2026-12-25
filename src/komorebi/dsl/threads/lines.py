@@ -5,6 +5,7 @@ the card can see (an index out of range, a division by zero) stops the run at it
 
 import ast
 import inspect
+import math
 import operator
 from dataclasses import dataclass
 
@@ -442,11 +443,11 @@ class Lines:
         if isinstance(op, ast.Div) or F32 in (left.kind, right.kind):
             a, b = (self.fit(value, F32, node) for value in (left, right))
             if isinstance(op, ast.Div):
-                return Value(f"({a} / {b})", F32)
+                return self.quotient(a, b, right.number)
             if type(op) in WRAPPING:
                 return Value(f"({a} {WRAPPING[type(op)]} {b})", F32)
             if isinstance(op, ast.FloorDiv):
-                return Value(f"km::floor_of({a} / {b})", F32)
+                return Value(f"km::floored({a}, {b})", F32)
             if isinstance(op, ast.Mod):
                 return Value(f"km::remainder({a}, {b})", F32)
             self.refuse(
@@ -469,6 +470,14 @@ class Lines:
             call = "left" if isinstance(op, ast.LShift) else "right"
             return Value(f"km::{call}({a}, {b})", U32)
         return Value(f"({a} {OPERATORS[type(op)]} {b})", U32)
+
+    @staticmethod
+    def quotient(a, b, number):
+        """a / b, by a power of two the product it is."""
+        size, power = math.frexp(number or 0)
+        if abs(size) == 0.5 and abs(power) < 126:
+            return Value(f"({a} * {float_text(1 / number)})", F32)
+        return Value(f"km::quotient({a}, {b})", F32)
 
     def truth(self, node):
         """The C++ condition of an expression Python takes for true or false."""
@@ -532,9 +541,7 @@ class Lines:
                 return built_in(node)
         elif base == "math" and function.attr in MATH and len(node.args) == 1:
             x = self.fit(self.scalar(self.value(node.args[0]), node), F32, node)
-            call = f"__builtin_{MATH[function.attr]}"
-            call = "km::floor_of" if function.attr == "floor" else call
-            return Value(f"{call}({x})", F32)
+            return Value(f"{MATH[function.attr]}({x})", F32)
         self.refuse(
             node,
             f"{ast.unparse(function)} is nothing a core can call",

@@ -234,6 +234,8 @@ class Moving:
             + ("km_threads" if self.batch is None else "km_thread_batch")
             + '.hpp"',
             "",
+            "KM_FLOATS_BEGIN",
+            "",
             "namespace km_program {",
             "",
         ]
@@ -275,7 +277,8 @@ class Moving:
             slots, self.token, *self.box, FULL_BOX,
             "{" + ", ".join(spans[lines.f.name] for lines in self.threads) + "}",
         ]  # fmt: skip
-        out += ["", *self.program(binds, layout), "", "}  // namespace km_program", ""]
+        out += ["", *self.program(binds, layout), "", "}  // namespace km_program"]
+        out += ["", "KM_FLOATS_END", ""]
         return "\n".join(out)
 
     def program(self, binds, layout):

@@ -465,6 +465,23 @@ build is seen; `KMR_INSN_CHECK=0` turns it off.
 
 Described in [Host API, instructions the cores lack](host.md#instructions-the-cores-lack).
 
+### A float's cast to an integer
+
+**The hazard.** In a compute kernel built with `enable_trisc2_rvv`, pack's C++ casts a
+float to an integer by `fcvt.w.s` with rounding toward zero asked. The core ignores what
+is asked and rounds to nearest: `static_cast<int32_t>(2.75f)` is 3. The vector
+conversions (`vfcvt.rtz.x.f.v`) do round toward zero, and without the option the cast is
+software and right ([measured](../../experiments/core/pack_floats/README.md)).
+
+**The rule.** `km::whole(x)` of `komorebi/device/core/km_float.hpp`, from the bits. Where
+nearest is meant, `__builtin_lrintf`, or `fcvt.w.s` in assembly with `rne`.
+
+**The guard.** Refused at the load with the instructions the cores lack:
+`km.KernelInstructionError` names the function and the source line. `KMR_INSN_CHECK=0`
+turns it off.
+
+Described in [Host API, instructions the cores lack](host.md#instructions-the-cores-lack).
+
 ### A kernel whose stack does not fit
 
 **The hazard.** A kernel's stack room is what is left of its RISC's local memory above

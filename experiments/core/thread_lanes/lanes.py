@@ -1,6 +1,6 @@
-"""The two segments of examples/35_threads/path.py's thread run five ways on one core:
-as threads are compiled today, with the core's own float instructions, in pack's vector
-registers and in the lanes of the vector unit. See README.md."""
+"""The two segments of examples/35_threads/path.py's thread run six ways on one core:
+in software float, with the core's own float instructions, in pack's vector registers
+and in the lanes of the vector unit. See README.md."""
 
 import argparse
 import os
@@ -29,11 +29,12 @@ STEP_OUT = 2 * PACKETS * 4
 SCATTER_OUT = STEP_OUT + RAYS * STEP_WORDS
 WAY_WORDS = SCATTER_OUT + RAYS * SCATTER_WORDS
 WAYS = (
-    "software float (threads today)",
+    "software float",
     "float instructions, library divide and root",
     "float instructions, Newton divide and root",
     "pack's vector registers",
     "the vector unit's 32 lanes",
+    "float instructions, the exact divide and root of a thread",
 )
 STRIDES = np.array([1, 16, 256])
 
@@ -224,7 +225,9 @@ def main():
         blocks, whole, _ = ran(session, words, False)
         others, more, cut = ran(session, words, True)
     blocks = blocks[: len(WAYS) * WAY_WORDS].reshape(len(WAYS), WAY_WORDS)
-    blocks[1:4] = others[: len(WAYS) * WAY_WORDS].reshape(len(WAYS), WAY_WORDS)[1:4]
+    others = others[: len(WAYS) * WAY_WORDS].reshape(len(WAYS), WAY_WORDS)
+    for way in (1, 2, 3, 5):  # the build with float instructions
+        blocks[way] = others[way]
     if not (whole and more):
         sys.exit("lanes.py: a kernel did not end (no card: its reads are zeros)")
     for name, block in zip(WAYS, blocks, strict=True):

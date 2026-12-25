@@ -26,8 +26,9 @@ from komorebi.dsl.threads.front import (
 )
 from komorebi.errors import ProgramError
 
-MATH = {"sqrt": "sqrtf", "floor": "floorf", "exp": "expf", "log": "logf",
-        "sin": "sinf", "cos": "cosf"}  # fmt: skip
+MATH = {"sqrt": "km::root", "floor": "km::floor_of", "exp": "__builtin_expf",
+        "log": "__builtin_logf", "sin": "km::sine",
+        "cos": "km::cosine"}  # fmt: skip
 BITS = {"bit_count": "popcount", "bit_length": "bit_length"}  # a word's, in C++
 KINDS = {spelling("u32"): U32, spelling("fp32"): F32}  # km.u32(x), km.fp32(x)
 COMPARED = (ast.Compare, ast.BoolOp)
