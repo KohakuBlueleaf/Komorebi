@@ -119,10 +119,12 @@ namespace km {
                 )
             );
         };
+
         // the rectangles so far, one a panel of the grid: columns x0 .. x1, rows y0..y1
         struct {
             uint32_t x0, x1, y0, y1, cores;
         } open[2] = {};
+
         const auto send = [&](auto& rect) {
             const uint32_t cores = rect.cores;
             rect.cores = 0;

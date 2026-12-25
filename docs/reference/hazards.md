@@ -154,18 +154,32 @@ from 1), so two releases in a row never share one.
 
 Described in [Islands](islands.md).
 
-### Two casters into one rectangle
+### Two broadcasts on one way
 
-**The hazard.** The chip's NoC documentation warns that unlinked multicasts from several
-casters into one rectangle "can lose a flit and hang the NoC".
+**The hazard.** A kernel's multicast reserves its path before its data leaves. The chip's
+NoC documentation (`BlackholeA0/NoC/MemoryMap.md`, `NOC_CMD_PATH_RESERVE`): when a router
+two or more hops on refuses the reservation, because another broadcast from any initiator
+holds the channel there, the multicast "can lose a flit and hang the NoC". It is not
+enough that two broadcasts write different cores: their ways may not share a router. A
+broadcast goes along its caster's row to the rectangle's columns, then along each column.
 
-**The rule.** One caster for a rectangle: the sender alone multicasts each block, and the
-other cores hand it their rows first.
+**The rule.** On one NoC, broadcasts in flight together go all along rows or all down
+columns, each caster inside its own line, one cast at a time on a line. A caster waits for
+the acknowledgements of a cast before its next, or links the two. So: a broadcast's
+sender alone casts its blocks; two handlers that broadcast different ways are on
+different movers, or the commands of one are submitted when the other's have ended; and a
+kernel that calls `noc_async_write_multicast` itself keeps the same rule, on the channel
+that call takes by default.
 
-**The guard.** Nothing. The probe of several casters was clean (800,000 casts, 1.44
-million multicasts), which is a count and not the documentation's guarantee; in the dense
-linear layer's prefill the step was slower at every shape measured, 1.31 to 2.07 times the
-hand-over's.
+**The guard.** The runtime's own broadcasts keep it: the dispatcher's lines go on a
+channel of their own (`NOC_DISPATCH_MULTICAST_WRITE_VC`), `km::Broadcast` and `km::Turns`
+wait or link, and so do the casts of the collectives. A class with two handlers that
+broadcast on one mover, one along rows and one down columns, warns at its make
+(`km.CastsMeetWarning`), naming both lines. Nothing sees two programs' broadcasts, or a
+kernel's own multicasts. The hang was not seen here: 800,000 casts by several casters into
+one column, 1,000 million casts along rows and down columns that crossed on NoC 0, and
+8,200 million beside 268 million commands sent on whichever channel was free all ended
+right. Those are counts and not the documentation's guarantee.
 
 Described in [Broadcast, rules for a program](broadcast.md#rules-for-a-program).
 

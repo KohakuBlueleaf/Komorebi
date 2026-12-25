@@ -688,6 +688,12 @@ class CommandOrderWarning(UserWarning):
     next command's reads start while the one before still writes (hazards.md)."""
 
 
+class CastsMeetWarning(UserWarning):
+    """A class with two handlers that broadcast on one NoC, one along rows and one
+    down columns: their commands on different cores can meet on their way
+    (hazards.md, Two broadcasts on one way)."""
+
+
 class CrossingWarning(UserWarning):
     """A (handler, group, tensors)'s first command on an island run reads or writes a
     tensor with pages on an island its group does not run on, or runs on an island
