@@ -54,6 +54,23 @@ def tensor(pages, address=0x1000, page=2048):
     )  # fmt: skip
 
 
+def test_a_kept_stretch_of_the_channel_is_not_written():
+    """keep_channel: pages in rounds and their sequence words, a channel transfer's too,
+    stay before it; the region the commands name is the whole one."""
+    session, x = session_with_run(), tensor(72)
+    own = 2 * ch.WORDS_BYTES
+    session.keep_channel(own)
+    region = session._region
+    assert sum(pages for _, pages in session._rounds(x, 72)) == 72
+    assert max(pages for _, pages in session._rounds(x, 72)) * 2048 <= region.words
+    assert region.end == own and region.bytes == REGION.bytes
+    made = session.channel_transfer(tensor(8), push=False)
+    assert made.span[0] + made.span[1] <= region.words
+    assert region.words <= made.word_span[0] < sum(made.word_span) <= own
+    with pytest.raises(ValueError, match="the region has"):
+        session.keep_channel(2 * REGION.bytes)
+
+
 @pytest.mark.parametrize("push", [False, True])
 def test_the_words_are_the_sessions_own_transfer_but_the_nonce(push):
     session, x = session_with_run(), tensor(72)

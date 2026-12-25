@@ -63,6 +63,19 @@ class TransferMixin:
         self.transfer_cycles = None  # the last transfer's span on the cores
         self._channel_transfers = []  # the live ChannelTransfers, their region slots
 
+    def keep_channel(self, own):
+        """The session's own transfers use the first `own` bytes of the host channel
+        alone from now on: `session.channel[own:]` is the caller's, for words and data
+        of commands it sends itself."""
+        if self._region is None:
+            raise ChannelError("session.keep_channel: the session has no channel")
+        channel_module.check_region(own)
+        if own > self._region.bytes:
+            raise ValueError(
+                f"keep_channel({own}): the region has {self._region.bytes}"
+            )
+        self._region = self._region._replace(own=own)
+
     def channel_transfer(self, tensor, push):
         """A ChannelTransfer of the whole DRAM `tensor` for a list the loaded run's
         program issues: a PULL into the tensor, or (`push`) a PUSH out of it."""

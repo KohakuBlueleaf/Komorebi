@@ -727,7 +727,10 @@ For a tensor in L1 each core that holds a page moves it between its own L1 and t
 region in one write or read: no DRAM, no chunks. Every move uses tt-metal's PCIe-aware
 calls (set, the writes or reads, the flush, clear); then the core writes its sequence
 word (a fresh nonce, its bytes, its rank). The host copies out only after every word
-arrived. A transfer larger than the region's data goes in rounds, one transfer at a
+arrived. A caller that sends such commands itself keeps its own words and data apart from
+the session's with `session.keep_channel(own)`: the session's transfers then use the
+region's first `own` bytes alone, sequence words included, and `session.channel[own:]` is
+the caller's; the commands' region word stays the whole region. A transfer larger than the region's data goes in rounds, one transfer at a
 time.
 
 | The session | A read (`read`, `read_chunks`) or a write (`write`, `tensor`) goes |
