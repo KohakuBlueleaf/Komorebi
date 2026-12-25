@@ -4,7 +4,9 @@ transfer moves pages between a DRAM tensor and the region. Pure functions and a 
 of the mapping; the session issues the transfers."""
 
 import ctypes
+import mmap
 import re
+from os import strerror
 from typing import NamedTuple
 
 import numpy as np
@@ -20,8 +22,8 @@ CHUNK_DEFAULT = 16 << 10  # each of a core's two L1 chunks: KM_TRANSFER_CHUNK_BY
 CORES_DEFAULT = 16  # cores of a transfer at most
 # What the driver logs at the open when the channel is not where the cores write
 WARNINGS = ("does not match the expected address", "already holding the sysmem")
-# "va-end perms offset dev inode path" of /proc/self/maps
-MAPS_LINE = re.compile(r"^([0-9a-f]+)-([0-9a-f]+) (\S+) \S+ \S+ \S+\s+(\S+)$")
+# "va-end perms offset dev inode path" of /proc/self/maps; plain memory has no path
+MAPS_LINE = re.compile(r"^([0-9a-f]+)-([0-9a-f]+) (\S+) \S+ \S+ \S+ *(.*)$")
 
 
 class Region(NamedTuple):
@@ -63,22 +65,37 @@ def warning_in(text):
 
 
 def find(maps, address):
-    """(address, path) of the card's channel in a /proc/<pid>/maps text: the read-write
-    1 GiB mapping of a file named ...tenstorrent that starts at `address`, the driver's
-    record of its host memory; or (None, why)."""
+    """(address, what it is) of the card's channel in a /proc/<pid>/maps text: 1 GiB of
+    read-write memory at `address`, the driver's record of its host memory; or (None,
+    why). It is a hugepage file named ...tenstorrent, or, where an IOMMU translates the
+    card's addresses, memory of the process's own that the driver pinned."""
     if not address:
         return None, "the driver mapped no host memory for the card"
-    found = []
+    end = address + CHANNEL_BYTES
     for line in maps.splitlines():
         matched = MAPS_LINE.match(line.strip())
-        if matched and int(matched[1], 16) == address:
-            found.append(matched)
-    if len(found) != 1 or not found[0][4].endswith("tenstorrent"):
-        return None, f"no hugepage mapping of the card at {address:#x}"
-    start, end, perms = int(found[0][1], 16), int(found[0][2], 16), found[0][3]
-    if end - start != CHANNEL_BYTES or not perms.startswith("rw"):
-        return None, f"{found[0][4]}: not a read-write mapping of {CHANNEL_BYTES} bytes"
-    return start, found[0][4]
+        if not matched or not int(matched[1], 16) <= address < int(matched[2], 16):
+            continue
+        path = matched[4]
+        file = path.endswith("tenstorrent")
+        if not (file or path == "" or path.startswith("/anon_hugepage")):
+            return None, f"{path}: not the card's host memory"
+        if int(matched[2], 16) < end or not matched[3].startswith("rw"):
+            what = path or "memory of the process"
+            return None, f"{what}: not {CHANNEL_BYTES} read-write bytes"
+        return address, path if file else "pinned memory"
+    return None, f"no mapping of the card at {address:#x}"
+
+
+def keep_from_children(address):
+    """Leaves the channel out of the processes this one forks. A fork copies memory a
+    device has pinned at once, 1 GiB here, and fails where no hugepage is free (a data
+    loader's workers); a child has no use for the card's channel."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    size = ctypes.c_size_t(CHANNEL_BYTES)
+    if libc.madvise(ctypes.c_void_p(address), size, mmap.MADV_DONTFORK):
+        number = ctypes.get_errno()
+        raise ChannelError(f"the channel stays in forked processes: {strerror(number)}")
 
 
 def view(address, region):
