@@ -104,6 +104,8 @@ def test_a_core_has_as_many_slots_whatever_its_ranks_half_of_long_messages():
     short, long = Dynamic(handler=1), Dynamic(handler=1, message_bytes=256)
     assert short.slots_bytes() == 2560 + 512 * 64
     assert long.slots_bytes() == 2560 + 256 * 256
+    bodies = Dynamic(handler=1, max_live=128, queue_messages=128, body_bytes=4096)
+    assert bodies.slots_bytes() == 2560 + 512 * 64 + 64 + 4 * 4096
 
 
 def test_fetches_add_an_area_and_their_defines():
@@ -128,7 +130,10 @@ def test_full_packets_are_a_define_of_the_reader():
 def test_the_bodies_of_a_packet_size_its_page():
     four = Dynamic(handler=1, body_bytes=256)
     many = Dynamic(handler=1, body_bytes=256, body_packet=32)
-    assert four.defines() == []
-    assert many.defines() == [("KM_MESSAGES_BODY_PACKET", "32")]
+    assert four.defines() == [("KM_MESSAGES_BODIES", "1")]
+    assert many.defines() == [
+        ("KM_MESSAGES_BODIES", "1"),
+        ("KM_MESSAGES_BODY_PACKET", "32"),
+    ]
     pages = [one.buffers()[0].page_bytes for one in (four, many)]
     assert pages[1] - pages[0] == 28 * 256

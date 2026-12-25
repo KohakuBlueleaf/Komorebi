@@ -307,17 +307,22 @@ A handler that is an [overlay part](#handlers-as-overlays) takes bodies the same
 `packet.body(index)` follows the part's own order of the packet's messages (example 23's
 `--parts`: 7.14 µs a hop on 12 cores against 6.12 with the body in the compute kernel).
 
-**How a body travels.** Every queue position has a DRAM page of `body_bytes` beside its
-line (`cores * queue_messages * body_bytes` more DRAM: 60 MiB for 120 cores, 128
-positions and 4 KiB). A message with a body always goes through the queue, never through
-a slot: after the reservation the writer writes the body to the page of the message's
-position and then the line, and the line's commit waits for both, so a reader that sees
-the mark finds the body landed. The writer then counts the body as written, which is what the
-pack thread waits for before `forward` returns (or `done`, for bodies of the packet in
-hand). The reader reads the bodies of a packet's
-messages into the packet's page after its lines; a packet of a program with bodies holds
-at most `body_packet` messages (4 by default), so the incoming buffer's page is 18,496
-bytes for 64-byte lines and 4 KiB bodies (two pages).
+**How a body travels.** From L1 to L1, as its message does. A core has four **stages**, L1
+pages of `body_bytes`. The writer copies the body into a free stage of its own core and
+sends the message, which names the stage, to a slot of the receiver; the receiver hears of
+the message once both have landed. Its reader reads the body from the sender's stage into
+the packet's page, then frees the stage with a write of one byte. The writer counts the
+body as gone once it is in the stage, which is what the pack thread waits for before
+`forward` returns (or `done`, for bodies of the packet in hand).
+
+When no stage or no slot is free, or the receiver is an [X280 rank](#x280-ranks), the
+message goes through the receiver's queue in DRAM and its body with it: every queue
+position has a DRAM page of `body_bytes` (`cores * queue_messages * body_bytes`: 60 MiB
+for 120 cores, 128 positions and 4 KiB). The message's commit waits for both writes, so a
+reader that sees its mark finds the body landed. So a sender never waits for a reader.
+
+A packet of a program with bodies holds at most `body_packet` messages (4 by default), so
+the incoming buffer's page is 18,496 bytes for 64-byte lines and 4 KiB bodies (two pages).
 
 A body whose bytes are above `body_bytes` or whose address is not 64-byte aligned stops
 the run: the core gives up with reason 50 (`body`), as it does when the writer has not
@@ -329,14 +334,13 @@ written a body within the wait limit.
 
 | | 64-byte message | with a 4 KiB body | with a 4 KiB body changed at every hop |
 |---|---|---|---|
-| 12 cores, 1200 hops | 1.75 µs a hop | 3.05 µs | 6.12 µs |
+| 12 cores, 1200 hops | 1.75 µs a hop | 2.29 µs | 5.34 µs |
 
-The message alone goes from L1 to L1; with a body it goes to DRAM and back, which adds
-about 1.3 µs to the hop.
+Carrying the body adds 0.53 µs to the hop; through DRAM, as it went before, 1.28 µs.
 Changing the 1024 words on the three compute threads takes the rest.
 
-No core copies a body: the writer sends it from where it lies in L1 (the program's
-buffer, or the packet it arrived in), and the reader reads it into the packet page.
+The NoC moves a body, no core's loads and stores: from where it lies in L1 (the program's
+buffer, or the packet it arrived in) into the stage, and from there into the packet page.
 Over the grid, 2048 messages forwarding their bodies as they arrived to ranks drawn
 from a ray tracer's traffic move 41.8 million 2 KiB bodies a second
 ([ray_moves](../../experiments/programs/ray_moves/README.md#part-b-the-transport-card)).
@@ -551,7 +555,8 @@ alone writes its places, so no two cores ever agree on one.
 
 A sender never waits for a receiver. A message goes through the receiver's **queue** in
 DRAM (`queue_messages` places) when its slots are all full, when it has a
-[body](#a-message-with-a-body), or when its receiver is an [X280 rank](#x280-ranks): the
+[body](#a-message-with-a-body) and no stage is free, or when its receiver is an
+[X280 rank](#x280-ranks): the
 writer reserves a position with an atomic add on the receiver's tail on its counter tile,
 writes the message to DRAM, commits it with its mark, and adds one to the receiver's count
 of queued messages. The messages waiting for one receiver share a reservation. The reader
@@ -573,8 +578,9 @@ whose every message goes through DRAM: at 12 ranks example 14 takes 23.77 ms, an
 tenth of them, all to one rank, take 22.0 ms.
 
 **L1.** The slots take 35,328 bytes a core for 64-byte messages, 68,096 for 128, 51,712
-for 192 and 68,096 for 256, whatever the ranks; the load's L1 table names them "messages
-between cores (slots)".
+for 192 and 68,096 for 256, whatever the ranks. A program with bodies has its stages after
+them, 64 bytes and four times `body_bytes`: 16,448 bytes for 4 KiB. The load's L1 table
+names them all "messages between cores (slots)".
 
 **Why it is safe.** Every count, credit and slot has one writer. A count is a byte, and at
 most 128 messages of a pair are ever not given back, half its range, so it never laps.

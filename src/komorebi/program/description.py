@@ -772,12 +772,17 @@ class Dynamic:
         ]
 
     def slots_bytes(self):
-        """L1 bytes of the slots a core has for the others' messages, and of their
-        counts (km_slots.hpp)."""
+        """L1 bytes of the slots a core has for the others' messages, of their counts,
+        and of the stages its own bodies are read from (km_slots.hpp)."""
         h, _ = messages_header()
         long = self.message_bytes > h["kSlotsLong"]
         slots = h["kSlotsAllLong"] if long else h["kSlotsAll"]
-        return h["kSlotsLines"] + slots * self.message_bytes
+        stages = h["kSlotsStagesLine"] + h["kSlotsStages"] * self.body_bytes
+        return (
+            h["kSlotsLines"]
+            + slots * self.message_bytes
+            + (stages if self.body_bytes else 0)
+        )
 
     def fetch_area(self):
         """L1 bytes of a core's fetches: their lines and records, then
@@ -890,8 +895,11 @@ class Dynamic:
 
     def defines(self):
         """The defines of the runtime's kernels: of handlers as parts, the program's
-        handlers in order (handler i is overlay i + 1); of fetches, their slots."""
+        handlers in order (handler i is overlay i + 1); of bodies, that there are some;
+        of fetches, their slots."""
         options = [("KM_MESSAGES_STAMPS", "1")] if self.stamps else []
+        if self.body_bytes:
+            options.append(("KM_MESSAGES_BODIES", "1"))
         if self.body_packet != messages_header()[0]["kMessagesBodyPacket"]:
             options += [("KM_MESSAGES_BODY_PACKET", str(self.body_packet))]
         if self.full_packets:
