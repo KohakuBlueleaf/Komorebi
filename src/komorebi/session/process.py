@@ -32,6 +32,11 @@ _SIGTERM_SAID = []  # [True] once an open off the main thread said it could not
 _OPENED = {"mesh": [], "alone": []}
 
 
+def opened_here(card):
+    """Whether this process has opened `card`, alone or in a mesh."""
+    return any(card in cards for kind in _OPENED.values() for cards in kind)
+
+
 def refuse_reopen(kind, cards):
     """Refuses opening `cards` as `kind` ("mesh" or "alone") in a process that already
     opened the other kind; then records the attempt (see the hazards page)."""
@@ -160,9 +165,10 @@ def card_arch(card):
     return chips.card_arch(_driver_file(entry / CARD_FILES["type"]))
 
 
-def reset(card, state=None):
+def reset(card, state=None, named=None):
     """The remedy for card `card` when it is not ready, by its card type (chips.reset),
-    from `state` (card_states) or read from its driver files."""
+    from `state` (card_states) or read from its driver files. `named`: what to reset,
+    when it is more than the card (cards linked into one mesh)."""
     if state is None:
         entry = (
             Path(SYS) / "class" / "tenstorrent" / f"tenstorrent!{driver_number(card)}"
@@ -170,7 +176,7 @@ def reset(card, state=None):
         card_type = _driver_file(entry / CARD_FILES["type"])
     else:
         card_type = state.get("type")
-    return chips.reset(card, card_type)
+    return chips.reset(card if named is None else named, card_type)
 
 
 _READY = set()  # the cards this process found ready: an open checks a card once
