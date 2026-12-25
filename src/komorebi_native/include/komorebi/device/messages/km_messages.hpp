@@ -899,7 +899,8 @@ namespace km {
                 message_ranks.low() - offset,
                 ranks
             },
-            arguments.me
+            arguments.me,
+            arguments.control + KM_CONTROL_STOP
         );
 
         struct Given {
@@ -1720,7 +1721,8 @@ namespace km {
                 message_ranks.low() - offset,
                 message_ranks.ranks_here()
             },
-            arguments.me
+            arguments.me,
+            arguments.control + KM_CONTROL_STOP
         );
         const uint64_t wait = static_cast<uint64_t>(arguments.wait_limit) << 10;
         uint64_t moved = wall64();  // when a group last landed, or none was out

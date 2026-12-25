@@ -28,7 +28,7 @@ from komorebi.session import state as device_state
 MESSAGES_DRAM_BYTES = 4 << 30  # the most DRAM a dynamic handler's queues may take
 STATE_DUMP_LINES = 8  # 64-byte lines of the kernel's state logged after a failure
 PROBE_GAP_S = 0.02  # core 0's pass marker moves every 1,024 passes (about 33 us)
-ABORT_GRID_S = 2.0  # an abort's wait for the grid after the stop flag, before the close
+ABORT_GRID_S = 2.0  # a wait for the grid after the stop flag: an abort's, a late stop's
 # a name the compiler gives a source file's own symbol (trisck.cc.4c8b3e06): the
 # build's hash, which no part refers to
 UNIT_SYMBOL = re.compile(r"\.cc\.[0-9a-f]+$")
@@ -1487,8 +1487,8 @@ class _Backend:
     def read_back(self, stop_grid=False):
         """After the X280 runtime is closed: waits (with a timeout) for the grid's
         kernels, then reads the control blocks ([cores, KM_CONTROL_BYTES / 4] uint32)
-        and the trace. `stop_grid`: the dispatcher was not there to stop the grid, so
-        the host first writes the stop flag into every core through the device API."""
+        and the trace. The host writes the stop flag into every core itself: first
+        (`stop_grid`: no dispatcher did), or when the grid is late (`late_grid`)."""
         if self.port.is_open:
             raise RuntimeError("close the X280 runtime before reading back")
         abi_headers = abi.headers()
@@ -1501,11 +1501,22 @@ class _Backend:
             self.stop_grid()
         started = time.monotonic()
         timeout = self.card.grid_timeout
-        if not self._wait_grid(timeout):
+        self.late_grid = ""
+        back = self._wait_grid(timeout)
+        late = f"the grid's kernels did not return within {timeout} s after the stop"
+        if not back and not stop_grid and self.grid_refused is None:
+            self.card.log(late)
+            self.stop_grid()  # every wait of the runtime ends at the flag
+            late += f", nor within {ABORT_GRID_S} s after the stop flag"
+            back = self._wait_grid(ABORT_GRID_S)
+            if back:
+                self.late_grid = (
+                    f"kernels still ran {timeout} s after the stop and returned at the "
+                    "host's stop flag"
+                )
+        if not back:
             self.card.mark_stuck()
-            why = self.grid_refused or (
-                f"the grid's kernels did not return within {timeout} s after the stop"
-            )
+            why = self.grid_refused or late
             raise GridTimeout(
                 f"{why}. "
                 "The session does not close the device; at the process's exit the "

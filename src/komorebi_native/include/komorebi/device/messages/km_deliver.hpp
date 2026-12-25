@@ -344,7 +344,7 @@ namespace km {
                 link_noc(
                     tile & 0xFFFFu, tile >> 16, places + KM_DELIVER_LINE(n, s) + 64 * i
                 ),
-                64
+                LinkBytes::of<64>()
             );
             code = pages_packet(kernel, header, at, 64);
         }

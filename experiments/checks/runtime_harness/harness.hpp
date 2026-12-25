@@ -26,7 +26,7 @@ void kmsim_pack_main();
 
 namespace kmsim {
 
-    constexpr uint32_t kL1Bytes = 0x18000;    // one core's L1 image
+    constexpr uint32_t kL1Bytes = 0x20000;    // one core's L1 image
     constexpr uint32_t kControlOff = 0x0C00;  // the control block in every image
     constexpr uint32_t kDram = 0xFFFFu;       // Chunk::dst of a DRAM write
     constexpr int64_t kDrop = -1;             // a delay that drops the chunk
@@ -50,7 +50,7 @@ namespace kmsim {
     // One piece of a NoC write or one atomic on its way: a write is cut at the
     // receiver's 16-byte boundaries, each piece gets its own delay.
     struct Chunk {
-        uint32_t src;    // sending core; the dispatcher is Config::cores
+        uint32_t src;    // sending core; island i's dispatcher is Config::cores + i
         uint32_t dst;    // receiving core, the dispatcher, or kDram
         uint32_t off;    // offset in the receiver's image (DRAM: the address)
         uint32_t bytes;  // at most 16
@@ -129,7 +129,10 @@ namespace kmsim {
     };
 
     struct Config {
-        uint32_t cores = 4;                  // workers 0 to cores - 1
+        uint32_t cores = 4;  // workers 0 to cores - 1
+        // Islands of equal cores, a dispatcher each; of an island's cores the last
+        // `links` are link cores, which run link_kernels and are in no group of ranks.
+        uint32_t islands = 1, links = 0;
         uint32_t row = 2;                    // cores per grid row: start-up groups
         uint32_t tree_row = KMSIM_TREE_ROW;  // completion tree rows; 0: one level
         uint32_t mailbox_depth = 4;          // words per compute mailbox
@@ -151,6 +154,9 @@ namespace kmsim {
             kmsim_math_main,
             kmsim_pack_main
         };
+        void (*link_kernels[kRoles])() = {};
+        std::function<void(uint32_t core, uint8_t* image)>
+            image;                      // L1 before the start
         bool give_up = false;           // a deadline gives the command up, not the run
         uint64_t give_up_grace = 4000;  // after the abort, for the group to leave it
         bool exit = true;               // EXIT after the last job
@@ -160,6 +166,7 @@ namespace kmsim {
         std::function<int64_t(const Chunk&)> delay;       // default: 32 to 95 cycles
         std::vector<std::function<void(const Probe&)>> triggers;
         std::function<void(uint32_t job, uint32_t sequence, uint32_t slot)> on_submit;
+        std::function<void(uint32_t island, uint32_t handler)> on_command;
         // Program arguments after the start-up ones: reader and writer, compute.
         std::function<
             void(uint32_t core, std::vector<uint32_t>&, std::vector<uint32_t>&)>
@@ -204,6 +211,10 @@ namespace kmsim {
         std::vector<JobResult> jobs;
         JobResult exit_job;
         MessagesResult messages;
+        // the same as island 1's dispatcher saw them
+        std::vector<JobResult> far_jobs;
+        JobResult far_exit_job;
+        MessagesResult far_messages;
         bool booted = false;
         bool timed_out = false;
         uint32_t late_acks = 0;  // acks that came for a command after it was given up

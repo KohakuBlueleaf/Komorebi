@@ -349,8 +349,8 @@ inline bool noc_cmd_bufs_mid_clear() {
 #define NUM_DRAM_BANKS 8
 #endif
 
-// Not modelled, only compiled: the link cores' page path, the wire between islands,
-// overlays and multicasts (no scenario runs a link, loads an overlay or multicasts).
+// Not modelled, only compiled: overlays and multicasts (no scenario loads an overlay or
+// multicasts), the page path between islands.
 #define NOC_MAX_TRANSACTION_ID 0xF
 #define NIU_MST_NONPOSTED_WR_REQ_SENT 0
 #define NIU_SLV_WR_ACK_SENT 1

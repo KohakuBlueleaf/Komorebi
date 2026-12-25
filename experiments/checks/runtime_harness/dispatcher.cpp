@@ -56,9 +56,10 @@ namespace kmsim {
         for (uint32_t i = 0; i < 10; i++) {
             w[at[i]] = job.a[i];
         }
-        for (uint32_t c = 0; c < n; c++) {
+        const Island& island = mine();
+        for (uint32_t c = island.first; c < island.first + island.count; c++) {
             send(
-                n,
+                self->core,
                 self,
                 c,
                 kControlOff + KM_CONTROL_RING + j * 64,
@@ -68,6 +69,9 @@ namespace kmsim {
                 0,
                 s
             );
+        }
+        if (cfg.on_command) {
+            cfg.on_command(self->core - n, job.handler);
         }
         if (cfg.on_submit && k >= 0) {
             cfg.on_submit(static_cast<uint32_t>(k), s, j);
@@ -88,7 +92,7 @@ namespace kmsim {
         }
         for (uint32_t c = job.first; c < job.first + job.count && c < n; c++) {
             send(
-                n,
+                self->core,
                 self,
                 c,
                 kControlOff + KM_CONTROL_ABORT + 4 * j,
@@ -122,7 +126,7 @@ namespace kmsim {
 
     bool Sim::Impl::booting() {
         const uint64_t t0 = clock;
-        const uint32_t groups = (n + cfg.row - 1) / cfg.row;
+        const uint32_t groups = (mine().count + cfg.row - 1) / cfg.row;
         for (;;) {
             bool ok = disp_word(kDispMailbox) == 1;
             for (uint32_t g = 0; g < groups; g++) {
@@ -167,9 +171,10 @@ namespace kmsim {
             sim.timed_out = true;
             return;
         }
-        booted = sim.booted = true;
-        std::vector<Job> jobs = cfg.jobs;
-        sim.jobs.assign(jobs.size(), JobResult{});
+        sim.booted = ++booted == cfg.islands;
+        std::vector<Job> jobs = first_jobs;
+        std::vector<JobResult>& results = *mine().jobs;
+        results.assign(jobs.size(), JobResult{});
         int32_t busy[KM_RING_SLOTS];
         for (auto& b : busy) {
             b = -1;
@@ -182,11 +187,15 @@ namespace kmsim {
             if (abort) {
                 return;
             }
+            if (cfg.islands > 1 && sim.timed_out) {  // the host stops both cards
+                stop_all();
+                return;
+            }
             for (uint32_t j = 0; j < depth; j++) {
                 if (busy[j] < 0) {
                     continue;
                 }
-                JobResult& r = sim.jobs[busy[j]];
+                JobResult& r = results[busy[j]];
                 if (given[j] != 0 && disp_word(kDispAck + j * 16) == KM_ACK(given[j])) {
                     sim.late_acks++;
                     given[j] = 0;
@@ -232,11 +241,11 @@ namespace kmsim {
                     given[j] = 0;
                 }
             }
-            messages_watch(jobs);
-            if (sim.messages.gave != 0) {
+            messages_watch(jobs, next);
+            if (mine().messages->gave != 0) {
                 return;
             }
-            const uint64_t last = next ? sim.jobs[next - 1].submitted : 0;
+            const uint64_t last = next ? results[next - 1].submitted : 0;
             if (next < jobs.size() && clock >= last + jobs[next].gap) {
                 uint32_t j = 0;
                 while (j < depth && busy[j] >= 0) {
@@ -250,7 +259,7 @@ namespace kmsim {
                     if (job.map) {
                         prepare_map(job, next, j);
                     }
-                    JobResult& r = sim.jobs[next];
+                    JobResult& r = results[next];
                     r.slot = j;
                     r.submitted = clock;
                     r.status = kSubmitted;
@@ -269,7 +278,7 @@ namespace kmsim {
         x.handler = KM_HANDLER_EXIT;
         x.first = cfg.exit_group & 0xFFFFu;
         x.count = cfg.exit_group ? cfg.exit_group >> 16 : n;
-        JobResult& r = sim.exit_job;
+        JobResult& r = *mine().exit_job;
         r.slot = 0;
         r.submitted = clock;
         r.status = kSubmitted;
@@ -294,7 +303,7 @@ namespace kmsim {
     }
 
     void Sim::Impl::setup() {
-        const size_t bytes = static_cast<size_t>(n + 1) * kL1Bytes;
+        const size_t bytes = static_cast<size_t>(n + cfg.islands) * kL1Bytes;
         void* p = (
             mmap(
                 nullptr,
@@ -312,12 +321,13 @@ namespace kmsim {
         region = static_cast<uint8_t*>(p);
         region_base = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(p));
         dram.assign(kDramBytes, 0);
-        cores.resize(n + 1);
-        for (uint32_t c = 0; c <= n; c++) {
+        first_jobs = cfg.jobs;
+        cores.resize(n + cfg.islands);
+        for (uint32_t c = 0; c < n + cfg.islands; c++) {
             CoreState& s = cores[c];
             s.mem = region + static_cast<size_t>(c) * kL1Bytes;
             s.base = region_base + c * kL1Bytes;
-            s.x = c < n ? c % cfg.row + 1 : 100;
+            s.x = c < n ? c % cfg.row + 1 : 100 + c - n;
             s.y = c < n ? c / cfg.row + 1 : 100;
             for (auto& d : s.dst) {
                 d.assign(kTileBytes / 2, 0.0f);
@@ -342,34 +352,39 @@ namespace kmsim {
                 table[c] = s.x | s.y << 16;
             }
         }
-        const CoreState& d = cores[n];
+        const uint32_t each = n / cfg.islands;
         for (uint32_t c = 0; c < n; c++) {
             CoreState& s = cores[c];
-            const uint32_t leader = c / cfg.row * cfg.row;
-            const uint32_t row_end = leader + cfg.row < n ? leader + cfg.row : n;
+            const uint32_t first = c / each * each;  // its island's first core
+            const CoreState& d = cores[n + c / each];
+            const uint32_t leader = first + (c - first) / cfg.row * cfg.row;
+            const uint32_t row_end = std::min(leader + cfg.row, first + each);
             km::Args a = {};
             a.control = s.base + kControlOff;
             a.me = c;
             a.cores = kDramTable;
             a.dispatcher_coordinates = d.x | d.y << 16;
             a.ack_base = d.base + kDispAck;
-            a.mailbox = c == 0 ? d.base + kDispMailbox : 0;
+            a.mailbox = c == first ? d.base + kDispMailbox : 0;
             a.leader = leader;
             a.rank = c == leader ? 0 : c - leader - 1;
             a.peers = row_end - leader - 1;
-            a.ready_slot = leader / cfg.row;
+            a.ready_slot = (leader - first) / cfg.row;
             a.ready_base = d.base + kDispReady;
             a.tag = 0x5A5A;
             a.depth = cfg.depth;
             a.wait_limit = cfg.wait_limit;
             a.idle_limit = cfg.idle_limit;
             a.row = cfg.tree_row;
-            a.workers = n;
+            a.workers = each - cfg.links;
             const uint32_t* f = &a.control;
             s.args.assign(f, f + km::kArgs);
             s.compute_args = {a.control, a.me, a.wait_limit, a.idle_limit};
             if (cfg.program_args) {
                 cfg.program_args(c, s.args, s.compute_args);
+            }
+            if (cfg.image) {
+                cfg.image(c, s.mem);
             }
         }
     }

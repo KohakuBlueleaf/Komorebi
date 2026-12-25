@@ -50,8 +50,9 @@ namespace km {
             first_(ranks_.low() - view_.offset() + link_),
             area_(blocks_area(messages_)),
             slots_(region_ + link_blocks(count_)),
-            words_((count_ + 15) / 16 * 4),  // a link carries whole 16 bytes only
-            small_(region_ + kLinkWords) {
+            lines_a_table_((count_ + 15) / 16),
+            words_(4 * lines_a_table_),
+            small_(region_ + kLinkWords, arguments_.control + KM_CONTROL_STOP) {
         }
 
         // The RUN found (counter tile 0 ready for a run this link has not served), its
@@ -68,14 +69,26 @@ namespace km {
             }
             volatile tt_l1_ptr uint32_t* found = at(kLinkFound);
             const uint32_t served = at(kLinkServed)[0];
-            if (!noc_timeout(core_, [&] {
-                look();
-                while (!ncrisc_noc_reads_flushed(noc_index)) {
-                    ;
+            if (!noc_timeout(
+                core_,
+                [&] {
+                    if (core_.stop()) {
+                        return true;
+                    }
+                    if (!looking_) {
+                        look();
+                        looking_ = true;
+                        return false;
+                    }
+                    if (!ncrisc_noc_reads_flushed(noc_index)) {
+                        return false;
+                    }
+                    invalidate_l1_cache();
+                    looking_ = false;
+                    return found[0] != 0 && found[0] != served && found[1] == 1;
                 }
-                invalidate_l1_cache();
-                return found[0] != 0 && found[0] != served && found[1] == 1;
-            })) {
+            ) ||
+                core_.stop()) {
                 fail(kWhereLinkRunFound, found[0]);
                 return false;
             }
@@ -105,12 +118,14 @@ namespace km {
                             to & 0xFFFF, to >> 16, area_ + kBlocksArrived + 4 * slot
                         ),
                         1,
-                        kBlockBytes
+                        LinkBytes::of<kBlockBytes>()
                     );
                 }
             }
-            link_write(header(table_header()), far(kLinkFarTaken), 4 * words_);
-            link_write(header(table_header() + 1), far(kLinkFarReport), 16);
+            link_write(header(table_header()), far(kLinkFarTaken), table());
+            link_write(
+                header(table_header() + 1), far(kLinkFarReport), LinkBytes::of<16>()
+            );
             run_index_ = ((at(kLinkReport)[0] & ~kLinkQuietBit) + 1) & ~kLinkQuietBit;
             reported_ = at(kLinkReport)[3];
             publish(false, 0, 0);
@@ -309,6 +324,11 @@ namespace km {
             return static_cast<uint64_t>(arguments_.wait_limit) << 10;
         }
 
+        // The credits' table: a byte a rank of the link, in whole 16 bytes.
+        LinkBytes table() const {
+            return LinkBytes::of<16>(lines_a_table_);
+        }
+
         uint32_t table_header() const {
             return count_ * kBlockSlots;
         }
@@ -327,9 +347,9 @@ namespace km {
             return link_noc(peer & 0xFFFF, peer >> 16, region_ + offset);
         }
 
-        void send(uint32_t which, uint32_t from, uint32_t bytes) {
+        void send(uint32_t which, uint32_t from, LinkBytes size) {
             link_sender().send_across_stateful(
-                reinterpret_cast<LinkHeaderAt>(header_at(which)), from, bytes
+                reinterpret_cast<LinkHeaderAt>(header_at(which)), from, size.bytes()
             );
         }
 
@@ -385,12 +405,14 @@ namespace km {
                         at(kLinkReady) + next_
                     )[slot] = 0;
                     const uint32_t which = next_ * kBlockSlots + slot;
-                    const uint32_t bytes = lines * messages_.message_bytes;
+                    const LinkBytes size = (
+                        LinkBytes::of<64>(lines * (messages_.message_bytes / 64))
+                    );
                     link_counted_again(
-                        reinterpret_cast<LinkHeaderAt>(header_at(which)), lines, bytes
+                        reinterpret_cast<LinkHeaderAt>(header_at(which)), lines, size
                     );
                     invalidate_l1_cache();  // a fence: the NoC reads the stored header
-                    send(which, slots_ + which * kBlockBytes, bytes);
+                    send(which, slots_ + which * kBlockBytes, size);
                     lines_ += lines;
                     moved = true;
                 }
@@ -445,7 +467,7 @@ namespace km {
                 at(copy)[word] = shown[word];
             }
             invalidate_l1_cache();  // a fence: the NoC reads the stored copy
-            send(table_header(), region_ + copy, 4 * words_);
+            send(table_header(), region_ + copy, table());
             return true;
         }
 
@@ -476,7 +498,7 @@ namespace km {
                 at(kLinkReportOut)[word] = words[word];
             }
             invalidate_l1_cache();  // a fence: the NoC reads the stored copy
-            send(table_header() + 1, region_ + kLinkReportOut, 16);
+            send(table_header() + 1, region_ + kLinkReportOut, LinkBytes::of<16>());
             reported_ = words[3];
             return true;
         }
@@ -566,7 +588,7 @@ namespace km {
         const Islands view_;
         const MessageRanks ranks_;
         const Part part_;
-        const uint32_t count_, first_, area_, slots_, words_;
+        const uint32_t count_, first_, area_, slots_, lines_a_table_, words_;
         SmallWrites small_;
         uint32_t where_ = 0, run_ = 0, run_index_ = 0, reported_ = 0;
         uint32_t next_ = 0, passes_ = 0, tables_ = 0, lines_ = 0;

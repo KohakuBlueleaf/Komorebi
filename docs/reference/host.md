@@ -513,7 +513,10 @@ whose session and tensors take the calls below with the same names and keywords
   stopped running its loop (a `WaitTimeout` says so): the runtime cannot restore
   cluster 0, and `KernelFailed` carries the runtime's error message for each core.
 - `grid_timeout`: the timeout, in seconds, of every wait for the grid's kernels. When
-  it passes, `km.GridTimeout` is raised and the session does not close the device: the
+  it passes, the host writes the stop flag into every core, link cores too, and waits
+  2 s more. Kernels that return then make the stop raise `KernelFailed`, which names the
+  cores that gave up at the flag and where, and the card needs nothing. Else
+  `km.GridTimeout` is raised and the session does not close the device: the
   runtime closes it at the process's exit, waits for the cores up to
   `TT_METAL_OPERATION_TIMEOUT_SECONDS`, leaves those that did not end as they are, then
   holds their RISC CPUs in reset; the next open resets them again. A thread that is only
@@ -1064,7 +1067,7 @@ All derive from `km.KomorebiError`.
 | `EngineTimeout` | `wait_engine` ran out, or a RUN or CANCEL was not answered; a `WaitTimeout` | `handle` |
 | `NotServed` | the session's dispatcher does not serve what the load or the call asks for (the Tensix dispatcher: what it refuses, [above](#session)) | `dispatcher`, `ability` |
 | `ChannelError` | the open logged the driver's warning about the host channel; a transfer does not fit the session's region or a core's L1; a core's sequence word did not arrive in time (with the kernel's status, without a run); a page range written without the channel | |
-| `GridTimeout` | the grid's kernels did not return within `grid_timeout`; the runtime closes the device at the process's exit | |
+| `GridTimeout` | the grid's kernels did not return within `grid_timeout`, nor after the stop flag the host then writes; the runtime closes the device at the process's exit | |
 
 A card stays held by a process from its first device open until that process exits,
 even after the device is closed: tt-metal's driver takes the chip's lock at the first

@@ -18,11 +18,20 @@ hand.
 | `pinned.cpp`, `pinned_main.cpp` | the pinned scenarios, run by hand (`--pinned`; no test runs them): seven here, four of the dynamic ones |
 | `scenarios.cpp`, `item_kernels.cpp` | the other scenarios, and a scenario's own compute kernels |
 | `messages_dispatch.cpp`, `messages_scenarios.cpp` | the submitter's two-pass end of a dynamic run, and the scenarios that run the generic dynamic kernels with the hop example |
+| `links_scenarios.cpp`, `link_kernels.cpp` | messages between two cards: two islands, a dispatcher each, and the kernels of their link cores |
 | `run.py` | builds the programs and runs the scenarios |
 
 `messages_scenarios.cpp` writes the forward example's arguments in the order its kernels
 read them (`km_messages.hpp`'s `kMessagesCArg*` words, then the example's own): a word
 added there, or a change in what one means, is made in `messages_config` too.
+
+`links_scenarios.cpp` runs a dynamic program over two islands of one simulated grid, a
+packet over a link being NoC writes to the other island. Each island has its own
+dispatcher and a link core whose reader and writer serve a link apiece with the
+runtime's `km_link.hpp`. Its cases are the ends of a run: many runs in a row whose last
+message crosses, runs in which nothing crosses, one of a link core's two CPUs asleep as
+the end goes out or as a run begins, and a stalled run ended by the stop flag. The page
+path (`km_pages.hpp`) is not simulated.
 
 ## Running it
 
@@ -76,6 +85,7 @@ Every scenario ends with these checks:
 
 It cannot show:
 - timing on the card;
+- a link's own rules: an odd size, a router's space, packets under way at a stop;
 - the real NoC's ordering;
 - the L1 data cache;
 - reads in flight: a read lands at the call;
@@ -127,6 +137,12 @@ between kernels.
 | `messages_gap` | 400 messages to one core, more than its slots hold; the first commit to its queue in DRAM is lost: the reader reports the gap with core and position, the grid stops |
 | `messages_overflow` | 800 messages to one core, more than its slots and its queue hold: the overflow is reported |
 | `messages_stall` | a core stalls in its body: the run stops and names it |
+| `links_runs` | four runs in a row over two islands, random targets, uneven delivery; against the replay |
+| `links_last_crosses` | twelve runs of one message whose last hop crosses |
+| `links_nothing_crosses` | five runs in which no message leaves its core |
+| `links_reader_ends_first`, `links_writer_ends_first` | a link core's other CPU sleeps as a run's end goes out, and wakes in the next run |
+| `links_one_begins_late` | a link core's writer comes to a run long after its ranks |
+| `links_stop` | a rank stalls in its body: the stop flag ends every kernel, the link cores' too |
 
 The `mb_` scenarios run at mailbox depths 1 and 4.
 
@@ -164,6 +180,10 @@ subject on the main branch.
   unpack without a limit and show the wait in their live word; unpack's own waits are
   the timed ones. Fixed by "Runtime: inspect a running core, give up one command at
   its deadline".
+- A run over four links did not end: a link core's two CPUs each looked for the end
+  command in the ring, and the one that passed it first marked it consumed for both. The
+  cases `links_reader_ends_first` and `links_writer_ends_first` show it with that look
+  put back. A link's service now ends with counter tile 0's ready line.
 - A card finding: a feeder deadline passed long before its time. The 64-bit wall clock
   was read through the high word that every core of a tile latches, so a read at the
   low word's carry could come out 2^32 cycles ahead. Fixed by "Device: the wall clock
@@ -172,9 +192,9 @@ subject on the main branch.
 ## Result
 
 At the last change to this folder:
-- all 39 scenarios pass in the one-level form;
+- all 46 scenarios pass in the one-level form;
 - 3 scenarios pass in the row-leader form;
-- all 39 pass under the thread sanitizer.
+- all 46 pass under the thread sanitizer.
 
 Times on the shared development host, from a cold build:
 - one form: about 17 s, of which 13 s is `random_jobs`;

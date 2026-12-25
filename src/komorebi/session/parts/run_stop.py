@@ -171,7 +171,19 @@ class StopMixin:
             wrong.append(f"error {result['error_name']} in {result['where_name']}")
         if result.get("failed"):
             wrong.append(result["failed"])
+        if getattr(self.backend, "late_grid", ""):
+            wrong.append(self._late_text())
         return "; ".join(wrong)
+
+    def _late_text(self):
+        """The grid's late return, with the cores that ended at the host's stop flag
+        (link cores too) and where each waited."""
+        gave, named = self.h["kEndGaveUp"], []
+        for core in range(len(self._state)):
+            report = device_state.core_state(self._state, core, self.h)
+            if gave in (report["reader_end"], report["writer_end"]):
+                named.append(describe_core({"core": core, **report}))
+        return f"{self.backend.late_grid}: {'; '.join(named) or 'no core recorded why'}"
 
     def _close_failed(self):
         """What a finish's close of the X280 runtime could not restore, as text ("" when

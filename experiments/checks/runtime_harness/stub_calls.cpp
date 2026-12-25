@@ -323,7 +323,7 @@ namespace kmsim {
         }
         uint32_t kind = 0, sequence = 0;
         if (
-            self->role == kWriter && core == g->n && off >= kDispAck &&
+            self->role == kWriter && core >= g->n && core != kDram && off >= kDispAck &&
             off < kDispAck + 16 * KM_RING_SLOTS
         ) {
             kind = 2;

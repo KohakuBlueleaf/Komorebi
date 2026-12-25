@@ -85,22 +85,50 @@ namespace km {
     }
 #endif
 
-    // The header's command: the payload of `bytes` into `to`.
-    inline void link_write(LinkHeaderAt header, uint64_t to, uint32_t bytes) {
+    // A payload's size: whole 16 bytes, for a link carries no less and drops a rest.
+    class LinkBytes {
+    public:
+        // `count` of `kEach` bytes; `kEach` alone.
+        template <uint32_t kEach>
+        static constexpr LinkBytes of(uint32_t count = 1) {
+            static_assert(kEach % 16 == 0, "a link carries whole 16 bytes");
+            return LinkBytes(count * kEach);
+        }
+
+        // A size known at run time only: its caller refused any but whole 16 bytes.
+        static constexpr LinkBytes checked(uint32_t bytes) {
+            return LinkBytes(bytes);
+        }
+
+        constexpr uint32_t bytes() const {
+            return bytes_;
+        }
+
+    private:
+        explicit constexpr LinkBytes(uint32_t bytes) : bytes_(bytes) {
+        }
+
+        uint32_t bytes_;
+    };
+
+    // The header's command: the payload of `size` into `to`.
+    inline void link_write(LinkHeaderAt header, uint64_t to, LinkBytes size) {
 #if defined(KM_WIRE)
-        (void)bytes;
+        (void)size;
         wire_set(header, kWireWrite, to);
 #else
-        header->to_noc_unicast_write(tt::tt_fabric::NocUnicastCommandHeader{to}, bytes);
+        header->to_noc_unicast_write(
+            tt::tt_fabric::NocUnicastCommandHeader{to}, size.bytes()
+        );
 #endif
     }
 
     // The payload into `to`, then `add` on the word at `counter` once it has landed.
     inline void link_counted_write(
-        LinkHeaderAt header, uint64_t to, uint64_t counter, uint16_t add, uint32_t bytes
+        LinkHeaderAt header, uint64_t to, uint64_t counter, uint16_t add, LinkBytes size
     ) {
 #if defined(KM_WIRE)
-        (void)bytes;
+        (void)size;
         wire_set(header, kWireCounted, to);
         header->counter_low = static_cast<uint32_t>(counter);
         header->counter_high = static_cast<uint32_t>(counter >> 32);
@@ -110,19 +138,19 @@ namespace km {
             tt::tt_fabric::NocUnicastAtomicIncFusedCommandHeader(
                 to, counter, add, true
             ),
-            bytes
+            size.bytes()
         );
 #endif
     }
 
     // A counted write's header again, to where it goes, for another payload and `add`.
-    inline void link_counted_again(LinkHeaderAt header, uint32_t add, uint32_t bytes) {
+    inline void link_counted_again(LinkHeaderAt header, uint32_t add, LinkBytes size) {
 #if defined(KM_WIRE)
-        (void)bytes;
+        (void)size;
         header->add = add;
 #else
         header->command_fields.unicast_seminc_fused.val = add;
-        header->payload_size_bytes = bytes;
+        header->payload_size_bytes = size.bytes();
 #endif
     }
 
@@ -135,8 +163,9 @@ namespace km {
     // The header's command: `count` pages of `page` bytes, one after another in the
     // payload, page i into to[i] (2 to kPacketPages pages).
     inline void link_scatter_write(
-        LinkHeaderAt header, const uint64_t* to, uint32_t count, uint32_t page
+        LinkHeaderAt header, const uint64_t* to, uint32_t count, LinkBytes size
     ) {
+        const uint32_t page = size.bytes();
         const uint16_t sizes[kPacketPages - 1] = {
             static_cast<uint16_t>(page),
             static_cast<uint16_t>(page),
@@ -157,8 +186,9 @@ namespace km {
         const uint64_t* to,
         uint64_t counter,
         uint16_t add,
-        uint32_t page
+        LinkBytes size
     ) {
+        const uint32_t page = size.bytes();
         header->to_noc_fused_unicast_scatter_write_atomic_inc(
             tt::tt_fabric::NocUnicastScatterAtomicIncFusedCommandHeader(
                 {to[0], to[1]}, counter, {static_cast<uint16_t>(page)}, add, true
@@ -672,19 +702,27 @@ namespace km {
                 link_header(held.area + KM_FORWARD_HEADERS + 128 * held.cpu, 1)
             );
             link_counted_write(
-                made, forward_far(at), forward_far(landed), 1, 128 + bytes
+                made,
+                forward_far(at),
+                forward_far(landed),
+                1,
+                LinkBytes::checked(128 + bytes)
             );
             ok = forward_across(made, head, 128 + bytes);
         } else {  // across, the head then the payload counted
             LinkHeaderAt made = (
                 link_header(held.area + KM_FORWARD_HEADERS + 128 * held.cpu, 1)
             );
-            link_write(made, forward_far(at), 128);
+            link_write(made, forward_far(at), LinkBytes::of<128>());
             ok = forward_across(made, head, 128);
             made = link_header(held.area + KM_FORWARD_HEADERS + 128 * held.cpu, 1);
             if (bytes != 0) {
                 link_counted_write(
-                    made, forward_far(at + 128), forward_far(landed), 1, bytes
+                    made,
+                    forward_far(at + 128),
+                    forward_far(landed),
+                    1,
+                    LinkBytes::checked(bytes)
                 );
             } else {
                 link_increment(made, forward_far(landed), 1);
