@@ -12,6 +12,7 @@ A class deriving `km.Program` may have `@km.thread` methods. A thread is one pie
 work, written straight. It runs on one core until one of five words sends it, or a value
 of it, to another; the compiler cuts it there. (The C programs that run on the X280
 cores are [X280 threads](threads.md), another thing.)
+New to it: [your first threads](../guides/first-threads.md), three small programs, whole.
 
 ```python
 class Lookup(km.Program):

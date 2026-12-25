@@ -20,6 +20,7 @@ travels or stays there and its bytes.
 
 The
 [reference page](../../docs/reference/thread-programs.md) has the language.
+To write a first one: [your first threads](../../docs/guides/first-threads.md).
 
 ```
 python lookup.py                 # 10000 threads of 43 steps on every core, checked
