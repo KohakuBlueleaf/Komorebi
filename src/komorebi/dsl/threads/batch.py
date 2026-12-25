@@ -255,6 +255,16 @@ class Batch:
                 )
             around.insert(0, function)
             inner = inner.args[0]
+        rows = isinstance(inner, ast.Call) and km_name(inner.func) == spelling(
+            "question_rows"
+        )
+        if around and (rows or getattr(inner, "id", None) in self.scope):
+            self.refuse(
+                node,
+                f"{around[0].name} is given {ast.unparse(inner)}, which is no product",
+                "call it on a product's result; what is done to the questions' values "
+                f"goes into the function km.{spelling('question_rows')} calls",
+            )
         if function is None or len(inner.args) != (3 if biased(function) else 2):
             self.refuse(
                 node,

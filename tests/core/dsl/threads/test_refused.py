@@ -8,6 +8,7 @@ from cut_fixture import cuts, line_of
 
 import komorebi as km
 from komorebi.dsl.threads.cut import cut_owner
+from komorebi.dsl.threads.making.host import HostProgram
 from komorebi.dsl.threads.owner import Owner
 
 
@@ -493,7 +494,38 @@ class LoopInBatch(Asked):
         return x
 
 
+class SumsAnswer(Lines):
+    @km.thread
+    def t(self, key: km.u32):
+        km.go(self.keys[key])
+        self.keys[key] += km.wait(self.t[key])  # here
+
+
+class AsksThread(Lines):
+    @km.thread
+    def t(self, key: km.u32):
+        found: km.u32 = km.ask(self.t[key], key)  # here
+        km.emit(self.keys[0], found)
+
+
+class NoLength(Lines):
+    @km.thread
+    def t(self, key: km.u32):
+        km.emit(self.keys[0], len(key))  # here
+
+
+class BentRows(Asked):
+    @km.batch(32)
+    def net(self, words: km.u32) -> km.fp32:
+        x = km.rows(spread(word) for word in words)
+        return bent(x)  # here
+
+
 REFUSED = [
+    (SumsAnswer, "an answer arrives later", "then self.keys[key] += value"),
+    (AsksThread, "is a thread, which gives no answer", "without @km.thread"),
+    (NoLength, "key is km.u32, which has no length", "km.Words[n]"),
+    (BentRows, "bent is given x, which is no product", "km.rows calls"),
     (
         ViewAfterGo,
         "row is a view of self.couples[key]",
@@ -610,6 +642,33 @@ def test_a_functions_own_line_is_named(thread, function, cause, instead):
     at = line_of(function, "# here")
     assert f"test_refused.{function.__name__}, line {at}" in text
     assert cause in text and instead in text.split(cause, 1)[1]
+
+
+class Made(km.Program):
+    SIZE = km.constant()
+    keys: km.Home[km.u32, 8]
+
+    @km.thread
+    def t(self, i: km.u32, n: km.u32):
+        km.emit(self.keys[i], n + self.SIZE)
+
+
+@pytest.mark.parametrize(
+    "given, run, said",
+    [
+        ({}, (), "the constant SIZE has no value; give it to the make, SIZE="),
+        ({"SIZE": 1, "kyes": 3}, (), "no state or constant kyes (its states: keys;"),
+        ({"SIZE": 1, "ranks": 0}, (), "ranks=0: an int of 1 or more"),
+        ({"SIZE": 1, "place": {"keys": "cyclic"}}, (), "give km.block, km.cyclic or"),
+        ({"SIZE": 1, "place": {"keys": [0, 1]}}, (), "keys has 8 indices; give one"),
+        ({"SIZE": 1}, (-5, 3), "-5 threads: how many is an int of 0 or more"),
+        ({"SIZE": 1}, (5, 2.5), "n=2.5; give an int from 0 to 4,294,967,295"),
+    ],
+)
+def test_a_make_or_a_run_says_what_to_give(given, run, said, monkeypatch):
+    monkeypatch.setattr(HostProgram, "build", lambda self, placed: None)
+    with pytest.raises(km.ProgramError, match=re.escape(said)):
+        Made.on_host(**given).run(Made.t, *run)
 
 
 @pytest.mark.parametrize(

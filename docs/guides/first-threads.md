@@ -351,8 +351,9 @@ Nearest.point (nearest.py:25): moving (km.go at line 26); 2 stops, 3 segments
 20,000 points in 4.3 ms, 12 answered together
 ```
 
-With the 8 frames a core has by itself the run took 9.4 ms: a thread that finds no
-frame goes round its core until one is free.
+Which questions meet is another in every run, and so is the time: 80 runs took from 3.4 to
+9.6 ms, half of them less than 5.6. With the 8 frames a core has by itself that middle is
+8.2 ms: a thread that finds no frame goes round its core until one is free.
 
 The host runs it too, with the products in numpy; as before, without `busy` and `batch`:
 

@@ -15,8 +15,14 @@ from komorebi.dsl.program import constants_given
 from komorebi.dsl.threads import report as reports
 from komorebi.dsl.threads.cut import cut_owner
 from komorebi.dsl.threads.front import NAME_OF, Tiles
-from komorebi.dsl.threads.making.running import spans_of
-from komorebi.dsl.threads.owner import Owner, km_name
+from komorebi.dsl.threads.making.running import spans_of, whole
+from komorebi.dsl.threads.owner import (
+    Owner,
+    constants_known,
+    km_name,
+    names_known,
+    no_host,
+)
 from komorebi.dsl.threads.pinned.order import order
 from komorebi.dsl.threads.pinned.place import RING, Placed
 from komorebi.dsl.threads.pinned.record import Tensor, record, recording
@@ -37,6 +43,7 @@ def prepare(cls):
     cls.__init__ = make
     cls.run = run
     cls.rank_of = rank_of
+    cls.on_host = classmethod(no_host)
     cls.report = classmethod(lambda cls: report(cut_owner(Owner(cls))))
     return True
 
@@ -94,13 +101,16 @@ def make(self, session, ranks=None, place=None, deadline=30.0, log=None, **given
     constants and states by name; `place`: {method: the range of ranks its threads run
     on}; `deadline`: seconds a run may take."""
     cls = type(self)
+    names_known(Owner(cls), given)
     constants, values = constants_given(cls, {}, given)
+    constants_known(cls, constants)
     self.owner = owner = Owner(cls, constants)
     self.session, self.deadline, self.log = session, deadline, log
     self.ranks = session.ranks if ranks is None else ranks
-    if not 1 <= self.ranks <= session.ranks:
+    if not whole(self.ranks) or not 1 <= self.ranks <= session.ranks:
         raise ProgramError(
-            f"{cls.__name__}: ranks={ranks}; the session has {session.ranks}"
+            f"{cls.__name__}: ranks={ranks!r}; give an int from 1 to {session.ranks}, "
+            "the session's cores"
         )
     self.methods, self.made = cut_owner(owner), {}
     place = dict(place or {})
@@ -109,12 +119,6 @@ def make(self, session, ranks=None, place=None, deadline=30.0, log=None, **given
         raise ProgramError(
             f"{cls.__name__}: place of {', '.join(place)}: a state of tiles is in "
             f"DRAM; place the threads, {', '.join(self.methods)}"
-        )
-    unknown = [name for name in values if name not in owner.placed]
-    if unknown:
-        raise ProgramError(
-            f"{cls.__name__} has no state or constant {unknown[0]} (its states: "
-            f"{', '.join(owner.placed)})"
         )
     self.states = {}
     for name, placed in owner.placed.items():
@@ -158,6 +162,8 @@ def run(self, threads, count, *args):
                 f"{type(self).__name__} has no thread {name!r}: "
                 f"{', '.join(self.methods)}"
             )
+    if not whole(count):
+        raise ProgramError(f"{count!r} threads: how many is an int of 0 or more")
     key = (names, count, args)
     if key not in self.made:
         self.made[key] = Run(self, names, count, args)

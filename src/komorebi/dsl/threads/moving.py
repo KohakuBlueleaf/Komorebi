@@ -127,6 +127,12 @@ class Moving:
                 merged = self.unit.function(rule, lines, node)
                 how = f"{at} = {merged.name}({at}, km_value);"
             kind = self.owner.placed[name].type
+            if isinstance(kind, Tiles):
+                lines.refuse(
+                    node,
+                    f"self.{name} holds tiles, and gets what is no tile",
+                    "give it a tile of a state, or what a tile function makes",
+                )
             self.carries(
                 lines,
                 node,

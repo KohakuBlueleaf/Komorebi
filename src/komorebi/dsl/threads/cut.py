@@ -145,7 +145,7 @@ class Thread(Function):
                 s,
                 "an answer arrives later, and gets a name of the thread",
                 f"write value: T = {ast.unparse(value)}, then "
-                f"{ast.unparse(s).split('=')[0].rstrip(' +-*/%&|^<>')} = value",
+                f"{ast.unparse(s).split('=')[0]}= value",
             )
         found.result = target.id if target is not None else None
         defs = {target.id} if target is not None else set()
@@ -196,10 +196,21 @@ class Thread(Function):
                     f"self.{name} is a km.{spelling(placed.kind)}: read only",
                     f"declare it {name}: km.{spelling('home')}[...], or emit to one",
                 )
+            if kind == "ask" and name in owner.threads:
+                self.refuse(
+                    s,
+                    f"self.{name} is a thread, which gives no answer",
+                    f"ask a method without @km.{spelling('thread')}, or send the "
+                    "thread a value and wait for one of its",
+                )
             self.refuse(
                 s,
                 f"self.{name} is not {what}",
-                f"name one of {', '.join(known) or 'none: declare one'}",
+                (
+                    f"name one of {', '.join(known)}"
+                    if known
+                    else "the class has none; declare one"
+                ),
             )
         if (kind != "ask" and len(call.args) != few) or len(call.args) < 1:
             self.refuse(s, f"{said} takes {few} argument(s)", f"write {shape}")

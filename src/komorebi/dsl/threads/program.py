@@ -22,6 +22,7 @@ from komorebi.dsl.threads.making.matrices import in_tiles
 from komorebi.dsl.threads.making.running import (
     BATCHES,
     BUSY,
+    COUNTERS,
     CYCLES,
     QUESTIONS,
     STATUS_WORDS,
@@ -41,7 +42,6 @@ from komorebi.program.several import IF_PRESENT, RVV
 
 # pack's CPU, which runs the threads, works out floats by its own instructions.
 FLOATS = {RVV: IF_PRESENT}
-COUNTERS = 2  # tiles that count messages, after the ranks
 
 
 def prepare(cls):
