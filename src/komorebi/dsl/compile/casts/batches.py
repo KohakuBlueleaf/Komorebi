@@ -142,18 +142,24 @@ def message_loop(frame, node, batch, row, name):
         loop = Block(head, "}", lines, {"km_messages"})
         return [], [*before, Line("#if defined(TRISC_PACK)"), loop, Line("#endif")]
     copy = Line(message_copied(name, batch.message, f"km_batch[{index}]"))
-    return [], [*before, Block(head, "}", [copy, *lines], {"km_messages"})]
+    loop = Block(head, "}", [copy, *lines], {"km_messages"})
+    return [], [*before, Line(message_held(name)), loop]
+
+
+def message_held(name):
+    """The C++ of a loop's one message array, made before it: 0 past the words its
+    class names, in each message it is copied from too."""
+    return f"uint32_t {name}[kMessageWords] = {{}};"
 
 
 def message_copied(name, cls, place):
-    """The C++ that copies message `place` of the packet into an array `name`, and
-    names its body (where an answer's is written)."""
+    """The C++ that copies the words of its class from message `place` of the packet
+    into the array `name`, and names its body (where an answer's is written)."""
+    sizes = {word: array.size for word, array in cls.arrays.items()}
+    end = max(first + sizes.get(word, 1) for word, first in cls.words.items())
     text = (
         f"const volatile tt_l1_ptr uint32_t* km_incoming = km_packet[{place}];\n"
-        f"uint32_t {name}[kMessageWords] = {{}};  // word 0: the runtime's\n"
-        "for (uint32_t km_word = 1; km_word < kMessageWords; km_word++) {\n"
-        f"    {name}[km_word] = km_incoming[km_word];\n"
-        "}"
+        f"km::take_words<{end}>({name}, km_incoming);"
     )
     if cls.body_bytes:
         text += f"\nkm::Body {expressions.body_name(name)} = km_packet.body({place});"

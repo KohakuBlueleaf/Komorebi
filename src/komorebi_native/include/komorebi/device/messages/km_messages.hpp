@@ -2085,6 +2085,29 @@ namespace km {
         }
     };
 
+    // Words 1 to kEnd - 1 of a message in L1 into `to`, up to eight loads and then
+    // their stores: a store right after its load waits for L1 at every word.
+    template <
+        uint32_t kEnd,
+        uint32_t kFirst = 1,
+        uint32_t kWords = (kEnd - kFirst < 8 ? kEnd - kFirst : 8)>
+    inline __attribute__((always_inline)) void take_words(
+        uint32_t* to, const volatile tt_l1_ptr uint32_t* from
+    ) {
+        uint32_t held[kWords];
+#pragma GCC unroll 8
+        for (uint32_t word = 0; word < kWords; word++) {
+            held[word] = from[kFirst + word];
+        }
+#pragma GCC unroll 8
+        for (uint32_t word = 0; word < kWords; word++) {
+            to[kFirst + word] = held[word];
+        }
+        if constexpr (kFirst + kWords < kEnd) {
+            take_words<kEnd, kFirst + kWords>(to, from);
+        }
+    }
+
     // A packet of messages in L1 (the input buffer's page), valid until done().
     struct Packet {
         uint32_t count;
