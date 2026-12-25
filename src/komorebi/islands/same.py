@@ -105,6 +105,11 @@ class SessionCalls:
         """Session.launch on the one device of a split card."""
         return self._same("launch()", lambda session: session).launch()
 
+    def keep_channel(self, own):
+        """Session.keep_channel on every island: its own host channel each."""
+        for session in self.sessions:
+            session.keep_channel(own)
+
     def channel_transfer(self, tensor, push):
         """Refused: each island has its own host channel and run."""
         raise KomorebiError(
