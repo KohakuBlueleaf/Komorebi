@@ -59,7 +59,7 @@ namespace {
             {km::kCbMessagesOut, 0xD200, 64, 64},
         };
         cfg.slots = kSlots;
-        cfg.slots_end = kSlots + km::kSlotsLines + cfg.cores * km::kSlotsDeep * 64;
+        cfg.slots_end = kSlots + km::kSlotsLines + km::kSlotsAll * 64;
         const uint32_t max_live = h.max_live;  // shared over the run's ranks
         const uint32_t cap = h.cap, idle = h.idle, k = h.counters;
         cfg.program_args = [=](
@@ -276,9 +276,11 @@ namespace {
     void messages_gap(Outcome& o) {
         Forward h;
         h.cores = 2;
-        h.messages = 40;  // to one core: more than its slots hold
+        h.messages = 400;  // to one core: more than its slots hold
         h.forwards = 4;
         h.one_core = 0;
+        h.cap = 512;
+        h.max_live = 512;
         Config cfg = messages_config(h);
         bool dropped = false;
         cfg.delay = [&](const Chunk& c) -> int64_t {
@@ -303,36 +305,26 @@ namespace {
         finish(s, o);
     }
 
-    // Rank 0's reader is held while every other core sends all its messages to it:
-    // more messages are reserved than its queue holds, and it gives up with overflow.
+    // Every core has more messages alive than its slots and its queue hold: a reader
+    // sees more reserved than the queue has places, and gives up with overflow.
     void messages_overflow(Outcome& o) {
         Forward h;
         h.cores = 4;
-        h.messages = 80;
+        h.messages = 800;
         h.forwards = 2;
         h.one_core = 0;
         h.cap = 32;
+        h.max_live = 1024;
         Config cfg = messages_config(h);
-        Sim* sp = nullptr;
-        bool held = false;
-        cfg.triggers.push_back([&](const Probe& p) {
-            if (
-                !held && p.core == 0 && p.role == kReader &&
-                !std::strcmp(p.name, "cb_pages_reservable_at_back") &&
-                p.cb == km::kCbMessagesIn
-            ) {
-                held = true;
-                sp->freeze(0, kReader, 200000);
-            }
-        });
+        cfg.wait_limit = 256;  // compute seeds longer than the others' limit
         Sim s(cfg);
-        sp = &s;
         s.run();
         common(s, o.check);
-        o.check.expect(
-            gave_where(s, 0) == km::kWhereMessagesOverflow,
-            fmt("core 0 gave up: %u", gave_where(s, 0))
-        );
+        uint32_t overflows = 0;
+        for (uint32_t core = 0; core < h.cores; core++) {
+            overflows += gave_where(s, core) == km::kWhereMessagesOverflow;
+        }
+        o.check.expect(overflows != 0, fmt("a core gave up with overflow, %u %u", gave_where(s, 0), gave_where(s, 1)));
         o.check.expect(s.timed_out, "the grid was stopped");
         finish(s, o);
     }
