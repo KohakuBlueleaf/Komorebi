@@ -213,16 +213,23 @@ def module_path(tree=None):
     out = cache_directory() / f"module-{key}" / MODULE_FILE
     if not out.is_file():
         print(
-            f"komorebi: building the native host module (none built of its sources "
-            f"in the cache): {out}",
+            "komorebi: building the native host module, once for these sources "
+            f"(about half a minute): {out}",
             file=sys.stderr,
             flush=True,
         )
+        started = time.monotonic()
         build_whole(
             out,
             lambda path: build.build_cxx(
                 "pymodule", tree, path, module_source(), includes=paths
             ),
+        )
+        seconds = time.monotonic() - started
+        print(
+            f"komorebi: the native host module built ({seconds:.0f} s)",
+            file=sys.stderr,
+            flush=True,
         )
     return out
 
