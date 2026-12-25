@@ -74,6 +74,34 @@ def sums_reserve(sums, room, buffer):
     )
 
 
+def sums_whole(frame, field_, buffer, tiles):
+    """Before a field of sums is read: zeros packed into its pages when no turn came
+    (nothing where the build knows that one did). A sum over no turn is zero."""
+    if frame.begun.pop(field_, None) == frame.blocks[-1]:
+        return ""
+    sums, room = frame.summed[field_], sums_room(field_)
+    frame.compiled.includes.add("fill")
+    packs = "".join(
+        f"        pack_tile<true>(0, {buffer}, {tile});\n" for tile in range(tiles)
+    )
+    return (
+        f"if (km_ok && {sums} == 0) {{  // no turn came: self.{field_} is zeros\n"
+        f"    {room} = {room} && compute.reserve_back({buffer}, {buffer}Pages);\n"
+        "    tile_regs_acquire();\n"
+        "    fill_tile_init();\n"
+        "    fill_tile(0, 0.0f);\n"
+        "    tile_regs_commit();\n"
+        "    tile_regs_wait();\n"
+        f"    if ({room}) {{\n"
+        f"        KM_PACK_FORMAT({buffer});\n"
+        f"{packs}"
+        "    }\n"
+        "    tile_regs_release();\n"
+        f"    {sums}++;\n"
+        "}\n"
+    )
+
+
 def sums_room_line(field_):
     """A field of sums' room, declared beside its count of sums."""
     return f"bool {sums_room(field_)} = true;  // pack holds self.{field_}'s pages"

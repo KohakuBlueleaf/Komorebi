@@ -512,6 +512,8 @@ def range_loop(frame, node, call):
     loop["body"] = node.body  # a running total's line stands in it (carries)
     frame.loops.append(loop)
     before = set(frame.scope)
+    if first.isdigit() and end.isdigit() and int(first) < int(end):
+        frame.runs.add(id(node.body))
     body_m, body_c = frame.statements(node.body)
     body_c += loop.pop("frees", [])
     body_c += dst_tiles.carried_back(frame, loop)

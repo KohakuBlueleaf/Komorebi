@@ -137,7 +137,7 @@ def run(frame):
         )
     compute[marks[1] : marks[1]] = block_lines(frame)
     movement[marks[0] : marks[0]] = block_lines(frame)
-    movement += frame.opening_b + body_m + put_waits(frame)
+    movement += body_m + put_waits(frame)
     compute += frame.opening + body_c + dst_tiles.carried_end(frame)
     if spans is not None:
         if not any(call[0] == name for call in frame.compiled.tile_calls):

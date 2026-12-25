@@ -539,7 +539,8 @@ def compile_units(recipe, name, kernel, part, units, cache, slot_bytes, index):
     for number, (text, defines, compile_args, keep) in enumerate(units):
         defines = {**base_defines, **defines}
         key = hashlib.sha256(repr((recipe, defines, compile_args)).encode()).hexdigest()
-        wrapper = scratch / f"{stem}-{number}-{key[:16]}.cpp"
+        name_of = f"{stem}-{number}-{key[:16]}-{overlay.text_key(text)}"
+        wrapper = scratch / f"{name_of}.cpp"
         overlay.write_into(wrapper, text)
         preprocessed = wrapper.with_suffix(".ii")
         overlay.run_into(

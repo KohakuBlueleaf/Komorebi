@@ -900,16 +900,7 @@ def field_product(frame, node, field_, call):
     buffer = f"kField{camel(field_)}"
     row, column, k = (f"km_{n}{node.lineno}" for n in ("sub_row", "sub_column", "k"))
     field_fills.producer(frame, node, field_, "product")
-    sums = frame.summed.get(field_)
-    if sums is None:
-        sums = f"km_sums_{field_}"
-        frame.summed[field_] = sums
-        frame.compiled.summed_fields.add(f"kField{camel(field_)}")
-        frame.opening.append(Line(f"uint32_t {sums} = 0;  // self.{field_}'s"))
-        frame.opening.append(Line(sums_room_line(field_)))
-        frame.opening_b.append(  # mover B counts the same sums: its write's
-            Line(f"uint32_t {sums} = 0;  // self.{field_}'s", mover="B")
-        )
+    sums = sums_count(frame, field_)
     frame.compiled.includes |= {"matmul", "pack"}
     frame.compiled.unpack_fp32.add(buffer)
     frame.compiled.products.append(
@@ -982,7 +973,7 @@ def field_product(frame, node, field_, call):
         f"    km::broadcast_done({b.name}, {b.name}Pages);\n"
         "}"
     )
-    return [Line(f"{sums}++;", mover="B")], [Line(text, {"km_ok"})]
+    return [], [Line(text, {"km_ok"})]
 
 
 def fill_turn_loop(frame, field):
@@ -1432,8 +1423,6 @@ def stream_field_product(frame, node, field_, function, a, b):
     stream_operands(frame, node, function, a, b, columns, f"self.{field_}")
     state = frame.loop_states[-1]
     state["whole"] = True  # the product takes the block, not its tiles
-    # mover B counts the loop's blocks into each field the loop adds to
-    state.setdefault("sums", []).append(sums)
     buffer = f"kField{camel(field_)}"
     inner = a.buffer.block
     width = max(w for w in range(1, DST_HALF + 1) if columns % w == 0)
@@ -1634,17 +1623,23 @@ def sums_field(frame, node, field_):
             f"declare self.{field_}: km.L1[km.fp32, rows, columns, 32, 32]",
         )
     field_fills.producer(frame, node, field_, "product")
-    sums = frame.summed.get(field_)
-    if sums is None:
-        sums = f"km_sums_{field_}"
-        frame.summed[field_] = sums
+    return sums_count(frame, field_)
+
+
+def sums_count(frame, field_):
+    """The name of compute's count of the sums made in a field since it was read; and
+    where, from this line on, the field surely has one (Frame.begun)."""
+    if frame.begun.get(field_) not in frame.blocks:
+        at = len(frame.blocks) - 1
+        while at > 0 and frame.blocks[at] in frame.runs:
+            at -= 1
+        frame.begun[field_] = frame.blocks[at]
+    if field_ not in frame.summed:
+        sums = frame.summed[field_] = f"km_sums_{field_}"
         frame.compiled.summed_fields.add(f"kField{camel(field_)}")
         frame.opening.append(Line(f"uint32_t {sums} = 0;  // self.{field_}'s"))
         frame.opening.append(Line(sums_room_line(field_)))
-        frame.opening_b.append(  # mover B counts the same sums: its write's
-            Line(f"uint32_t {sums} = 0;  // self.{field_}'s", mover="B")
-        )
-    return sums
+    return frame.summed[field_]
 
 
 def turned_blocks(frame, a, b, names, inner, columns, sides):

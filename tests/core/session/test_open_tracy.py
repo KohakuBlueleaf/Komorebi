@@ -3,6 +3,7 @@ the native module loads (Tracy's listener reads it then), and the load returns o
 Tracy listens (the native load needs a tt-metal tree: the tree-tests lane)."""
 
 import os
+import socket
 import subprocess
 import sys
 
@@ -55,7 +56,8 @@ def test_the_native_load_returns_once_tracy_listens(tmp_path):
     )
     paths = [os.path.join(ROOT, "src"), os.environ.get("PYTHONPATH", "")]
     env = dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in paths if p))
-    env.pop("TRACY_PORT", None)
+    with socket.create_server(("", 0)) as free:  # Tracy's own may all be taken
+        env["TRACY_PORT"] = str(free.getsockname()[1])
     done = subprocess.run(
         [sys.executable, "-c", code],
         env=env,

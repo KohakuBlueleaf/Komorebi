@@ -139,3 +139,32 @@ def test_a_part_links_from_its_own_name_while_a_build_beside_replaces_it(
     (tmp_path / "mark.replaced").write_text("")
     builder.join(60)
     assert builder.exitcode == 0
+
+
+def test_two_trees_with_one_cache_each_get_their_own_part(tmp_path, monkeypatch):
+    """A build of another tree's source, same name and flags, between this one's
+    preprocessing and its compile: neither is given the other's code."""
+    recipe, cache = toolchain(tmp_path), tmp_path / "cache"
+    trees = [tmp_path / name for name in ("one", "two")]
+    for tree in trees:
+        tree.mkdir()
+        (tree / "reader.cpp").write_text(f"int {tree.name}();\n")
+    run_into, inner = overlay.run_into, []
+
+    def object_of(tree):
+        made = overlay.declare("race", {"reader": tree / "reader.cpp"}, 2)
+        linked, elf, _ = overlay.build_part_cached(
+            recipe, made, "reader", "reader", cache
+        )
+        return (elf.parent / "part.o").read_bytes()
+
+    def beside(out, command_of, cwd=None):
+        run_into(out, command_of, cwd)
+        if out.suffix == ".ii" and not inner:
+            inner.append(None)
+            inner[0] = object_of(trees[1])
+
+    monkeypatch.setattr(overlay, "run_into", beside)
+    objects = [object_of(trees[0]), *inner]
+    for tree, code in zip(trees, objects, strict=True):
+        assert str(tree / "reader.cpp").encode() in code

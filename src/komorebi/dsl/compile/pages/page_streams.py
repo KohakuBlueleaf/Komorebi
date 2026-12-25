@@ -452,6 +452,9 @@ def read_loop(frame, node, call, streams=None):
         }
     )
     handler_buffers.held_cast_movers(frame, node, [r["letters"] for r in reads])
+    turns = (reads[0]["pages"].count, reads[0]["repeat"])
+    if all(count.isdigit() and int(count) > 0 for count in turns):
+        frame.runs.add(id(node.body))
     body_m, body_c = frame.statements(node.body)
     body_c += dst_tiles.scan_end(frame, frame.loop_states[-1])
     state = frame.loop_states.pop()
@@ -517,17 +520,8 @@ def read_loop(frame, node, call, streams=None):
         == (None, None, 1, None, "1")
         for r in reads
     )
-    if plain and not (copied or pushed or state.get("sums")):
+    if plain and not (copied or pushed):
         frame.lone_moves.add(id(move))
-    movement.extend(  # a sum a block into each field, as compute counts them
-        Line(
-            f"{sums} += ({first['pages'].count} + "
-            f"{first['buffer'].name}Block - 1) / {first['buffer'].name}Block;",
-            range_uses(first["pages"], frame),
-            mover="B",
-        )
-        for sums in state.get("sums", ())
-    )
     for read in reads:  # after the loop: what each mover moved (a mover's body)
         frame.scope[read["name"]] = Value("moved", f"km_moved{number}", move=move)
     wait(frame.where, frame.compiled.waits, node, "mover A", WAIT_DATA)

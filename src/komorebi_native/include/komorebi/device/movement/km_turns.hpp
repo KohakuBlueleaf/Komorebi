@@ -17,9 +17,8 @@ namespace km {
     constexpr uint32_t kTurnsBlocks = 20;  // each of its blocks: first read, reads,
     constexpr uint32_t kTurnsBlockWords = 4;  // first copy, copies (words of the plan)
 
-    // A read: a page, then its tile of the block, or its place among the staged rows
-    // (those come first), then the copies that can be made once it and those before
-    // it have landed.
+    // A read: a page, its tile of the block or its place among the staged rows (they
+    // come first), then the copies possible once it and those before it have landed.
     constexpr uint32_t kTurnsReadWords = 3;
     constexpr uint32_t kTurnsStaged = 1u << 31;  // ... | half planes << 16 | row tile
     // A copy, of rows r.. of a tile's face pair: to in rows | rows << 16, then from in

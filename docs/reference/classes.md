@@ -2265,9 +2265,12 @@ A product's sum is in one of two places:
 
 A field of sums starts from zero at each command: its first block packs without the L1
 accumulation, and its count of sums is 0 at the handler's start; nothing of one
-command's sums is kept for the next. One loop may add two products into two fields
-(`self.h += self.p(xb, w1b)` and `self.g += self.p(xb, w3b)`, X's block read once for
-both): each is counted on mover B for its write, and a product whose setup differs from
+command's sums is kept for the next. A sum over no turn is zero: where the loop had none
+(a rank whose share of the stream is empty, `range(n)` with n = 0, a branch not taken),
+the reduce, the write or the tile function that reads the field packs zeros into it
+first. A loop whose count of turns the build knows has no such lines. One loop may add
+two products into two fields (`self.h += self.p(xb, w1b)` and `self.g += self.p(xb,
+w3b)`, X's block read once for both): a product whose setup differs from
 the loop's first (W's format, the block's shape, a turn) sets its own before its K
 tiles and the first's after them. A tile function of a product's sums is written in
 the same handler: of DST sums, `y.pages(first, n).write(act(acc))` runs act's body on

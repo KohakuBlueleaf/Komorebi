@@ -15,6 +15,7 @@ from komorebi.dsl.compile.dst.dst_code import (
     on_chip,
     pack,
     sums_room,
+    sums_whole,
 )
 from komorebi.dsl.compile.pages import field_fills, page_streams, page_words, ranges
 from komorebi.dsl.compile.source import (
@@ -837,13 +838,13 @@ def write_function_of_sums(frame, node, pages, call):
     parameters = list(inspect.signature(function.function).parameters)
     buffers = {f: f"kField{camel(f)}" for f in fields}
     counts = [frame.summed[f] for f in fields]
-    made = " && ".join(f"{sums} > 0" for sums in counts)
     tile, out_room = f"km_tile{node.lineno}", f"km_room{node.lineno}"
     lines = [f"// {line_text(frame.where, node)}: {function.name} of the fields' sums"]
     for f in fields:
-        buffer, sums = buffers[f], frame.summed[f]
+        buffer = buffers[f]
         lines += [
-            f"if (km_ok && {sums} > 0) {{",
+            *sums_whole(frame, f, buffer, rows * columns).splitlines(),
+            "if (km_ok) {",
             f"    if ({sums_room(f)}) {{  // pack's: its pages held",
             f"        cb_push_back({buffer}, {buffer}Pages);",
             "    }",
@@ -852,7 +853,7 @@ def write_function_of_sums(frame, node, pages, call):
         ]
     first = buffers[fields[0]]
     lines += [
-        f"if (km_ok && {made}) {{",
+        "if (km_ok) {",
         f"    KM_UNPACK_FORMAT_A({first});",
         f"    copy_init({first});",
         f"    MATH((km_tile::{cxx}_init()));  // {function.name}'s setup",
@@ -886,19 +887,16 @@ def write_function_of_sums(frame, node, pages, call):
     whole = str(written[0]) == str(rows)
     part = "" if whole else f"{row} < ({written[0]}) &&\n    "
     movement = [
-        f"if ({made}) {{",
-        f"    for (uint32_t {row} = 0; {row} < {rows}; {row}++) {{",
-        f"        if (!movement.wait_front({out.name}, {columns}) ||",
-        f"            {'(' if part else ''}{part}!km::write_pages(movement, "
+        f"for (uint32_t {row} = 0; {row} < {rows}; {row}++) {{",
+        f"    if (!movement.wait_front({out.name}, {columns}) ||",
+        f"        {'(' if part else ''}{part}!km::write_pages(movement, "
         f"command, {tensor}, {pages.first} + {row} * {row_step}, {written[1]}, "
         f"get_read_ptr({out.name})){')' if part else ''}) {{",
-        "            return false;",
-        "        }",
-        "        noc_async_writes_flushed();",
-        f"        cb_pop_front({out.name}, {columns});",
+        "        return false;",
         "    }",
+        "    noc_async_writes_flushed();",
+        f"    cb_pop_front({out.name}, {columns});",
         "}",
-        *[f"{sums} = 0;" for sums in counts],
     ]
     frame.compiled.tile_calls.append(
         (frame.method.name, node.lineno, line_text(frame.where, node), function, cxx)
@@ -1187,13 +1185,14 @@ def write_sums(frame, node, pages, field_, pushed=False):
         f"km_ok = km_ok && compute.wait_front({buffer}, {buffer}Pages);\n"
         "if (km_ok) {\n"
         if pushed
-        else f"if (km_ok && {sums} > 0) {{\n"
+        else f"{sums_whole(frame, field_, buffer, rows * columns)}"
+        "if (km_ok) {\n"
         f"    if ({room}) {{  // pack's: its pages held\n"
         f"        cb_push_back({buffer}, {buffer}Pages);\n"
         "    }\n"
         f"    km_ok = compute.wait_front({buffer}, {buffer}Pages);\n"
         "}\n"
-        f"if (km_ok && {sums} > 0) {{\n"
+        "if (km_ok) {\n"
     )
     compute = (
         f"// self.{field_}'s sums, packed again in {dtype}\n"
@@ -1242,9 +1241,6 @@ def write_sums(frame, node, pages, field_, pushed=False):
         f"    cb_pop_front({out.name}, {columns});\n"
         "}"
     )
-    if not pushed:  # under compute's condition of the pack: a sum was made
-        inner = "\n".join("    " + line for line in movement.split("\n"))
-        movement = f"if ({sums} > 0) {{\n{inner}\n}}\n{sums} = 0;"
     frame.compiled.includes |= {"pack", "ask"}
     handler_buffers.moved(frame, node, pages.tensor, "page write")
     wait(frame.where, frame.compiled.waits, node, "compute", WAIT_OUTPUT)
