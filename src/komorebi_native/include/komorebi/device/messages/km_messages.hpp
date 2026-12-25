@@ -2374,14 +2374,12 @@ namespace km {
                     volatile tt_l1_ptr uint32_t* record = (
                         l1(area + fetch_message_at(fetches_, message_bytes_))
                     );
+                    fill(record, message);
                     // word 0: its slot where a queue's message has its mark
                     record[0] = (
                         (handler & 0xFF) << kMessagesHandlerShift |
                         fetches_ % KM_MESSAGES_FETCH
                     );
-                    for (uint32_t word = 1; word < message_bytes_ / 4; word++) {
-                        record[word] = message[word];
-                    }
                     if (body_bytes_ != 0) {
                         record[kMessagesBodyWord] = 0;  // its body stays behind
                     }
@@ -2843,6 +2841,25 @@ namespace km {
             return false;
         }
 
+        // Pack: a message's words into L1, eight loads and eight stores at a time; the
+        // caller writes word 0 after. A message is whole lines of 16 words.
+        void fill(volatile tt_l1_ptr uint32_t* to, const uint32_t* message) const {
+            const uint32_t* end = message + message_bytes_ / 4;
+            for (; message != end; message += 8, to += 8) {
+                const uint32_t a = message[0], b = message[1], c = message[2];
+                const uint32_t d = message[3], e = message[4], f = message[5];
+                const uint32_t g = message[6], h = message[7];
+                to[0] = a;
+                to[1] = b;
+                to[2] = c;
+                to[3] = d;
+                to[4] = e;
+                to[5] = f;
+                to[6] = g;
+                to[7] = h;
+            }
+        }
+
         // Pack: one outgoing message, word 0 the destination core and the handler; in a
         // program with bodies word 1 is `body` (bytes, address / 64 above; 0: none).
         void push_out(uint32_t destination, const uint32_t* message, uint32_t body) {
@@ -2850,9 +2867,7 @@ namespace km {
             if (outgoing == nullptr) {
                 return;
             }
-            for (uint32_t word = 1; word < message_bytes_ / 4; word++) {
-                outgoing[word] = message[word];
-            }
+            fill(outgoing, message);
             if (body_bytes_ != 0) {
                 outgoing[kMessagesBodyWord] = body;
             }
@@ -2938,28 +2953,37 @@ namespace km {
             cb_push_back(kCbMessagesOut, 1);
         }
 
-        // Pack: a free outgoing page (with a timeout, observes the stop flag).
-        bool page_free() {
-            volatile tt_reg_ptr uint32_t* acked = (
-                get_cb_tiles_acked_ptr(kCbMessagesOut)
+        // Pack: whether an outgoing page is free.
+        static bool page_is_free() {
+            const uint16_t used = (
+                static_cast<uint16_t>(
+                    get_local_cb_interface(kCbMessagesOut).tiles_received -
+                    ckernel::reg_read(
+                        static_cast<uint32_t>(reinterpret_cast<uintptr_t>(
+                            get_cb_tiles_acked_ptr(kCbMessagesOut)
+                        ))
+                    )
+                )
             );
+            return get_local_cb_interface(kCbMessagesOut).fifo_num_pages - used >= 1;
+        }
+
+        // Pack: a free outgoing page. The wait is a call, so that a send has none of
+        // its cost, nor its code, while pages are free.
+        bool page_free() {
+            if (!page_is_free() && !page_waited()) {
+                return false;
+            }
+            cb_reserve_back(kCbMessagesOut, 1);
+            return true;
+        }
+
+        // The wait for one (with a timeout, observes the stop flag).
+        __attribute__((noinline)) bool page_waited() {
             const uint32_t code = poll_stop(
                 l1(control_ + KM_CONTROL_STOP),
-                [&] {
-                    const uint16_t used = (
-                        static_cast<uint16_t>(
-                            get_local_cb_interface(kCbMessagesOut).tiles_received -
-                            ckernel::reg_read(
-                                static_cast<uint32_t>(
-                                    reinterpret_cast<uintptr_t>(acked)
-                                )
-                            )
-                        )
-                    );
-                    return (
-                        get_local_cb_interface(kCbMessagesOut).fifo_num_pages - used >=
-                        1
-                    );
+                [] {
+                    return page_is_free();
                 },
                 wait_,
                 0
@@ -2970,7 +2994,6 @@ namespace km {
                 command_gave_up(control_, kStCompute, code, kWhereCOutput, 0, run_);
                 return false;
             }
-            cb_reserve_back(kCbMessagesOut, 1);
             return true;
         }
 
