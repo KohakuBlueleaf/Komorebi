@@ -62,6 +62,8 @@ def run(script, args=(), cards=(0,), cluster=None, arch="blackhole"):
     if cluster is None:  # the shipped mock of `cards`: only they are visible
         env["TT_VISIBLE_DEVICES"] = ",".join(str(card) for card in cards)
     env.setdefault("TT_METAL_SLOW_DISPATCH_MODE", "1")
+    if arch == "blackhole":  # a card has DRAM cores, whose firmware a mock skips
+        env.setdefault("TT_METAL_ENABLE_BLACKHOLE_DRAM_PROGRAMMABLE_CORES", "1")
     command = [sys.executable, "-c", CHILD, str(script), *args]
     with tempfile.TemporaryDirectory() as folder:
         env[MEMORY] = str(Path(folder) / "kernel_buffer.json")
