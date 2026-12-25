@@ -1893,6 +1893,44 @@ them is refused by name.
 
 Described in [Islands, a kernel's page reads and writes](islands.md#a-kernels-page-reads-and-writes).
 
+### Pages crossing between two cards beside heavy copies in DRAM (open)
+
+**The hazard.** Two Blackhole cards can hang when pages cross between them while the
+other cores copy from DRAM to DRAM as fast as they can. No kernel is at fault and no
+wait names a cause: the network on the chip (the NoC) stops moving. The time-out that
+follows reports ordinary commands, a copy among them, with "cores: none named" or cores
+that wait for data. Met and measured on 2026-12-25, both ways at once: on each card one
+core asks its link cores to carry 288 pages of 4 KiB from this card's DRAM into the other
+card's, and 117 cores copy 16 MiB from DRAM to DRAM, again and again. `session.cross` and
+`km::read_pages` of another island's pages have the link cores read DRAM the same way;
+they were not measured beside such copies.
+
+| What ran, 10 s at most | Rounds |
+|---|---|
+| both together | hung after 15 |
+| both, each link CPU held to 3 open reads of 4 pages | hung after 171, 18 and 3 (three runs) |
+| so held, the copies alone | 36,156, every page right |
+| so held, the crossing pages alone | 44,397, every page right |
+
+What the NoC's own counters showed in the two hangs after which every core, DRAM and
+Ethernet tile was read: NoC 0 is empty on both cards and so is NoC 1 of one card. On NoC 1 of the other
+card, DRAM tiles owe answers to the link cores' reads; in the hang of the load above they
+also hold writes of the copying cores that arrived in part, and nearly every core has one
+write it cannot send.
+Either card can be the one. The size of a link CPU's buffer and the number of reads it
+keeps open do not decide it: with fewer open reads a milder load ran 29,500 rounds and the
+load above still hung. The cause is not known.
+
+**The rule.** Do not run both at full rate: let the crossing finish before a large copy
+starts, or the copy before the crossing. Give every command a deadline and every wait a
+time-out, so that a hang ends as an error. That does not save the run: in each of these
+hangs the kernels did not return after the stop, so the process has to end, and the cards
+were reset before the next one.
+
+**The guard.** None. A deadline names the commands that did not finish, not this cause.
+
+Described in [Islands, pages across a link](islands.md#pages-across-a-link).
+
 ### A line read across as it lands
 
 **The hazard.** A link core's lines (an ask, a put, a far or a delivery line, 64 bytes)
