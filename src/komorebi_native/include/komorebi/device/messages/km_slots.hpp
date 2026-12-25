@@ -88,8 +88,8 @@ namespace km {
             noc_async_write_one_packet(from, to, 16);
         }
 
-        // One byte at `to`, whose address there is `address`; acknowledged, never posted:
-        // the receiver looks at its counts only when such a write has landed.
+        // One byte at `to`, whose address there is `address`; acknowledged, never
+        // posted: the receiver looks at its counts only when such a write has landed.
         void byte(uint64_t to, uint32_t address, uint32_t value) {
             const uint32_t at = address & 15;  // the NoC keeps a byte's place in 16
             volatile tt_l1_ptr uint8_t*
@@ -217,8 +217,8 @@ namespace km {
         }
 
     private:
-        // The acknowledged writes whose bytes are here, over both NoCs, this core's own to
-        // itself too. A posted write, an atomic or a plain store is not counted.
+        // The acknowledged writes whose bytes are here, over both NoCs, this core's own
+        // to itself too. A posted write, an atomic or a plain store is not counted.
         static uint32_t landed() {
             return (
                 NOC_STATUS_READ_REG(0, NIU_SLV_WR_ACK_SENT) +
