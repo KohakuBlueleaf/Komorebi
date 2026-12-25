@@ -65,11 +65,6 @@ def parse():
     parser.add_argument("--idle-cycles", type=int, default=20000)
     parser.add_argument("--counters", type=int, default=2)
     parser.add_argument(
-        "--message-links",
-        action="store_true",
-        help="a message service on every link (opt-in), else link 0's alone",
-    )
-    parser.add_argument(
         "--hold-links",
         action="store_true",
         help="two cards: hold_links=True (every rank, links its own); else deliveries",
@@ -127,7 +122,6 @@ def open_session(args, cards):
         cards=cards,
         links=args.links,
         kernel_bytes=args.kernel_bytes,
-        message_links=args.message_links,
         log=log,
     )
 

@@ -1522,6 +1522,12 @@ namespace km {
             status(KM_MESSAGES_GAVE_UP, head, where);
             reader.gave_up(kStReader, kGaveStop, kWhereData, slot(command), run);
         }
+#if defined(KM_LINKS)
+        if (where == 0 && counter) {  // the run is over: the links' services look here
+            reader.control(KM_CONTROL_TAILS)[1] = 0;
+            invalidate_l1_cache();
+        }
+#endif
         // Compute leaves its loop on the end packet (or on the stop flag).
         if (reader.poll(
             [] {
@@ -1537,8 +1543,11 @@ namespace km {
     }
 
     // Where a writer's messages go when their rank is not on this island:
-    // nowhere (every destination is local). km_link.hpp's LinkOut takes the others.
+    // nowhere (every destination is local). km_blocks.hpp's Blocks takes the others.
     struct LocalOnly {
+        // Whether lines for the other card go in blocks, and its lines are handed on.
+        static const bool kCrosses = false;
+
         bool takes(uint32_t) const {
             return false;
         }
@@ -1587,13 +1596,16 @@ namespace km {
             return end_;
         }
 
-        // The page at end(), for `receiver` (KM_CORES_MAX or above: linked to none).
+        // The page at end(), for core `receiver`, for the other card (kAcross) or
+        // linked to none (above).
+        static const uint32_t kAcross = KM_CORES_MAX;
+
         void add(uint32_t receiver) {
             const uint32_t page = end_;
-            receiver_[page] = receiver < KM_CORES_MAX ? receiver : kMessagesOutNone;
+            receiver_[page] = receiver <= kAcross ? receiver : kMessagesOutNone;
             next_[page] = kMessagesOutNone;
             gone_[page] = false;
-            if (receiver < KM_CORES_MAX) {
+            if (receiver <= kAcross) {
                 if (last_[receiver] != kMessagesOutNone) {
                     next_[last_[receiver]] = page;
                 }
@@ -1642,7 +1654,7 @@ namespace km {
         }
 
         uint32_t first_, end_, pages_, count_ = 0;
-        uint8_t last_[KM_CORES_MAX];  // a receiver: its newest page
+        uint8_t last_[KM_CORES_MAX + 1];  // a receiver: its newest page
         uint8_t receiver_[kMessagesOutPages], next_[kMessagesOutPages];
         bool gone_[kMessagesOutPages];
     };
@@ -1679,6 +1691,9 @@ namespace km {
         uint32_t taken = 0, sent = 0, where = 0, flag = 0, lost_to = 0;
         uint32_t bodies = 0;
         messages[KM_MESSAGES_SENT / 4] = 0;
+        // of the run, for the link's quiet: lines for the other card, lines from it
+        volatile tt_l1_ptr uint32_t* across = messages + KM_MESSAGES_SENT / 4 + 1;
+        across[0] = across[1] = 0;
         writer_flags[kMessagesFlagBodies] = 0;
         writer_flags[1] = 0;
         writer_flags[0] = run;
@@ -1733,19 +1748,30 @@ namespace km {
         auto settle = [&] {
             if (slots.empty()) {
                 moved = wall64();
-                return;
+            } else {
+                slots.settle(
+                    writer,
+                    [&](uint32_t pages, uint32_t left, uint32_t put, uint32_t handed) {
+                        moved = wall64();
+                        free_pages(pages);
+                        sent += pages;
+                        KM_MSTAMP(messages_stamp(stamps, kStampTaken, pages));
+                        messages[KM_MESSAGES_SENT / 4] = sent;
+                        if (left != 0) {  // compute may change a body's L1 again
+                            bodies += left;
+                            writer_flags[kMessagesFlagBodies] = bodies;
+                        }
+                        if constexpr (Away::kCrosses) {
+                            away.landed(put, handed);
+                            across[0] = across[0] + put;
+                            across[1] = across[1] + handed;
+                        }
+                    }
+                );
             }
-            slots.settle(writer, [&](uint32_t pages, uint32_t left) {
-                moved = wall64();
-                free_pages(pages);
-                sent += pages;
-                KM_MSTAMP(messages_stamp(stamps, kStampTaken, pages));
-                messages[KM_MESSAGES_SENT / 4] = sent;
-                if (left != 0) {  // compute may change a body's L1 again
-                    bodies += left;
-                    writer_flags[kMessagesFlagBodies] = bodies;
-                }
-            });
+            if constexpr (Away::kCrosses) {
+                away.settle(writer, slots);
+            }
         };
         // Every group landed and told; false: not within the wait limit.
         auto settle_all = [&] {
@@ -1760,16 +1786,21 @@ namespace km {
             }
             return true;
         };
-        // The outgoing pages `places` into `destination`'s queue, the first with its
-        // body: one add on a counter tile reserves their positions.
+        // The lines `places` from `base` on (the first with its body, `handed`: as in
+        // SlotsOut::lines) into `destination`'s queue: one add on a tile reserves them.
         uint32_t ready = 0;  // counter tiles seen READY for this run, a bit each
         auto queue_lines = [&](
             uint32_t destination,
+            uint32_t base,
             const uint8_t* places,
             uint32_t lines,
             uint32_t body,
-            uint32_t body_bytes
+            uint32_t body_bytes,
+            uint32_t handed = 0
         ) {
+            auto line_at = [&](uint32_t line) {
+                return base + places[line] * message_bytes;
+            };
             const uint32_t tile = message_ranks.counter_core(offset + destination);
             const uint32_t bit = 1u << (tile - message_ranks.tile_core(0));
             if ((ready & bit) == 0) {
@@ -1848,8 +1879,7 @@ namespace km {
                 );
             }
             for (uint32_t line = 0; line < lines; line++) {
-                *message_mark_half(out_page(places[line])) = line == 0 ? 0
-                                                                       : marks(line);
+                *message_mark_half(line_at(line)) = line == 0 ? 0 : marks(line);
             }
             invalidate_l1_cache();  // a fence: the NoC reads the stored words
             for (uint32_t line = 0; line < lines;) {  // neighbours in one write
@@ -1860,19 +1890,55 @@ namespace km {
                 while (chunk < most && places[line + chunk] == places[line] + chunk) {
                     chunk++;
                 }
-                noc_async_write(
-                    out_page(places[line]), queue_noc(at), chunk * message_bytes
-                );
+                noc_async_write(line_at(line), queue_noc(at), chunk * message_bytes);
                 line += chunk;
             }
             slots.commit(
-                out_page(places[0]),
+                line_at(0),
                 queue_noc(first_position & mask),
                 marks(0),
                 x280 ? 0 : messages_bell(writer, destination),
                 lines,
-                body_bytes != 0
+                body_bytes != 0,
+                handed
             );
+            return true;
+        };
+        // The other card's lines that wait here, a group of them at most, each to its
+        // rank as a line of this core's; false: given up.
+        auto hand_on = [&] {
+            if constexpr (Away::kCrosses) {
+                for (uint32_t turn = 0; turn < kSlotsGroupLines && slots.open();) {
+                    const uint32_t left = away.waiting();
+                    if (left == 0) {
+                        break;
+                    }
+                    const uint32_t base = away.block(), next = away.next();
+                    auto receiver = [&](uint32_t line) {
+                        const uint32_t word = l1(base + line * message_bytes)[0];
+                        return (word & kMessagesOutDestination) - offset;
+                    };
+                    const uint32_t destination = receiver(next);
+                    const uint32_t room = slots.room(destination);
+                    uint32_t most = left < kSlotsGroupLines ? left : kSlotsGroupLines;
+                    most = room != 0 && room < most ? room : most;
+                    uint8_t places[kSlotsGroupLines] = {static_cast<uint8_t>(next)};
+                    uint32_t lines = 1;
+                    while (lines < most && receiver(next + lines) == destination) {
+                        places[lines] = next + lines;
+                        lines++;
+                    }
+                    if (room != 0) {
+                        slots.lines(writer, destination, base, places, lines, 0, lines);
+                    } else if (!queue_lines(
+                        destination, base, places, lines, 0, 0, lines
+                    )) {
+                        return false;
+                    }
+                    away.hand(lines);
+                    turn += lines;
+                }
+            }
             return true;
         };
         // A direct line from the outgoing page `source` into its receiver's slot: the
@@ -1955,6 +2021,14 @@ namespace km {
         OutLines waiting(
             (get_read_ptr(kCbMessagesOut) - out_base) / message_bytes, out_pages
         );
+        // Whether an outgoing line's rank is on another island.
+        auto leaves = [&](uint32_t word) {
+            return (
+                island_ranks != 0 && (word & kMessagesOutDirect) == 0 &&
+                (word & kMessagesOutDestination) - island_first >= island_ranks
+            );
+        };
+        [[maybe_unused]] uint64_t held_from = 0;  // a line waits for a block since
         uint32_t quiet_taken = 0;
         uint32_t turns = 0;  // lines to take before the next look at what has landed
         for (uint32_t loop = 0; where == 0 && !ended; loop++) {
@@ -1978,13 +2052,29 @@ namespace km {
                 );
                 while (slots.pages() + waiting.count() < there) {
                     const uint32_t word = l1(out_page(waiting.end()))[0];
+                    const uint32_t core = (word & kMessagesOutDestination) - offset;
+                    const bool crosses = Away::kCrosses && leaves(word);
+                    const bool linked = (
+                        (word & kMessagesOutDirect) == 0 && core < KM_CORES_MAX
+                    );
                     waiting.add(
-                        (word & kMessagesOutDirect) != 0
-                            ? KM_CORES_MAX
-                            : (word & kMessagesOutDestination) - offset
+                        crosses
+                            ? OutLines::kAcross
+                            : (linked ? core : OutLines::kAcross + 1)
                     );
                 }
                 turns = kSlotsGroupLines;
+                if constexpr (Away::kCrosses) {
+                    if (away.late(taken, out_pages)) {
+                        away.leave();
+                    }
+                }
+            }
+            if (!hand_on()) {
+                break;
+            }
+            if (!slots.open()) {
+                continue;  // those lines took the last group: the oldest lands first
             }
             while (waiting.skip()) {  // it went with an earlier one's queue lines
                 slots.page();
@@ -1993,6 +2083,9 @@ namespace km {
             if (waiting.empty()) {
                 KM_MSTAMP(if (empty_from == 0) { empty_from = wall() | 1; });
                 slots.close();  // nothing more to wait for
+                if constexpr (Away::kCrosses) {
+                    away.leave();
+                }
                 const uint32_t next_flag = (
                     slots.empty() && ncrisc_noc_nonposted_writes_flushed(noc_index)
                         ? taken | kMessagesWaiting
@@ -2030,6 +2123,24 @@ namespace km {
                 }
                 break;
             }
+            uint32_t most = kMessagesPacket;
+            if constexpr (Away::kCrosses) {
+                if (leaves(outgoing)) {
+                    const uint32_t room = away.room();
+                    most = room < most ? room : most;
+                    if (room == 0) {  // both blocks are on their way: what comes from
+                        turns = 0;    // there is handed on meanwhile
+                        slots.close();
+                        if (held_from == 0) {
+                            held_from = wall64();
+                        } else if (wall64() - held_from > wait) {
+                            where = kWhereLinkCredit;
+                        }
+                        continue;
+                    }
+                    held_from = 0;
+                }
+            }
             uint8_t places[kMessagesPacket] = {static_cast<uint8_t>(place)};
             uint32_t behind = waiting.take();  // the next line for the same rank
             taken++;
@@ -2043,6 +2154,17 @@ namespace km {
                 }
                 slots.page(left);
                 continue;
+            }
+            if constexpr (Away::kCrosses) {
+                if (leaves(outgoing)) {  // with every line for that card behind it
+                    uint32_t lines = 1;
+                    while (behind != kMessagesOutNone && lines < most) {
+                        places[lines++] = behind;
+                        behind = waiting.take_ahead(behind);
+                    }
+                    away.put(writer, slots, out_base, places, lines, taken);
+                    continue;
+                }
             }
             uint32_t body = 0, body_bytes = 0;
             if (messages_arguments.body_bytes != 0) {  // the line keeps the bytes only
@@ -2075,30 +2197,32 @@ namespace km {
                 destination = kMessagesAway | flat;
             }
 #endif
-            if ((destination & kMessagesAway) != 0) {
-                lost_to = destination;  // the rank, so its island
-                if (!away.takes(destination)) {
-                    where = kWhereMessagesBadDest;  // no link here
-                    break;
+            if constexpr (!Away::kCrosses) {
+                if ((destination & kMessagesAway) != 0) {
+                    lost_to = destination;  // the rank, so its island
+                    if (!away.takes(destination)) {
+                        where = kWhereMessagesBadDest;  // no link here
+                        break;
+                    }
+                    slots.leave();
+                    where = (
+                        away.put(
+                            writer,
+                            command,
+                            destination,
+                            source,
+                            message_bytes,
+                            1,
+                            body,
+                            body_bytes
+                        )
+                    );
+                    if (where != 0) {
+                        break;
+                    }
+                    slots.page(body_bytes != 0);
+                    continue;
                 }
-                slots.leave();
-                where = (
-                    away.put(
-                        writer,
-                        command,
-                        destination,
-                        source,
-                        message_bytes,
-                        1,
-                        body,
-                        body_bytes
-                    )
-                );
-                if (where != 0) {
-                    break;
-                }
-                slots.page(body_bytes != 0);
-                continue;
             }
             // Every waiting line for the same rank goes with it into its free slots, or
             // without one into its queue; a body's line alone, by a stage or the queue.
@@ -2112,9 +2236,7 @@ namespace km {
                     ? slots.room(destination)
                     : 0
             );
-            const uint32_t most = (
-                room != 0 && room < kMessagesPacket ? room : kMessagesPacket
-            );
+            most = room != 0 && room < kMessagesPacket ? room : kMessagesPacket;
             uint32_t lines = 1;
             while (
                 messages_arguments.body_bytes == 0 && behind != kMessagesOutNone &&
@@ -2141,12 +2263,15 @@ namespace km {
                 );
                 continue;
             }
-            if (!queue_lines(destination, places, lines, body, body_bytes)) {
+            if (!queue_lines(destination, out_base, places, lines, body, body_bytes)) {
                 break;
             }
         }
         slots.leave();
         slots.keep();
+        if constexpr (Away::kCrosses) {
+            away.keep();
+        }
         if (where != 0) {
             messages_gave_up(arguments.control, where, taken, run, lost_to);
             writer.gave_up(kStWriter, kGaveStop, kWhereData, slot(command), run);

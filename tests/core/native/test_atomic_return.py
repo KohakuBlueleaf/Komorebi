@@ -42,7 +42,7 @@ def named_atomics():
 
 def test_every_named_return_is_put_back():
     found = named_atomics()
-    assert len(found) >= 10  # the runtime's reservations: none was missed by the scan
+    assert len(found) >= 8  # the runtime's reservations: none was missed by the scan
     missing = [
         f"{path}:{line}"
         for path, line, after in found

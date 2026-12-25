@@ -237,17 +237,12 @@ namespace km {
     constexpr uint32_t kWhereX280Tell = 55;    // no tell from the X280 core in time
     constexpr uint32_t kWhereX280None = 56;  // the program gave this core no X280 core
     // Where codes of a link (km_link.hpp; KM_MESSAGES_GAVE and kLinkGave word 0).
-    constexpr uint32_t kWhereLinkArgs = 57;    // its arguments, or the router's packet
-    constexpr uint32_t kWhereLinkSpace = 58;   // a writer: no outbox space in time
-    constexpr uint32_t kWhereLinkCredit = 59;  // no far inbox packet free
-    constexpr uint32_t kWhereLinkRouter = 60;  // no space at the router
-    constexpr uint32_t kWhereLinkSent = 61;    // a packet's writes did not leave
-    constexpr uint32_t kWhereLinkGap = 62;     // a reserved entry not written
-    constexpr uint32_t kWhereLinkSequence = 63;  // a landed packet's sequence, count
-    constexpr uint32_t kWhereLinkIsland = 64;    // an entry for no rank of this island
-    constexpr uint32_t kWhereLinkOverflow = 65;  // more landed than the inbox holds
+    constexpr uint32_t kWhereLinkArgs = 57;      // its arguments
+    constexpr uint32_t kWhereLinkCredit = 59;    // a writer: no block came back in time
+    constexpr uint32_t kWhereLinkRouter = 60;    // no space at the router
+    constexpr uint32_t kWhereLinkSent = 61;      // a packet's writes did not leave
     constexpr uint32_t kWhereLinkRunFound = 66;  // the RUN's counter tile not ready
-    constexpr uint32_t kWhereLinkUp = 67;        // no hello from the far side
+    constexpr uint32_t kWhereLinkUp = 67;        // the far side is not in the run
     // 68: the relay's (an ask not served), retired: km::write_l1 crosses
     constexpr uint32_t kWhereCoreIndex = 69;  // KM_GUARD: no core at that index
     // No free slot for an overlay's part, each running one: the gave-up word's top
@@ -398,14 +393,9 @@ namespace km {
                 kWhereX280Tell,
                 kWhereX280None,
                 kWhereLinkArgs,
-                kWhereLinkSpace,
                 kWhereLinkCredit,
                 kWhereLinkRouter,
                 kWhereLinkSent,
-                kWhereLinkGap,
-                kWhereLinkSequence,
-                kWhereLinkIsland,
-                kWhereLinkOverflow,
                 kWhereLinkRunFound,
                 kWhereLinkUp,
                 kWhereCoreIndex,

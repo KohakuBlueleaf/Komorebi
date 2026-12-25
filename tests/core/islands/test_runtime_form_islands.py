@@ -97,7 +97,7 @@ class Islands(LoadMixin, LinkPlanMixin):
         self.log = self.said.append
         self.defines = defines
         self.run, self._memory, self.split, self.links = None, None, 1, 1
-        self._regions, self._seconds = [], {}
+        self._blocks, self._seconds = 0, {}
         self.graph = SimpleNamespace(
             ranks=2 * RANKS,
             first=lambda island: island * RANKS,

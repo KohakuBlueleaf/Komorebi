@@ -640,6 +640,18 @@ def messages_header():
     return constants | abi.constants(folder / "km_slots.hpp"), fields
 
 
+@functools.lru_cache(maxsize=1)
+def blocks_header():
+    """The constants of km_blocks.hpp beside the package."""
+    known, _ = messages_header()
+    path = _env.include_directory() / "komorebi/device/messages/km_blocks.hpp"
+    return abi.constants(
+        path,
+        sizes={"BlocksArgs": 4 * len(abi.struct_fields(path, "BlocksArgs"))},
+        known=abi.headers().constants | known,
+    )
+
+
 def message_word(position, queue_messages, handler, program=0):
     """Word 0 of the message at queue position `position`, as the writer sets it: the
     lap mark (1 to 65535, round again) in the low 16 bits, handler and program above."""
@@ -782,6 +794,7 @@ class Dynamic:
             h["kSlotsLines"]
             + slots * self.message_bytes
             + (stages if self.body_bytes else 0)
+            + (blocks_header()["kBlocksRankBytes"] if self.hold_links else 0)
         )
 
     def fetch_area(self):

@@ -102,7 +102,7 @@ below give each run):
 | `session.cross`, DRAM to DRAM | | 100.4 GB/s (one link's ceiling 40.2 GB/s) |
 | `kmx_fetch` of 64 MiB | 1.30 ms | 1.128 ms, 59.5 GB/s, of the other island's |
 | A chain's mark to a rank of the other island (a put line and its confirmation) | | about 1.2 µs, one after another: a call waiting for every block of the call before (a covering range: "A covering range on islands" in [classes](classes.md)) over 32 and 40 ranks took 785.8 µs as a chain, 55.7 µs as the two calls alone |
-| A dynamic run's message | | about 2.9 µs a delivery; 10^6 forwards 1,531.5 ms by deliveries, 307.4 ms with `hold_links=True` on one link |
+| A dynamic run's message | | about 2.9 µs a delivery; 10^6 forwards 1,531.5 ms by deliveries; with `hold_links=True` 8.2 ms on one link, 2.80 ms on four, a lone crossing about 5 µs |
 | `km::all_gather` / `km::all_reduce` of 256 pages over two cards | return at once | 21.3 µs / 180.0 µs |
 | A ring put of 32 pages of 4 KiB a rank from 16 ranks (2 MiB), a split card, 2026-11-18 (card 0, AICLK 1,350 MHz read through each run, host load 107 to 114; base and new run in turn twice in one hold, the median of 10 commands a side) | | 188 µs one link away (11.2 GB/s); two links away, the page CPUs sharing each far line's pages: 1,091.5 µs (1.92 GB/s) on the 2 x 2 against 1,127.7 µs with the lead alone (all 10 of each side between 1,090.0 and 1,092.7 against 1,125.9 and 1,128.7), 1,093.8 µs on the doubled line of 3 against 1,167.8 µs (1,092.9 to 1,095.5 against 1,159.0 to 1,181.7); bound by the island between, not the page CPUs (16 far places a source island instead of 8: 1,085 µs) |
 
@@ -166,8 +166,9 @@ Not built yet (one island does it):
 - A split card loads one `Program` of the kernel form: more than one `Program`, a plan
   or a list (programs in the runtime's form) and `run.addon` are refused at load and
   at the addon ([a card split into islands](#a-card-split-into-islands)).
-- `Dynamic(hold_links=True)` runs on two cards only and over every rank: a split card or
-  more than two islands refuse it at load, another group at submit.
+- `Dynamic(hold_links=True)` runs on two cards only and over every rank: a split card,
+  more than two islands or islands of unequal rank counts refuse it at load, another
+  group at submit.
 - A split card resets no core of a given-up command: its part's cores end at their own
   wait limit and take no later command there. The stop ends cleanly when a give-up named
   each of them and lists them in the result (`result["ended"]`, a line an island).
@@ -189,11 +190,8 @@ Bounds of size (cores, L1, a field):
   596,352 B with example 09's link area).
 - A page read across by `km::read_bytes` or `km::ask_bytes` is at most a link packet
   (`bad_item` at `ask`).
-- With `hold_links=True` a dynamic message and its body cross in one link packet of
-  4,352 bytes: `body_bytes` is at most 3,904 with 192-byte messages and 4,032 with
-  256-byte ones (one island and the default deliveries: 4,096); a larger one is refused
-  at load (`body_bytes ... over a link: at most ... bytes`). The way around: the default
-  deliveries, which carry a body in its own slot.
+- `hold_links=True` with `body_bytes` is refused at load: a block carries message lines
+  only. The default deliveries carry a body in its own slot.
 - A `km::put_bytes` batch needs the page CPUs' rings: on a split card whose load fits
   only without the link cores' chunks, a batch to them gives up (`bad_item` at `ask`).
 
@@ -225,7 +223,7 @@ with km.Session(cards=[0, 1]) as session:  # every link, 236 ranks
 `km.Session(cards=[a, b, ...])` returns an `IslandSession`; nothing else is needed.
 Its other arguments, `links=None, islands=None, pll_mhz=None, tree=None, log=None,
 grid_timeout=10.0, kernel_bytes=None, channel=256 << 20, slow_code=False,
-host_reaches=None, card_dram=False, packet=None, message_links=False, graph=None,
+host_reaches=None, card_dram=False, packet=None, graph=None,
 tensors=None`, are optional limits and choices: `packet` is the bytes of a link packet,
 whole 64-byte lines (default 8,192, from 4,352 to 15,232; on Wormhole default and
 largest 7,616, the routers'), `links` the links toward each neighbour (None: every
@@ -308,16 +306,16 @@ written for islands runs on one card unchanged.
   serves a `PAGES` command's wait (`wait_pages` may name a rank). The runtime's buffer
   holds each CPU's largest text over the two groups. A program with messages and a
   card split into islands keep the services in every kernel (see a link core's L1). The session opens at the kernel buffer its script's last run needed and an
-  eighth more (at least 8 KiB), else at 160 KiB (`islands.parts.load.KERNEL_BYTES`: the largest such build, a dynamic program with a
-  message service on every link, example 23's 159,360 bytes, in steps of 16 KiB); it
+  eighth more (at least 8 KiB), else at 160 KiB (`islands.parts.load.KERNEL_BYTES`: the largest build measured, example 23's
+  159,360 bytes, in steps of 16 KiB); it
   costs every core 32 KiB of L1 more than 128 KiB did (1,367,936 bytes left for
   circular buffers and L1 tensors against 1,400,704). One card keeps the runtime's
   70,656 bytes and follows its kernels. A program that sets its own buffer keeps it.
   The
   load checks each build against the buffer: one that does not fit raises
   `KernelSizeError` with its size, the buffer and the most L1 allows, before anything
-  is launched. `kernel_bytes` sets another size at the open; with less than 160 KiB,
-  `message_links=True` falls back to link 0's service alone (logged).
+  is launched. `kernel_bytes` sets another size at the open; a smaller one
+  leaves more L1 to the program.
 - **L1 of a rank.** What the session keeps on every core is the load's L1 table rows
   `session: ...`: the own words (`KM_OWN_ALL_BYTES`, 8,640 bytes: each data-movement
   CPU's scratch for an ask and a put line, its put
@@ -561,34 +559,30 @@ the far link core's tile.
   and `reset_core` take that island's own core numbers.
 - A dynamic program (`Program.dynamic`) declared with `hold_links=True`, on two cards
   only (a split card or more than two islands refuse it at load): each core
-  gets the message service's arguments and `KM_LINKS`, and its messages cross. Its RUN
+  gets the blocks' arguments and `KM_LINKS`, and its messages cross. Its RUN
   takes every rank (`(0, session.ranks)`; another group raises `ValueError`; X280
   ranks are refused at load). In `run.submit_many` such a RUN goes as `submit` in its
   row's place: the rows before it as one `submit_many`, then its PAGES command and the
   RUN, then the rows after it; the tickets are one range in the rows' order, and each
   island queues its parts in that order (its dispatcher takes them so; their events
   come as each part ends). Before the RUN the session queues
-  a PAGES command of mode `KM_PAGES_MESSAGES` (a0: the RUN's group word) to link core 0
-  of each island; its link 0 CPU serves the run's messages until the RUN's end, and the
-  dispatcher's quiet test counts that core's line. With
-  `Session(cards=..., message_links=True)` (opt-in: one run of three of example 05's 10^6 forwards over four links stalled at 81 % of its visits, cause not found yet) and a kernel
-  buffer of 160 KiB or more (the default) every link has a service (link k:
-  CPU k % 2 of link core k / 2, its own region, a second region on every core for the
-  second CPUs; built with `KM_MESSAGE_SERVICES`): a rank's messages take link
-  `rank % links`, so one rank's stay in order; with less, link 0's alone (logged).
-  Example 05's 10^6 forwards: four services, 80.1 to 80.4 ms, every link about 62,500
-  messages each way; one service (one link), 302.0 ms. Link 0's service alone decides the island
-  quiet: its own outbox
-  empty, then two passes alike over the RUN's cores and the other services' state lines
-  (each empty in this run), balanced over every service's counts; the two islands'
-  reports carry those sums. The other services write no status line; one that gives up
-  makes link 0's give up. A body crosses in its message's packet (at most 4,224 bytes
-  for 64-byte messages; the load refuses more): example 23, one service, 3.001 µs a hop
-  with the message alone, 6.109 µs with a 4 KiB body; four services 2.990 and 6.056. The services grow the kernels,
-  built off the card (four services; one service: 138,656 and 140,384): the forward
-  example's two-card build 159,568 bytes, example 23's
-  161,296 (on the card 157,632 and 159,360), the forward example on a split card 139,136,
-  each inside the 160 KiB buffer; one card's builds do not change (44,880 and 43,040).
+  a PAGES command of mode `KM_PAGES_MESSAGES` (a0: the RUN's group word) to every link
+  core of each island; each CPU that holds a link serves the run's messages until the
+  RUN's end (`km_link.hpp`), and the dispatcher's quiet test counts link core 0's line.
+  Rank i of an island uses link `i % links`, so one rank's messages stay in order. Its
+  writer gathers its lines for the other card in 2 KiB blocks (`km_blocks.hpp`: two
+  slots a rank on the link core, 5,184 bytes a rank for the partner's); the link sends a
+  block as one packet to the partner, the rank at the same place on the other card,
+  whose writer hands the lines on. A link CPU's region is 4,864 bytes and 4,224 a rank
+  it serves, on the link cores alone. Link 0 decides the quiet: every link has begun
+  the run, two passes over the RUN's cores alike, all idle, and the two islands' counts
+  of lines put into blocks and handed on equal; the reports that carry them cross as
+  the credits do. A link that gives up makes link 0 give up.
+  Two cards give twice the memory, and speed only where the placement keeps messages
+  local. Cards 0 and 1, 64-byte messages to random ranks (half across), 2026-12-25, all
+  exact: 380 million forwards a second over four links (232 message ranks), 298 over one
+  (234), 322 on one card (118); one message alone 3.67 µs a hop over four links and
+  2.39 on one card, so about 5 µs a crossing.
 - By default (`hold_links=False`) a dynamic program runs over any group, on a split
   card, two cards or more islands: a message for a rank of another island is a delivery by the link service (`km_deliver.hpp`, `KM_DELIVER`):
   the writer hands it to its link core (op 5, confirmed), the lead page CPU pushes
@@ -601,12 +595,12 @@ the far link core's tile.
   `direct()` (card 1, 2026-11-16): split in two 3.556 µs a hop without a body, 6.891
   with 4 KiB; in a line of three 3.900 and 7.406, exact.
 - Which path a dynamic run takes is the program's: `Dynamic(hold_links=...)`. False
-  (the default): deliveries, any group, the links shared with pages. True: the message
-  service above, between two cards only, a RUN of every rank (another group is refused
+  (the default): deliveries, any group, the links shared with pages. True: the blocks
+  above, between two cards only, a RUN of every rank (another group is refused
   at submit, naming `hold_links`), and while it runs the links are its own (a page
   across waits). Example 05 on cards 0 and 1, one link (2026-11-16): 10^6 forwards
-  1,531.5 ms by deliveries, 307.4 ms with `hold_links=True` (80.1 ms with four links
-  and `message_links=True`); a group of 150 ranks with 64 pages across in the same run,
+  1,531.5 ms by deliveries (`hold_links=True`, 2026-12-25: 8.2 ms, with four links
+  2.80 ms); a group of 150 ranks with 64 pages across in the same run,
   by deliveries, 371.9 ms; all exact. Deliveries are slower because one lead page CPU an
   island sends them and the far one delivers each, about 2.9 µs a delivery.
 - A put line's confirmation is its number + 1 with the holder island in the top byte
@@ -1547,7 +1541,7 @@ and one open.
   (a line, a grid, a split card) takes the deliveries (the default, `hold_links=False`,
   below): a message for a rank of another island is a delivery by the link service,
   whichever island the rank is on, and the dispatchers' waves end the run.
-  `hold_links=True` (the message service, every rank) runs between two cards only: the
+  `hold_links=True` (blocks, every rank) runs between two cards only: the
   load refuses it on more than two islands or a split card, by name ("runs between two
   cards only").
 - **Commands across.** A dispatcher sends a command to every island its group
@@ -2040,8 +2034,8 @@ The refusals that remain are under [the limits](#the-limits). Beside them:
   1. One `Program` of the kernel form a split card ([the limits](#the-limits)): a mixed
      program runs as one `Program`, or on two cards.
   2. `hold_links=True` on two cards only: a split card's dynamic run takes the
-     deliveries, 1,531.5 ms against 307.4 ms held for 10^6 forwards on two cards (about
-     5 times).
+     deliveries: 1,531.5 ms for 10^6 forwards on two cards, against 8.2 ms held over
+     one link.
   3. Messages over more than two islands: each message for another island is a delivery
      by the link service, one link a pair (about 2.9 µs a delivery).
   4. The host's page helpers (`ask_range`, `send_pages`, `cross`) serve one holder and

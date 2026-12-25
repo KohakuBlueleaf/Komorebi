@@ -657,7 +657,7 @@ class _Backend:
                 "run the program's kernels"
             )
         self.apart_links = links
-        return 4 * len(plan.apart[1])
+        return 4 * len(plan.apart[1][0])
 
     def _link_area(self, launch, ranks, links, grid, size):
         """The link area (`size` bytes) as the first buffer of the `links`

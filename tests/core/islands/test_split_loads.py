@@ -177,7 +177,7 @@ def test_a_split_card_s_run_names_its_session_so_its_chains_see_card_dram(monkey
 
     monkeypatch.setattr(mock, "active", lambda: False)
     made = split_session(loaded)
-    made._regions = {}
+    made._blocks = 0
     made.graph = SimpleNamespace(ranks=236, count=lambda island: 118)
     run = made.load(Kernel())
     assert run.session is made and run.session.card_dram  # a gather: one DRAM, plain

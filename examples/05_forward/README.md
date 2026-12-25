@@ -96,41 +96,36 @@ nothing else): one RUN over every rank of both islands, so a forward to a rank o
 other island crosses. The script opens one link (`--links`; one link core an island, 238
 ranks, 234 message ranks); with `--links 4` each island keeps its last two cores as link
 cores (no rank), so the run has 236 ranks; each island's last two ranks are its counter
-tiles, so `messages.count()` is 232, numbered on from island 0 to island 1. Beside the RUN, the session starts the message service on the CPU that holds
-link 0; with `--message-links` (opt-in: one run of three of the 10^6 forwards below
-stalled at 81 % of its visits, cause not found yet) a service on the CPU of each link,
-and a rank's messages take link `rank % links`. The run ends once both islands are quiet
-and the messages sent across meet the other's issued count. Four services make the
-kernels 157,632 bytes, inside the 160 KiB kernel buffer a session over two cards opens
-with. The
+tiles, so `messages.count()` is 232, numbered on from island 0 to island 1. The
 script reads `run.crossings()` before and after the RUN and checks that the messages that
 crossed are the replay's forwards across.
 
 ```
 python islands.py --messages 16 --forwards 4
-python islands.py --messages 4000 --forwards 250 --links 4 --hold-links --message-links
+python islands.py --messages 4000 --forwards 250 --links 4 --hold-links
 ```
 
-The text above is the old path, `--hold-links` (`Dynamic(hold_links=True)`). By default
-the far messages are deliveries by the link service, any `--group` runs and `--pages`
-writes pages across in the same run. Cards 0 and 1, one link, 2026-11-16: 10^6
-forwards 1,531.5 ms by deliveries, 307.4 ms with `--hold-links`; `--group 30,150
---pages 64` by deliveries 371.9 ms; all exact. A split card (`--cards 1 --islands 2`,
-`--graph 0-1`) always delivers.
+By default the far messages are deliveries by the link service: any `--group` runs and
+`--pages` writes pages across in the same run. With `--hold-links`
+(`Dynamic(hold_links=True)`) the RUN takes every rank, the links are its own, and the
+messages cross in blocks: a rank gathers its lines for the other card, and the rank at the
+same place there hands them on ([islands](../../docs/concepts/islands.md)). A split card
+(`--cards 1 --islands 2`, `--graph 0-1`) always delivers.
 
-Cards 0 and 1 (Blackhole p150a, one Ethernet link used), 16 messages of 4 forwards, with
-`--hold-links`: both parts done (174.5 and 134.1 µs, each from its own island's submit),
-exact against the replay over the 234 message ranks; 27 of the 64 forwards crossed.
-2026-11-18, both exact: 157.4 and 148.7 µs with `--hold-links`, 232.3 and 237.1 µs by
-deliveries (the default).
+Two cards give twice the memory, and speed only where the placement keeps messages local.
+Here every target is random, so half the forwards cross. Cards 0 and 1 (Blackhole p150a),
+all exact against the replay:
 
-The same with every link (four, 236 ranks, 232 message ranks), 2026-11-14: both parts done
-(178.8 and 134.1 µs), exact against the replay; `run.crossings()` counted 15 messages from
-island 0 and 7 from island 1 on link 0, the replay's 22 forwards across.
+| run | time |
+| --- | --- |
+| 10^6 forwards, one card | 2.79 ms |
+| 10^6 forwards (10000 messages of 100), `--links 4 --hold-links`, 2026-12-25 | 2.80 ms |
+| the same over one link | 8.2 ms |
+| 10^6 forwards (4000 messages of 250) by deliveries, one link, 2026-11-16 | 1,531.5 ms |
+| `--group 30,150 --pages 64` by deliveries, 2026-11-16 | 371.9 ms |
 
-10^6 forwards (4000 messages of 250), 2026-11-15: one service (one link) 302.0 ms,
-exact; four services (`--links 4 --message-links`) 80.1 and 80.4 ms exact in two runs, every link
-about 62,500 messages each way, and one run stalled at 81 %; one card 11.77 ms.
+With 256 messages a rank in flight, two cards over four links make 380 million forwards a
+second and one card 322 million.
 
 `--stall R` first runs the RUN with message rank R stalled at its first packet (a4; with
 `--messages` at least the message ranks every rank seeds one, so R gets a packet), then

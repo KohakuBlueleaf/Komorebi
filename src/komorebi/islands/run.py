@@ -949,10 +949,8 @@ class IslandRun(TreeCalls, RunCalls):
             )
 
     def _serve_links(self, group):
-        """Before a dynamic RUN over a link: its group is every rank, and link core 0
-        of each island (each link core, over more than two islands; between two cards
-        the link cores of its message services) is given the RUN's group word to serve
-        its messages across."""
+        """Before a dynamic RUN over the links: its group is every rank, and
+        each link core of both cards gets its group word, to serve its messages."""
         if group != (0, self.cores):
             raise ValueError(
                 f"group {group}: a dynamic RUN of a program with hold_links=True takes "
@@ -963,15 +961,11 @@ class IslandRun(TreeCalls, RunCalls):
         words = [0] * 10
         words[h["KM_PAGES_FROM"]] = group[0] | group[1] << 16
         words[h["KM_PAGES_COUNTER"]] = h["KM_PAGES_MESSAGES"] << 24 | 1 << 16
-        many = len(self.runs) > 2
-        # two cards: the link cores of every service (a link each, graph.per a core)
-        services = self.session.message_services() if self.session else 1
-        cores = -(-services // self.graph.per)
         for island, run in enumerate(self.runs):
             try:
                 run._queue_command(
                     h["KM_HANDLER_PAGES"],
-                    self.graph.link_group(island, 0, None if many else cores),
+                    self.graph.link_group(island, 0),
                     words,
                 )
             except KomorebiError as error:

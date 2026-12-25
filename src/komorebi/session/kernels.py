@@ -84,6 +84,8 @@ LINK_DEFINES = (
     "KM_LINK_NO_FAR_DRAM",
     "KM_LINK_THIN_SECOND",
     "KM_COLL_QUIET",
+    "KM_LINKS",
+    "KM_LINK_ARGS_AFTER",
 )
 
 
@@ -94,12 +96,12 @@ ISLAND_DEFINES = (*LINK_DEFINES, "KM_WIRE")
 def _link_kernels(island, program, split, cores):
     """(ranks, link cores) of a load whose link cores get the runtime's link kernels
     (the link services) and its ranks the program's (their client side): a program
-    built with page links on an island of its own card, not dynamic (its link cores
-    carry its messages); else (cores, 0): every core the program's kernels."""
+    built with page links on an island of its own card, not dynamic with deliveries
+    (its link cores make them); else (cores, 0): every core the program's kernels."""
     if (
         island is None
         or split is not None
-        or program.messages is not None
+        or (program.messages is not None and "KM_LINKS" not in program.defines)
         or "KM_PAGE_LINKS" not in program.defines
     ):
         return cores, 0

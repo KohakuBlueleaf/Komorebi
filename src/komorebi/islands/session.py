@@ -85,7 +85,6 @@ class IslandSession(
         host_reaches=None,
         card_dram=False,
         packet=None,
-        message_links=False,
         graph=None,
         expect=None,
         tensors=None,
@@ -97,9 +96,6 @@ class IslandSession(
             dispatch.choose(dispatcher, True)  # a name it knows
         self._dispatcher_asked = dispatcher  # None: chosen at the open
         self._dispatcher_kind = None
-        # two cards: a dynamic program's messages over every link, a service each
-        # (opt-in: one run of three of example 05 over four links stalled)
-        self.message_links = bool(message_links)
         if not self.cards or len(set(self.cards)) != len(self.cards):
             raise ValueError(f"cards {cards}: one or more different cards")
         if links and not 1 <= links <= self.LINKS_MAX:

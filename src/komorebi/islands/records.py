@@ -75,8 +75,8 @@ class LinkPlan:
         self.far_tiles = {}
         self.forward = 0  # the forward area's address (more than two islands)
         self.own = 0  # the own words' address (KM_OWN_*), on every core
-        # the link area on the link cores alone ((x, y) a core, its words
-        # with the area's address) when they run their own kernels; else None
+        # the link area on the link cores alone ((x, y) a core, each one's words) when
+        # they run their own kernels; else None
         self.apart = None
 
     def clear(self, session):
@@ -87,8 +87,8 @@ class LinkPlan:
             return
         cores, words = self.apart
         module = session._module or native.load_module(session.tree)
-        for x, y in cores:
-            module.write_l1(session.device, x, y, self.area, words)
+        for (x, y), own in zip(cores, words, strict=True):
+            module.write_l1(session.device, x, y, self.area, own)
 
     def line(self, dispatch, far=None, dispatches=None):
         """The dispatcher's link line and link area (link_area.line): every island's

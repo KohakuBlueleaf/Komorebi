@@ -231,7 +231,7 @@ class MeshMixin:
         self.graph = None
         self.run = None
         self.link_cores = ()  # per island: the local cores (core table) of its links
-        self._regions = []  # the message service's L1 region on every core, by island
+        self._blocks = 0  # a link CPU's L1 for messages in blocks (0: none cross so)
         self.channels = ()  # per island: the Ethernet channel of each link it sends on
         # per island: each link core's second link's channel (a thin second sender)
         self.seconds = ()

@@ -9,7 +9,6 @@ import pytest
 from komorebi.errors import ChipsHidden, KomorebiError, ProgramError
 from komorebi.islands import graph as islands
 from komorebi.islands.parts.calls import CallsMixin
-from komorebi.islands.parts.link_plan import link_tail
 from komorebi.islands.parts.load import LoadMixin, second_link_refusal
 from komorebi.islands.parts.mesh import (
     MeshMixin,
@@ -148,11 +147,6 @@ def test_more_neighbours_than_ports_or_islands_than_a_byte_are_refused():
     check_wired(islands.graph_of(cores(32, 4, 2), islands.ring_pairs(32)), 1)
     with pytest.raises(ValueError, match="257 islands: 1 to ISLANDS_MAX 256"):
         islands.graph_of(cores(257, size=2, columns=2), islands.line_pairs(257))
-
-
-def test_a_load_of_more_than_16_islands_defines_its_arrays_and_message_tail():
-    assert link_tail(32) - link_tail(4) == 16 * 16
-    assert link_tail(2) == link_tail(16)
 
 
 def test_cards_wire_the_pairs_given_and_graph_needs_cards_or_a_split(blackhole_card):

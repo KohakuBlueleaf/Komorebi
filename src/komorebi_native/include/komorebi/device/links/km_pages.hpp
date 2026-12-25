@@ -3255,15 +3255,10 @@ namespace km {
         } else if (r.mode == KM_PAGES_QUIET && links) {
             code = pages_quiet(kernel, r, index, cpu);
 #endif
-#if defined(KM_LINKS) && (defined(COMPILE_FOR_BRISC) || defined(KM_MESSAGE_SERVICES))
+#if defined(KM_LINKS) && defined(KM_LINK_SERVICES)
         } else if (r.mode == KM_PAGES_MESSAGES && links) {
-            // link 0's CPU; with a service a link, each link's below the services
-            code = (
-                link_serves(kernel, cpu) ? link_messages(kernel, command) : kGaveNone
-            );
-#elif defined(KM_LINKS)  // the writer, link 0's service alone: none here
-        } else if (r.mode == KM_PAGES_MESSAGES && links) {
-            code = kGaveNone;
+            // each CPU that holds a link; a second one without: nothing
+            code = pages_held.open != 0 ? link_messages(kernel, command) : kGaveNone;
 #endif
         } else {
             code = kGaveBadTransfer;
