@@ -19,8 +19,10 @@ class Lines(km.Program):
 
     PAIRS = km.constant()
     given: km.Home[km.Floats[3], PAIRS]
-    real: km.Home[km.Floats[14], PAIRS]
-    word: km.Home[km.Words[4], PAIRS]
+    real: km.Home[km.Floats[16], PAIRS]
+    word: km.Home[km.Words[9], PAIRS]
+    sums: km.Home[km.fp32, PAIRS] = km.home(merge=km.add)
+    tops: km.Home[km.fp32, PAIRS] = km.home(merge=km.max)
 
     @km.thread
     def pair(self, i: km.u32):
@@ -28,32 +30,56 @@ class Lines(km.Program):
         a = self.given[i][0]
         b = self.given[i][1]
         c = self.given[i][2]
-        km.go(self.real[i])  # the same core
-        self.real[i][0] = a + b
-        self.real[i][1] = a - b
-        self.real[i][2] = a * b
-        self.real[i][3] = a * b + c
-        self.real[i][4] = a / b
-        self.real[i][5] = math.sqrt(a)
-        self.real[i][6] = a // b
-        self.real[i][7] = a % b
-        self.real[i][8] = min(a, b)
-        self.real[i][9] = max(a, b)
-        self.real[i][10] = abs(a)
-        self.real[i][11] = math.floor(a)
-        self.real[i][12] = a / 3.0
-        self.real[i][13] = a / c + b / c
+        carried = a / c
+        far = self.PAIRS - 1 - i  # on another core
+        km.go(self.real[far])
+        self.real[far][0] = a + b
+        self.real[far][1] = a - b
+        self.real[far][2] = a * b
+        self.real[far][3] = a * b + c
+        self.real[far][4] = a / b
+        self.real[far][5] = math.sqrt(a)
+        self.real[far][6] = a // b
+        self.real[far][7] = a % b
+        self.real[far][8] = min(a, b)
+        self.real[far][9] = max(a, b)
+        self.real[far][10] = abs(a)
+        self.real[far][11] = math.floor(a)
+        self.real[far][12] = a / 3.0
+        self.real[far][13] = a / c + b / c
+        self.real[far][14] = a / 1024.0
+        self.real[far][15] = carried
         km.go(self.word[i])
         self.word[i][0] = int(a)
         self.word[i][1] = a == b
         self.word[i][2] = a < b
         self.word[i][3] = a <= b
+        self.word[i][4] = a != b
+        self.word[i][5] = a > b
+        self.word[i][6] = a >= b
+        self.word[i][7] = not a < b
+        self.word[i][8] = 1 if a else 0
+
+    @km.thread
+    def add(self, i: km.u32):
+        km.go(self.given[i >> 1])
+        value = self.given[i >> 1][i & 1]
+        km.emit(self.sums[self.PAIRS - 1 - (i >> 1)], value)
+
+    @km.thread
+    def top(self, i: km.u32):
+        km.go(self.given[i >> 1])
+        value = self.given[i >> 1][i & 1]
+        km.emit(self.tops[self.PAIRS - 1 - (i >> 1)], value)
 
 
 REAL = ("a + b", "a - b", "a * b", "a * b + c", "a / b", "sqrt(a)", "a // b", "a % b")
 REAL += ("min(a, b)", "max(a, b)", "abs(a)", "floor(a)", "a / 3.0", "a / c + b / c")
+REAL += ("a / 1024.0", "a / c, carried", "emits, added", "emits, the most")
 NEVER = np.False_
-WORD = ("int(a)", "a == b", "a < b", "a <= b")
+KINDS = ("bits", "near", "halfway", "small")
+WORD = ("int(a)", "a == b", "a < b", "a <= b", "a != b", "a > b", "a >= b")
+WORD += ("not a < b", "1 if a else 0")
 
 
 def whole(x):
@@ -72,17 +98,21 @@ def python(given):
     a, b, c = np.ascontiguousarray(given.T)
     three = np.float32(3.0)
     down = np.floor(a)
+    zero = np.float32(0)
+    most = np.where(a > zero, a, zero)
     real = [
         a + b, a - b, a * b, a * b + c, a / b, np.sqrt(a), a // b, a % b,
         np.where(b < a, b, a), np.where(b > a, b, a), abs(a),
-        np.where(down == 0, np.float32(0), down), a / three, a / c + b / c,
+        np.where(down == 0, zero, down), a / three, a / c + b / c,
+        a / np.float32(1024.0), a / c, zero + a + b, np.where(b > most, b, most),
     ]  # fmt: skip
-    word = [whole(a), a == b, a < b, a <= b]
+    word = [whole(a), a == b, a < b, a <= b, a != b, a > b, a >= b, ~(a < b), a != 0]
     left = np.fmod(a, b)
     tiny = [denormal(a, b, a + b), denormal(a, b, a - b), denormal(a, b, a * b)]
     tiny += [denormal(a, b, c, a * b, real[3]), NEVER, NEVER]
     tiny += [denormal(a, b, left, a - left), denormal(b, left, real[7])]
     tiny += [NEVER] * 5 + [denormal(a / c, b / c, real[13])]
+    tiny += [denormal(a, real[14]), NEVER, denormal(a, b, real[16]), NEVER]
     real = [each.view(np.uint32) for each in real]
     return real, [each.astype(np.uint32) for each in word], tiny
 
@@ -94,11 +124,15 @@ def denormal(*values):
 
 def pairs(rng, count, kind):
     """`count` rows of three numbers: bit patterns, or (near) of 2^-16 to 2^16, or
-    (halfway) with a / b, then sqrt(a), as near the middle of two floats as they come;
-    the edges' pairs first."""
+    (halfway) with a / b, then sqrt(a), as near the middle of two floats as they come,
+    or (small) with a / b, a / c and a / 1024 under 2^-126; the edges' pairs first."""
     words = rng.integers(0, 1 << 32, (count, 3), np.uint32)
     if kind == "near":
         exponents = rng.integers(111, 144, words.shape, np.uint32) << 23
+        words = (words & 0x807FFFFF) | exponents
+    if kind == "small":
+        low, high = ([1, 127, 127], [12, 151, 151])
+        exponents = rng.integers(low, high, words.shape, np.uint32) << 23
         words = (words & 0x807FFFFF) | exponents
     if kind == "halfway":
         x = floats((words & 0x7FFFFF) | 0x3F800000).astype(np.float64)
@@ -128,12 +162,21 @@ def main():
 
     def judge(program):
         for run in range(args.runs):
-            words = pairs(rng, args.pairs, ("bits", "near", "halfway")[run % 3])
+            words = pairs(rng, args.pairs, KINDS[run % 4])
             given = floats(words)
             program.given.write(given)
+            for state in (program.sums, program.tops):
+                state.write(np.zeros(args.pairs, np.float32))
             program.run("pair", args.pairs)
+            program.run("add", 2 * args.pairs)
+            program.run("top", 2 * args.pairs)
             real, word, tiny = python(given)
-            got = program.real.read().view(np.uint32).T
+            got = [
+                *program.real.read()[::-1].T,
+                program.sums.read()[::-1],
+                program.tops.read()[::-1],
+            ]
+            got = [np.ascontiguousarray(each).view(np.uint32) for each in got]
             for name, one, wanted, small in zip(REAL, got, real, tiny, strict=True):
                 off = different(one, wanted, None, True)
                 note(found[name], off, off & ~small, words, one, wanted)
