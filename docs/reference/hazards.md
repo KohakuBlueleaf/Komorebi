@@ -1913,13 +1913,13 @@ they were not measured beside such copies.
 | so held, the crossing pages alone | 44,397, every page right |
 
 What the NoC's own counters showed in the two hangs after which every core, DRAM and
-Ethernet tile was read: NoC 0 is empty on both cards and so is NoC 1 of one card. On NoC 1 of the other
-card, DRAM tiles owe answers to the link cores' reads; in the hang of the load above they
-also hold writes of the copying cores that arrived in part, and nearly every core has one
-write it cannot send.
-Either card can be the one. The size of a link CPU's buffer and the number of reads it
-keeps open do not decide it: with fewer open reads a milder load ran 29,500 rounds and the
-load above still hung. The cause is not known.
+Ethernet tile was read: NoC 0 is empty on both cards and so is NoC 1 of one card. On NoC
+1 of the other card, DRAM tiles owe answers to the link cores' reads; in the hang of the
+load above they also hold writes of the copying cores that arrived in part, and nearly
+every core has one write it cannot send. Either card can be the one. The size of a link
+CPU's buffer and the number of reads it keeps open do not decide it: with fewer open
+reads a milder load ran 29,500 rounds and the load above still hung. The cause is not
+known.
 
 **The rule.** Do not run both at full rate: let the crossing finish before a large copy
 starts, or the copy before the crossing. Give every command a deadline and every wait a
