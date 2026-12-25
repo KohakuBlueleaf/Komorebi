@@ -515,13 +515,14 @@ class LoadMixin:
             session.channel, session._channel_mapped = None, False
             session.device.close()
             session.device = None
-        self.mesh.close()
+        self._close_fabric()
         self.kernel_bytes = size
         self._worker_l1 = sizes.worker_l1_size(size, self.arch)
         module = native.load_module(self.tree)
-        self._open_fabric(module, self._visible)  # the chips and form of the first
+        ids = self._open_fabric(module, self._visible)  # the first's chips and form
+        self._arm_routers(ids)
         if not mock.active():  # a mock has no X280
-            self.mesh.open_x280()
+            self._open_x280()
         made = written = 0
         for island, session in enumerate(self.sessions):
             session.device = self.mesh.device(self._columns[island])
@@ -659,7 +660,7 @@ class LoadMixin:
             beside = bool(threads) and options.get("thread", "card") == "card"
             x280 = chips.chip(self.arch).x280 and not mock.active()
             if beside and x280 and self._dispatcher_kind == dispatch_module.TENSIX:
-                self.mesh.open_x280()  # Tensix dispatchers' X280 threads share it
+                self._open_x280()  # Tensix dispatchers' X280 threads share it
             for session in self.sessions:  # one upload region and link area on each
                 session._rings_beside = beside and len(programs) > 1
             plans = self._links(programs)

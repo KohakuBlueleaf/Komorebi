@@ -62,6 +62,8 @@ def run(script, args=(), cards=(0,), cluster=None, arch="blackhole"):
     if cluster is None:  # the shipped mock of `cards`: only they are visible
         env["TT_VISIBLE_DEVICES"] = ",".join(str(card) for card in cards)
     env.setdefault("TT_METAL_SLOW_DISPATCH_MODE", "1")
+    if arch == "blackhole":  # a card has DRAM cores, whose firmware a mock skips
+        env.setdefault("TT_METAL_ENABLE_BLACKHOLE_DRAM_PROGRAMMABLE_CORES", "1")
     command = [sys.executable, "-c", CHILD, str(script), *args]
     with tempfile.TemporaryDirectory() as folder:
         env[MEMORY] = str(Path(folder) / "kernel_buffer.json")
@@ -186,7 +188,7 @@ def writes_beside():
     real = builtins.open
     tests = os.path.exists, os.path.isfile, Path.exists, Path.is_file
     stdlib = sysconfig.get_paths()["stdlib"]
-    own = str(Path(__file__).resolve().parents[1])  # the komorebi package
+    own = f"{Path(__file__).parents[1]}{os.sep}"  # the komorebi package
 
     def caller():
         """The first frame past the libraries' (the hook's callers there): its file."""
@@ -196,6 +198,8 @@ def writes_beside():
         return frame.f_code.co_filename if frame else ""
 
     def library(name):
+        if name.startswith(own):  # komorebi's writes are its own, installed or not
+            return False
         return name.startswith(stdlib) or "site-packages" in name
 
     def beside(name):

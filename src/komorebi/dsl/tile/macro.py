@@ -202,8 +202,7 @@ def setup(plan):
             vd = OPS[insn.op].writes[0]
             args[vd] = BACK_DOOR + index
             for x, reg in zip(plan.others, _registers(plan, v)):
-                for name, _ in OPS[insn.op].args:
-                    # VD holds the back-door index, not an operand to rename
+                for name in insn.read_fields():  # the registers read, no modifier
                     if name not in (slot, vd) and insn.args[name] == x.args["lreg_ind"]:
                         args[name] = reg
             out.append(Insn(insn.op, args, f"template {index}: {insn.note}"))

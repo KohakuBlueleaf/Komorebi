@@ -123,7 +123,7 @@ class Several:
 
     @property
     def cxx(self):
-        return f"std::tuple<{', '.join(part.cxx for part in self.parts)}>"
+        return f"km::Several<{', '.join(part.cxx for part in self.parts)}>"
 
 
 def parts_of(kind):

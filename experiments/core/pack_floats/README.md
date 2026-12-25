@@ -10,6 +10,7 @@ Python gives with `np.float32`.
 python experiments/core/pack_floats/floats.py          # each instruction, and software
 python experiments/core/pack_floats/lines.py           # a thread's lines, on a card
 python experiments/core/pack_floats/lines.py --host    # the same C++ on this machine
+python experiments/core/pack_floats/cost.py            # a product, a divide, a root
 ```
 
 One card, 2026-12-25. One NaN counts as another: the CPU makes 7fc00000, x86 ffc00000.
@@ -54,16 +55,22 @@ has what is not one instruction:
   `KM_FLOATS_BEGIN` turns that off around the threads' code. It must not reach code of
   the vector unit, which then does not compile.
 
-`lines.py` runs 18 lines over 12,582,912 pairs: the edges, random bit patterns, numbers of
-2^-16 to 2^16, and pairs whose quotient or root lies next to the middle of two floats.
+`lines.py` runs 27 lines over 12,582,912 pairs: the edges, random bit patterns, numbers of
+2^-16 to 2^16, pairs whose quotient or root lies next to the middle of two floats, and
+pairs whose quotient lies under 2^-126.
 
 | Lines | Blackhole, not numpy's | of them without a denormal | software (Wormhole's) and the host |
 |---|---:|---:|---:|
-| `a / b`, `sqrt(a)`, `a / 3.0` | 0 | 0 | 0 |
-| `int(a)`, `floor(a)`, `abs(a)`, `min`, `max`, `==`, `<`, `<=` | 0 | 0 | 0 |
-| `a + b`, `a - b`, `a * b`, `a * b + c`, `a // b`, `a % b`, `a / c + b / c` | some | 0 | 0 |
+| `a / b`, `sqrt(a)`, `a / 3.0`, and `a / c` carried by a `go` | 0 | 0 | 0 |
+| `int(a)`, `floor(a)`, `abs(a)`, `min`, `max`, a merge by `km.max` | 0 | 0 | 0 |
+| `==`, `!=`, `<`, `<=`, `>`, `>=`, `not a < b`, `1 if a else 0`, NaN and infinities too | 0 | 0 | 0 |
+| `a + b`, `a - b`, `a * b`, `a * b + c`, `a // b`, `a % b`, `a / c + b / c`, a merge by `km.add` | some | 0 | 0 |
+| `a / 1024.0`, a product as by every power of two | some | 0 | 0 |
 
-(The software ran on this card over 6,291,456 pairs, the host 196,608.)
+(The software ran on this card over 8,388,608 pairs, the host 262,144.)
+
+`cost.py` times a loop on one core whose turn needs the last one's result: a turn with an
+addition takes 4 cycles, a product 2 more, a divide 62 more and a square root 59 more.
 
 A cell step of path tracing, three divisions and a root among it, takes 314 cycles so,
 203 with an estimate alone and 1,695 in software

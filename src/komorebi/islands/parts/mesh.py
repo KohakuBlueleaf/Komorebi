@@ -1,6 +1,7 @@
 """The island session's mesh and links: the cards' sessions, the fabric."""
 
 import os
+import sys
 from collections.abc import Callable
 from typing import Any
 
@@ -11,10 +12,12 @@ from komorebi.errors import (
     CardBusy,
     ChipsHidden,
     KomorebiError,
+    StartError,
 )
 from komorebi.islands import graph as islands
 from komorebi.session import dispatch, process
 from komorebi.session import session as session_module
+from komorebi.session.dispatch import left as left_module
 
 # The transfer chunk a session over two cards asks for: a page CPU passes pages through
 # it, one L1 slot a read in flight (15 slots of 4 KiB); with no room: the default.
@@ -218,6 +221,8 @@ class MeshMixin:
 
     LINKS_MAX = 4  # a byte each in a PAGES command's link word
 
+    _routers = None  # the words that end the open mesh's routers (RouterEnds)
+
     def _init_mesh(self):
         """The topology before the open: no mesh, sessions or links yet."""
         self.mesh = None
@@ -387,6 +392,31 @@ class MeshMixin:
         self._columns = tuple(ids.index(card) for card in self.cards)
         return ids
 
+    def _arm_routers(self, ids):
+        """A process that dies leaves the open mesh's routers running: the driver ends
+        them then. `ids`: the mesh's cards, by its columns."""
+        if not (mock.active() or os.environ.get(mock.MOCK)):
+            self._routers = left_module.RouterEnds(self.mesh, ids)
+
+    def _close_fabric(self):
+        """The mesh closed, its own close ending the routers; a process killed while
+        it closes still has the driver end them."""
+        self.mesh.close()
+        if self._routers is not None:
+            self._routers.close()
+            self._routers = None
+
+    def _open_x280(self):
+        """The X280 runtime over the mesh; one that found a card reset-required is
+        refused with why and the reset."""
+        try:
+            self.mesh.open_x280()
+        except RuntimeError as error:
+            if left_module.RESET_REQUIRED not in str(error):
+                raise
+            said = left_module.left_running(*self.cards)
+            raise StartError(f"{said} (the runtime: {error})") from error
+
     def _open_mesh(self, listed, visible):
         """open() over two or more cards: every chip tt-metal sees opened as one
         fabric mesh (_open_fabric), the X280 runtime, a Session on each asked card's
@@ -414,9 +444,14 @@ class MeshMixin:
                 )
         # driver files: CardNotReady before tt-metal, every card asked among them
         process.card_ready(sorted(set(held) | set(self.cards)))
+        first = [card for card in held if not process.opened_here(card)]
         process.refuse_reopen("mesh", self.cards)
         mock.choose_cluster(self.cards)  # set before the native module loads
         module = native.load_module(self.tree)
+        for card in first:  # the mesh opens them all
+            if left_module.take_back(card, module):
+                print(left_module.ended_said(card), file=sys.stderr, flush=True)
+                self.log(left_module.ended_said(card))
         # each island's dispatcher: the X280 where the build and the chip have it
         has_x280 = mock.active() or bool(getattr(module, "X280", False))
         has_x280 = has_x280 and chips.chip(self.arch).x280
@@ -432,11 +467,11 @@ class MeshMixin:
         process._LIVE.add(self)
         self._visible = visible  # for a reopen (_open_fabric)
         try:
-            self._open_fabric(module, visible)
+            self._arm_routers(self._open_fabric(module, visible))
             self.chips = list(self.cards)
             if kind == dispatch.X280:
                 if not mock.active():  # a mock has no X280
-                    self.mesh.open_x280()
+                    self._open_x280()
                 self.log(
                     f"X280 runtime open over the mesh (islands: chips {self.chips})"
                 )
@@ -534,7 +569,7 @@ class MeshMixin:
                         session.device.close()
                         session.device = None
                 self.log("closing the mesh")
-                self.mesh.close()
+                self._close_fabric()
                 self.mesh = None
                 process._LIVE.discard(self)
             elif stuck and self.mesh is not None:

@@ -251,7 +251,7 @@ A thread at a `wait` or an `ask` keeps its state in a **frame** of its core's L1
 held objects, which are never copied; its core goes on with other threads. A thread that
 waits, asks or holds an object starts when a frame is free; one that comes to a core by a
 `go` and waits there must find one, or the run ends saying so. More frames fill a core's
-time ([self-play](../../examples/35_threads/README.md#measured): 46 % busy with one game
+time ([self-play](../../examples/35_threads/README.md#measured): 38 % busy with one game
 a core, 88 % with eight) and cost L1: every core sets aside `frames` times the largest
 frame, a held object's fields included, whether it runs such a thread or not. A held
 object may be as large as the L1 allows, about 1.2 MB with one frame and no other state
@@ -290,17 +290,24 @@ are combined with, so no line needs a mask. An int Python makes itself, a litera
 
 **A float is fp32, and each operation gives what numpy's `np.float32` gives, bit for
 bit**: `+`, `-`, `*`, `/`, `//`, `%`, the comparisons, `min`, `max`, `abs`, `int`,
-`float`, `math.sqrt` and `math.floor`. `a * b + c` is rounded twice and `x / 3.0` is a
-quotient. Three things differ
+`float`, `math.sqrt` and `math.floor`. The compiler rearranges no line: `a * b + c` is
+rounded twice and `x / 3.0` is a quotient. That has its price on Blackhole: a divide
+takes about 62 cycles, a square root 59 and a product 2, so where the last bit does not
+matter, write one reciprocal and products by it.
+[Path tracing](../../examples/35_threads/README.md#path-tracing) with the scene on every
+core takes 20.8 ms so, and took 14.6 ms with estimates that miss the last bit; exact, its
+film is the host's word for word. Three things differ
 ([measured](../../experiments/core/pack_floats/README.md)):
 
 - **Denormals, on Blackhole alone.** Its CPUs' `+`, `-` and `*` take a number under
-  2^-126 as a zero and give a zero for one. A Wormhole chip and the host keep them.
+  2^-126 as a zero and give a zero for one; so do `//`, `%` and a merge that adds, and
+  a `/` by a power of two written in the line, which is a product. Any other `/` keeps
+  them, and so do a Wormhole chip and the host.
 - **`math.exp`, `log`, `sin` and `cos`** are the C library's fp32 functions: within one
   unit of the last place for `exp` and `log`, 1.3 for `sin` and `cos`, 2.5 where the
   angle is over 128. The host's library may give another last bit than the card's.
 - **`int(x)` of an infinity or a NaN** is 0, where Python raises. Of a number past
-  2^32, `int(x)` is its word mod 2^32.
+  2^32, `int(x)` is its word mod 2^32. Both are the same on every chip and the host.
 
 ## Pinned threads of tiles
 
