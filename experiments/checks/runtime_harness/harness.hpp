@@ -26,7 +26,7 @@ void kmsim_pack_main();
 
 namespace kmsim {
 
-    constexpr uint32_t kL1Bytes = 0x14000;    // one core's L1 image
+    constexpr uint32_t kL1Bytes = 0x18000;    // one core's L1 image
     constexpr uint32_t kControlOff = 0x0C00;  // the control block in every image
     constexpr uint32_t kDram = 0xFFFFu;       // Chunk::dst of a DRAM write
     constexpr int64_t kDrop = -1;             // a delay that drops the chunk

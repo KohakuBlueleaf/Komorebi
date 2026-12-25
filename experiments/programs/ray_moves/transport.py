@@ -84,7 +84,7 @@ class PageDynamic(Dynamic):
         fields = abi.struct_fields(KERNELS / "page_messages.hpp", "MessagesArgs")
         return super().args(queue, lines, self.bins)[: len(fields)]
 
-    def slots_bytes(self, cores):
+    def slots_bytes(self):
         """The copy has no slots: every message goes through a queue."""
         return 64
 

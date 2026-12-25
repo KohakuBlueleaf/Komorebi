@@ -100,11 +100,10 @@ def test_counter_tiles_are_the_last_k_cores_and_core_c_reserves_on_c_mod_k():
             counter_tiles(first, count, counter_count)
 
 
-def test_a_core_has_slots_for_every_core_fewer_of_long_messages():
-    four, two = Dynamic(handler=1), Dynamic(handler=1, message_bytes=256)
-    counts = Dynamic(handler=1).slots_bytes(0)
-    assert four.slots_bytes(120) == counts + 120 * 4 * 64
-    assert two.slots_bytes(120) == counts + 120 * 2 * 256
+def test_a_core_has_as_many_slots_whatever_its_ranks_half_of_long_messages():
+    short, long = Dynamic(handler=1), Dynamic(handler=1, message_bytes=256)
+    assert short.slots_bytes() == 2560 + 512 * 64
+    assert long.slots_bytes() == 2560 + 256 * 256
 
 
 def test_fetches_add_an_area_and_their_defines():
