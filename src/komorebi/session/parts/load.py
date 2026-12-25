@@ -33,10 +33,11 @@ from komorebi.program.description import (
 )
 from komorebi.session import dispatch as dispatch_module
 from komorebi.session import kernels as kernel_module
-from komorebi.session import left, process, sizes, tensor_bytes
+from komorebi.session import process, sizes, tensor_bytes
 from komorebi.session import x280 as x280_module
 from komorebi.session.backend.backend import _Backend
 from komorebi.session.backend.card import Card
+from komorebi.session.dispatch import left
 from komorebi.session.dispatch import tensix as tensix_module
 from komorebi.session.run import Run
 

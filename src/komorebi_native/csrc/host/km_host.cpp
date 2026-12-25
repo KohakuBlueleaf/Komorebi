@@ -3508,7 +3508,7 @@ namespace {
         std::vector<Work> work_;  // every cluster in tile_ids() order; 0 unused here
     };
 
-    // The words by which a program left on an X280 is ended (komorebi.session.left):
+    // The words by which a program left on an X280 is ended (komorebi.session.dispatch.left):
     // the addresses of core 0's records, then the hart protocol's values.
     std::map<std::string, uint64_t> hart_words() {
         const uint64_t control = X280_HART_CONTROL_ADDR(0);
