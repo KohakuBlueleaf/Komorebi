@@ -162,11 +162,13 @@ typedef struct {
     kmd_queue_t* queue;      /* the job queue, in the state area */
     /* completion table */
     uint32_t depth, busy_count, cores;
-    uint32_t island_first, island_count;   /* this island's flat ranks; count 0: none */
-    uint32_t island_base;                  /* its first core: rank first is core base */
-    uint64_t full, busy;                   /* bit k: slot k */
-    uint32_t sequence;                     /* last sequence number submitted */
-    uint32_t exited;                       /* an EXIT command was submitted */
+    uint32_t island_first, island_count; /* this island's flat ranks; count 0: none */
+    uint32_t island_base;                /* its first core: rank first is core base */
+    uint64_t full, busy;                 /* bit k: slot k */
+    uint32_t sequence;                   /* last sequence number submitted */
+    uint32_t ordered, apart; /* args ordered; its last number of a line no core sees */
+    uint64_t slot_left;      /* bit k: slot k's last command was given up (ordered) */
+    uint32_t exited;         /* an EXIT command was submitted */
     uint32_t slot_sequence[KM_RING_SLOTS]; /* last sequence: the ack word once free */
     uint32_t slot_request[KM_RING_SLOTS];
     uint32_t slot_group[KM_RING_SLOTS];

@@ -236,6 +236,13 @@ core. A core that receives reports waits (with a timeout) for `want` of them in
 `KM_FLAG_RESULT` also the result, into the dispatcher's ack line of the slot. Nothing is
 acknowledged once the tile's stop flag is set.
 
+In an ordered program (`km.Program(ordered=True)`, `KM_ORDERED`) no core waits for the
+reports of others. Each adds one to the word at the group's first core with an atomic that
+returns the old value, and the core that finds all the others counted clears the word and
+acknowledges. A result word is that last core's. Command n lies in ring slot n modulo the
+depth, so that a core looks for its next command in one place (`km::look`): a slot is not
+used again before the command in it is done, and a busy core misses none.
+
 ### Start-up arguments
 
 Reader and writer: runtime arguments 0 to `kArgs - 1` (19 words, `km::Args`), then

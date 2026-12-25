@@ -38,6 +38,24 @@ def check_depths(depth, host_depth, event_depth):
         )
 
 
+def ordered(programs, depth, recover):
+    """1 when the load's programs are ordered (Program.ordered), else 0; refused by name
+    where some are not, or a core would be loaded again: it would not know its place."""
+    asked = {bool(program.ordered) for program in programs}
+    if asked != {True}:
+        if True in asked:
+            names = ", ".join(p.name for p in programs if not p.ordered)
+            raise ProgramError(f"ordered=True on every program of a load, not: {names}")
+        return 0
+    if recover:
+        raise ProgramError(
+            "an ordered run loads no core again after a give-up: load(recover=False)"
+        )
+    if depth & (depth - 1):
+        raise ProgramError(f"an ordered run's depth is a power of two, not {depth}")
+    return 1
+
+
 RING_DEFINE = "KM_RING_DEPTH_MAX"  # the ring slots a load's kernels can scan
 
 

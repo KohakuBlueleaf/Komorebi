@@ -651,6 +651,9 @@ class LoadMixin:
                 island=kernel_module._island_word(self.island),
                 link=list(link.line(dispatch)) if link is not None else [],
                 channel_region=self._channel_region(),
+                ordered=sizes.ordered(
+                    placed.programs if placed else [program], depth, recover
+                ),
             )
             kernel_module.check_bases(kernel_module.lim_bases(dispatch.lim_base))
             # an island's ports serve its ranks, not its link cores

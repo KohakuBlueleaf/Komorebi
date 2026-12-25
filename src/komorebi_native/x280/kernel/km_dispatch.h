@@ -390,6 +390,10 @@ enum {
 
 /* The argument block's layout; the kernel rejects a block of another version. */
 #define KMD_ARGS_VERSION 5u
+/* The arguments' `programs`: KMD_LIM_PROGRAMS holds each core's program; and an ordered
+ * run: command n goes into slot n % depth, where KM_ORDERED kernels look for it. */
+#define KMD_PROGRAMS_HELD 1u
+#define KMD_PROGRAMS_ORDERED 2u
 /* Work clusters with a ring to the kernel (clusters 1 to 3). */
 #define KMD_WORK_CLUSTERS 3u
 
@@ -422,8 +426,8 @@ typedef struct {
     /* dynamic handlers, one per byte (dynamic.h), 0: none; bits 32 to 39 the X280
      * ranks, KMD_X280_RANKS(cluster, count) */
     uint64_t messages_handler;
-    uint64_t version;  /* KMD_ARGS_VERSION */
-    uint32_t programs; /* 1: KMD_LIM_PROGRAMS holds each core's program; 0: none */
+    uint64_t version;        /* KMD_ARGS_VERSION */
+    uint32_t programs;       /* KMD_PROGRAMS_* bits */
     uint32_t channel_region; /* the session's host channel region, bytes; 0: none */
     /* Groups in flat ranks: this island's, first | count << 16 (rank first + core i is
      * core i). 0: one island, a rank is its core. */

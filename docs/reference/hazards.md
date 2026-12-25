@@ -293,6 +293,9 @@ adding one to its own page, 50 commands back to back and one wait: 1 to 3 pages 
 **The rule.** A command that must run after an earlier one on overlapping cores (one
 that reads what the earlier one writes, above all) is submitted with `exclusive=True`,
 or after the earlier one's event, or both are calls of one chain (its marks order them).
+A program made with `ordered=True` settles the order alone: every core takes the
+commands of its groups in the order they were given. It does not settle the overlap: the
+program itself waits for the cores whose pages it reads.
 
 **The guard.** The flag is the guard, and it has a cost: the dispatcher submits an
 exclusive command only when no command in flight overlaps it (a command reported done

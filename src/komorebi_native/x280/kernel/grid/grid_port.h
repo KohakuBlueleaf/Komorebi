@@ -53,6 +53,27 @@ KMD_HOT void grid_store_command(
     x280_fence_ow();
 }
 
+/* The number of a line that no core sees: the next one, or in an ordered run, whose
+ * cores miss none of theirs, one of a count of its own. */
+static inline uint32_t sequence_apart(kmd_t* dispatcher) {
+    uint32_t* last = dispatcher->ordered ? &dispatcher->apart : &dispatcher->sequence;
+    *last += *last + 1u == 0u ? 2u : 1u;
+    return *last;
+}
+
+/* The count of the cores that left a command given up in `slot`, zero again. */
+KMD_COLD __attribute__((noinline)) void grid_store_left(
+    kmd_t* dispatcher, uint32_t slot
+) {
+    for (uint32_t panel = 0; panel < dispatcher->panels; panel++) {
+        *(volatile uint32_t*)(
+            dispatcher->control[panel] + KM_CONTROL_DONE + 16u * slot
+        ) = 0u;
+    }
+    x280_fence_ow();
+    dispatcher->slot_left &= ~(1ull << slot);
+}
+
 /* Stores the ring bound into every core's control block through each panel, the lines'
  * path: a line stored after it lands after it (README.md, the ring bound). */
 static inline void grid_store_bound(kmd_t* dispatcher, uint32_t bound, uint64_t now) {
