@@ -329,8 +329,8 @@ namespace km {
     // where it is sent and leaves it where it ends; a token goes round for more.
     class Threads {
         static constexpr uint32_t kPermitsAll = 1u << 20;  // no thread needs two units
-        // Some rank can always send: each keeps a unit for its token, and the threads
-        // that hold one are fewer than the units: each has a permit, half the quota.
+        // Some rank can always send: each keeps a unit for its token, and a thread that
+        // holds one has a permit too, of which there are a quarter as many.
 
     public:
         Threads(
@@ -628,9 +628,9 @@ namespace km {
             starts.next = at;
             starts.count = at < layout_.spans[method].count ? count : 0;
             starts.framed = framed;
-            units_ = most(units_, units);
+            units_ = most<uint32_t>(units_, units);
             const uint32_t quota = messages_.quota();  // the rest is the values'
-            permits_ = units_ == 1 ? kPermitsAll : quota / 2;
+            permits_ = units_ == 1 ? kPermitsAll : most<uint32_t>(quota / 4, 1);
         }
 
         // Goes on with the threads whose value came, then starts new ones.
@@ -893,7 +893,7 @@ namespace km {
         bool fresh_ = false;    // the thread in hand started here: no unit taken yet
         bool asked_ = false;    // the token is on its way
         bool stalled_ = false;  // a thread goes round this rank for want of a unit
-        uint32_t units_ = 1;    // a thread needs to go on
+        uint8_t units_ = 1;     // a thread needs to go on: 1 or 2
         uint32_t permits_ = 0;  // threads that may start here, or go on from a frame
         uint32_t asker_ = 0;    // who gets the answer being made: its rank, its entry
         Starts starts_[kThreadMethods];
