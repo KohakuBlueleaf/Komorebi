@@ -1,7 +1,6 @@
 # direct_ring
 
-How fast does a message go from one core's L1 into another's, against the queues in
-DRAM? One token a rank hops from rank to rank over pairs declared with
+How fast does a message go through a slot of its own pair, against a plain forward? One token a rank hops from rank to rank over pairs declared with
 `program.dynamic(..., direct=...)`; at each hop the core tries `messages.direct()` and
 forwards through the queue when the slot is busy (mode direct), or always forwards
 (mode queue). The path of every token depends only on its own state, so the host
@@ -18,8 +17,7 @@ python experiments/programs/direct_ring/ring.py --stamps --modes kModeQueue --ca
 (`went = self.direct(to, message)`, a forward when it is 0), with the same results
 words and checks. `--stamps` builds the runtime's stamps and logs their sums
 ([What a queued hop costs](../../../docs/reference/dynamic.md#what-a-queued-hop-costs)).
-`--flush-ages` gives the writer's `flush_age` of each run (default 500), `--modes` and
-`--cases` choose the runs.
+`--modes` and `--cases` choose the runs.
 
 One session, a load a run, eight runs (direct, then queue, for each):
 
@@ -39,34 +37,31 @@ calls.
 
 ## Measured
 
-Card 1, 2026-11-16, AICLK 1,350 MHz, host load 3.9 to 6.2. A hop is the `RUN`
-command's time over the hops of one token; all eight runs exact.
+2026-12-25, AICLK 1,350 MHz, 118 ranks. A hop is the `RUN` command's time over the hops
+of one token; all eight runs exact.
 
-| Case | direct, forward when busy | queue only |
+| Case | direct, forward when busy | forward only |
 |---|---|---|
-| small, 40 hops | 41.8 µs; 34 direct, 6 busy | 42.5 µs |
-| ring, 1,000,050 hops | 16.44 ms, 1.94 µs a hop; 752,032 direct, 248,018 busy | 97.93 ms, 11.55 µs a hop |
-| pairs, 1,000,050 hops | 26.20 ms, 3.09 µs a hop; 668,353 direct, 331,697 busy | 26.93 ms, 3.18 µs a hop |
-| body, 1,000,050 hops | 22.32 ms, 2.63 µs a hop; 719,119 direct, 280,931 busy | 43.99 ms, 5.19 µs a hop |
-
-An earlier job on the runtime before the writer's two-stage flush: ring 1.85 / 10.66 µs
-a hop, pairs 3.04 / 3.19.
+| small, 40 hops | 41.2 µs; 24 direct, 16 busy | 39.5 µs |
+| ring, 1,000,050 hops | 15.72 ms, 1.85 µs a hop; 833,221 direct, 166,829 busy | 28.18 ms, 3.33 µs a hop |
+| pairs, 1,000,050 hops | 26.15 ms, 3.09 µs a hop; 663,690 direct, 336,360 busy | 25.46 ms, 3.00 µs a hop |
+| body, 1,000,050 hops | 20.14 ms, 2.38 µs a hop; 804,740 direct, 195,310 busy | 35.19 ms, 4.15 µs a hop |
 
 A busy slot is a receiver that has not yet taken the pair's last token: in the ring
 every token reaches its next rank about when that rank's previous visitor does. In the
 pairs case a rank with several senders gets several tokens at once, a third of the hops
-find their slot busy, and those go through the queues.
+find their slot busy, and those are forwarded.
 
-The ring through the queues alone took 11.6 µs a hop because its tokens moved as a
-convoy: the stamps show 22.6 tokens a flush, each waiting in its bin while its core
-handled the whole packet. With the writer's `flush_age` (1000 cycles, the default then)
-the convoys break up: 3.13 µs a hop; the direct runs and the pairs are unchanged (1.94
-and 3.15). The class's ring (`--as-class`), all exact: direct 1.97 µs a hop (769,013
-direct, 231,037 busy), queue 14.41 before `flush_age` and 3.11 with it.
+A forward without a body goes from L1 to L1 too, into one of the sender's 4 slots at the
+receiver. In the ring the tokens bunch behind one another, a rank's one sender fills its
+4 slots, and 158,796 of the forwards (16 %) go through the queue in DRAM (`--stamps`); in
+the pairs 8 % do. The class's ring (`--as-class`), exact: direct 1.87 µs a hop (905,395
+direct, 94,655 busy), forwards alone 3.46.
 
 ### Both dispatchers and a Wormhole chip, 2026-11-19
 
-Every case exact, 8,475 hops a token, one token a rank; µs a hop (the `RUN` command's
+Measured while every forward went through a queue in DRAM. Every case exact, 8,475 hops a
+token, one token a rank; µs a hop (the `RUN` command's
 time over 8,475), and the small case's whole command. The host load (one minute) is
 given with each: the card's numbers were taken under a load over 30.
 

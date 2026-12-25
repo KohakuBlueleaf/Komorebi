@@ -46,15 +46,20 @@ refused seeds, and the run is not exact.
 
 ## Measured
 
-Card 0, 2026-11-14, 64-byte messages, queues of 16384 messages, `max_live` 16384. Times
-are the `RUN` command's, from its submit by the dispatcher to its completion after the
-quiet end; a message is one handling (a lookup, a value or a report).
+2026-12-25, 64-byte messages, queues of 16384 messages, `max_live` 16384. Times are the
+`RUN` command's, from its submit by the dispatcher to its completion after the quiet end;
+a message is one handling (a lookup, a value or a report). Every run exact; the median.
+`--count` is two more than the ranks. "Before" is the same day's runtime with every
+message through a queue in DRAM: with few ranks half of the messages still go that way
+([which programs meet the queue](../../docs/reference/dynamic.md#how-a-message-travels)).
 
-| Case | Result |
-|---|---|
-| 120 cores, 10000 threads of 43 steps: 1,013,360 messages (573,360 lookup, 430,000 value, 10,000 report; 7,292 to their own core) | exact in 10 of 10 runs; median 10.80 ms (10.68 to 10.90), 93.9 M messages a second |
-| 120 cores, 1000 threads of 10 steps: 24,280 messages | exact; 1.30 ms, 18.7 M messages a second |
-| 6 cores (4 ranks), 400 threads of 100 steps: 93,626 messages, 19,993 to their own core | exact in 3 of 3; 6.24 ms, 15.0 M messages a second (card 1) |
+| Case | Result | Before |
+|---|---|---:|
+| 118 ranks, 10000 threads of 43 steps: 1,013,360 messages (573,360 lookup, 430,000 value, 10,000 report; 7,292 to their own core), 10 runs | 3.09 ms (3.05 to 3.11), 328 M messages a second | 11.16 ms |
+| 12 ranks, the same threads, 5 runs | 23.77 ms, 42.6 M messages a second | 23.36 ms |
+| 4 ranks, 400 threads of 100 steps: 93,626 messages, 19,993 to their own core, 3 runs | 6.78 ms, 13.8 M messages a second | 6.79 ms |
+| 1 rank, 138 threads of 300 steps: 82,938 messages, 3 runs | 19.88 ms, 4.2 M messages a second | 22.46 ms |
+| 118 ranks, 1000 threads of 10 steps: 24,280 messages, 5 runs | 0.18 ms, 133 M messages a second | |
 
 The [forward example](../05_forward/README.md#measured), with one handler, moves 10^6
-messages in 11.9 ms on the same card.
+messages in 2.85 ms.

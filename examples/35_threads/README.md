@@ -48,14 +48,16 @@ than the ranks).
 
 | Ranks | handlers.py | example 14 | lookup.py |
 |---:|---:|---:|---:|
-| 1 | 16.53 ms | 206.19 ms | 21.81 ms |
-| 12 | 27.54 ms | 23.60 ms | 24.08 ms |
-| 118 | 3.60 ms | 3.07 ms | 3.17 ms |
+| 1 | 16.53 ms | 208.19 ms | 21.81 ms |
+| 12 | 27.37 ms | 23.77 ms | 23.91 ms |
+| 118 | 3.59 ms | 3.09 ms | 3.15 ms |
 
 The row of one rank is no merit of the form: example 14 sends each of its 860,000 steps
 as a message to its own core, about 0.24 us each, and a thread that goes to an index of
-its own core sends none. At 12 ranks the cores' work is the limit, and the thread takes
-17 % longer because it also keeps its counts in L1 and checks its indices.
+its own core sends none. The thread takes about 15 % longer than example 14 because it
+also keeps its counts in L1 and checks its indices. At 12 ranks half of the messages find
+no free slot and go through DRAM, one in ten at 118
+([which programs meet the queue](../../docs/reference/dynamic.md#how-a-message-travels)).
 
 `selfplay.py`: 8 games a core in all, 32 simulations a move, a position's worth four
 random playouts at the core the game asks. The games end the same however many a core
@@ -85,7 +87,8 @@ them and 24 to 81 % beside 16.
 (`network.py --servers 1 4 16 --window 32`), on 118 cores: a network of 128 inputs, one
 hidden layer of 128 and 8 outputs, 32 questions out a core, the median of 3 runs. Every
 answer of `ask.py` is exact. Its question is 4 words, a bit an input, spread into a row
-where the network is; example 37 sends its 128 inputs as bfloat16.
+where the network is; example 37 sends its 128 inputs as bfloat16, a body of 256 bytes
+that goes through DRAM.
 
 | Cores with the network | ask.py, million questions a second | example 37 |
 |---:|---:|---:|

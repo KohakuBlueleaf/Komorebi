@@ -50,15 +50,18 @@ rank.
 
 ## Measured
 
-Card 1, 2026-11-14, one thread (so the hops follow one another), queues of 128 messages,
-`max_live` 128, host load 5.7 to 6.6. A hop is the `RUN` command's time, from its submit
-by the dispatcher to its completion after the quiet end, over the hops; three runs each,
-all exact (every word of the final body checked).
+2026-12-25, one thread (so the hops follow one another), queues of 128 messages,
+`max_live` 128. A hop is the `RUN` command's time, from its submit
+by the dispatcher to its completion after the quiet end, over the hops; the median of
+three runs each, all exact (every word of the final body checked).
 
 | Chain | 64-byte message | 4 KiB body, carried | 4 KiB body, changed at every hop |
 |---|---|---|---|
-| 12 cores (14 with the counter tiles), 1200 hops | 1.974 to 1.978 µs a hop | 2.394 to 2.397 µs | 5.452 to 5.454 µs |
-| the grid, 118 ranks (120 cores), 1180 hops | 2.081 to 2.099 µs a hop | 2.532 to 2.541 µs | 5.564 to 5.599 µs |
+| 12 cores (14 with the counter tiles), 1200 hops | 1.75 µs a hop | 3.05 µs | 6.12 µs |
+| the grid, 118 ranks (120 cores), 1180 hops | 2.43 µs a hop | 3.51 µs | 6.56 µs |
+
+The line alone goes from L1 to L1, a body through DRAM. On the grid a hop takes longer
+because every rank looks through the counts of 118 senders.
 
 ## Over two cards
 
@@ -95,13 +98,14 @@ direct, exact: split in two 3.556 µs a hop without a body, 6.891 with 4 KiB; a 
 three (`--kernel-bytes 180224`) 3.900 and 7.406.
 
 With `--parts` the handler is an overlay part under Komorebi's own kernels
-(`kernels/parts/chain.cpp`, `km_message`): 12 cores, 1200 hops, the body changed, exact
-in one run, 6.39 µs a hop against 5.45 compiled in.
+(`kernels/parts/chain.cpp`, `km_message`): 12 cores, 1200 hops, 2026-12-25, exact in
+three runs, 2.76 µs a hop without a body against 1.75 compiled in, 7.14 with the body
+changed against 6.12.
 
 `--parts --direct` declares the pairs r to r + 1 (`direct=(1,)`) and the part sends each
 hop by `messages.direct()`, through the queue when the slot is busy. On the grid (118
-ranks, card 1, 2026-11-16), exact, 1199 of 1199 hops direct: 3.05 µs a hop without a
-body, 6.30 with 4 KiB changed at every hop, against 3.13 and 8.25 with `--parts` alone.
+ranks, 2026-12-25), exact, 1179 of 1179 hops direct: 3.10 µs a hop without a
+body, 6.37 with 4 KiB changed at every hop, against 3.53 and 7.67 with `--parts` alone.
 
 ## An overlay sent by name
 
@@ -117,13 +121,13 @@ round; the first lap holds the 11 other ranks' loads.
 python message_body.py --count 14 --hops 1200 --bodies 4096 --parts --send
 ```
 
-Card 1, 2026-11-14, one run, host load 3.7: exact; every rank loaded two handlers
-(`start`, then `chain` once), the counter tiles none. Laps of 12 hops: the first 131,822
-cycles, the later ones 104,620 to 106,168. At the clock the run gives (1,345 MHz) a later
-arrival is 8,759 cycles, 6.51 µs; a first arrival, with the load of `chain`'s three
-parts (1,408 + 1,216 + 4,608 bytes), 11,188 cycles, 8.32 µs.
+2026-12-25, one run: exact; every rank loaded two handlers
+(`start`, then `chain` once), the counter tiles none. Laps of 12 hops: the first 155,421
+cycles, the later ones 116,559 to 118,992. At the clock the run gives (1,345 MHz) a later
+arrival is 9,829 cycles, 7.31 µs; a first arrival, with the load of `chain`'s three
+parts, 13,236 cycles, 9.84 µs.
 
-Moving a 4 KiB body costs a hop about 0.42 µs more on 12 cores and 0.45 µs more on the
+Moving a 4 KiB body costs a hop about 1.3 µs more on 12 cores and 1.1 µs more on the
 grid than the line alone. Changing all 1024 words on the three compute threads costs
 about 3.06 µs (a third of the body each).
 

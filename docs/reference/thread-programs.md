@@ -258,8 +258,10 @@ object may be as large as the L1 allows, about 1.2 MB with one frame and no othe
 (1,240 KiB runs, 1,300 KiB is refused).
 
 A value sent and the `wait` for it meet on the receiver's rank, whichever is there first;
-values of one thread to another arrive in the order they were sent. When every core is
-quiet and a thread has not ended, `run` raises and says who waits for what:
+values of one thread to another arrive in the order they were sent. One that overtakes
+another goes round its receiver's rank until its turn, and that rank does not go idle
+meanwhile. When every core is quiet and a thread has not ended, `run` raises and says who
+waits for what:
 
 ```text
 ProgramError: Net: the cores are quiet, and 1 of 18 threads have not ended; 1 wait for a

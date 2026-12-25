@@ -31,16 +31,15 @@ The table is the hand's 32-bit mixer written in the class's lines (each word wra
 
 ## Numbers
 
-A Blackhole p150a, card 1, `python handlers_class.py --beside --threads 10000 --steps 43
+A Blackhole p150a, 2026-12-25, `python handlers_class.py --beside --threads 10000 --steps 43
 --repeat 3`: 120 cores (2 counter tiles), 64-byte messages, queues of 16,384 messages,
-`max_live` 16,384, host load 1.34, a load a run. Time is the RUN command's, from its
-submit by the dispatcher to its completion after the quiet end. Kernel text from the
-mock build.
+`max_live` 16,384, a load a run. Time is the RUN command's, from its
+submit by the dispatcher to its completion after the quiet end.
 
 | Program | Result | RUN time, 3 runs | Messages a second (median) | Kernel text |
 |---|---|---|---|---|
-| hand | exact in 3 of 3: 1,013,360 messages (573,360 lookup, 430,000 value, 10,000 report; 7,292 to their own core) | 11,133.7 / 11,184.1 / 11,149.0 us | 90.9 M | 43,568 B |
-| class | exact in 3 of 3, the same counts | 10,986.6 / 10,972.7 / 11,075.0 us | 92.2 M | 42,640 B |
+| hand | exact in 3 of 3: 1,013,360 messages (573,360 lookup, 430,000 value, 10,000 report; 7,292 to their own core) | 3,073 / 3,088 / 3,094 us | 328 M | 52,844 B |
+| class | exact in 3 of 3, the same counts | 4,457 / 4,461 / 4,482 us | 227 M | 51,980 B |
 
-The class's median run is 1.5 % shorter than the hand's; the difference is not
-accounted.
+The class's run is 44 % longer than the hand's; why is not looked into (they were equal
+while every message went through DRAM).

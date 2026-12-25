@@ -199,7 +199,7 @@ runtime's ports and group completion do.
 cores of the run's group (`counters`, 2 by default, 1 to 4), which only answer. A lost
 answer still ends the run with reason 32, never with a wrong result. The cost is that the
 counter tiles take no message, and 2,112 bytes of L1 on every core for every program: 10^6
-forwards take 11.8 ms with 2 counter tiles and 11.6 ms with one. For a program's own
+forwards take 2.85 ms with 2 counter tiles and 2.81 ms with one. For a program's own
 atomics, nothing.
 
 A returned value can also be overwritten. A NoC atomic sends its old value to the

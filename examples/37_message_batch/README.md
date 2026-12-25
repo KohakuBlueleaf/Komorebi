@@ -50,11 +50,11 @@ questions each asking rank has out:
 
 | Ranks with the network | 1 out | 8 out | 32 out |
 |---|---|---|---|
-| 1 | 774 | 779 | 779 |
-| 4 | 2,990 | 2,992 | 2,985 |
-| 16 | 5,252 | 10,315 | 10,175 |
+| 1 | 1,086 | 1,085 | 1,078 |
+| 4 | 3,540 | 4,172 | 4,082 |
+| 16 | 6,763 | 14,089 | 13,200 |
 
-A rank with full batches answers 0.78 million a second, one batch in 41 µs, of which the
-evaluation is 15.75. The rest is the messages: each answer goes to another rank, and
-each such line is a reservation, a write and a commit of the rank's writer
-([what a queued hop costs](../../docs/reference/dynamic.md#what-a-queued-hop-costs)).
+A rank with full batches answers 1.08 million a second, one batch in 30 µs, of which the
+evaluation is 15.6. The rest is the messages: a question brings its row as a body, which
+goes through DRAM ([how a message
+travels](../../docs/reference/dynamic.md#how-a-message-travels)).

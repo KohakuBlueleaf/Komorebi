@@ -29,7 +29,7 @@ the commands, from the host, from its own engines or from an X280 thread
 | Worker | One persistent kernel set per program. The runtime owns each kernel's loop; the program gives the body. The reader copies each command into the tile's control block and hands a token to the compute and writer kernels, which read the command from that copy. Every wait has a timeout and observes a stop flag. | [runtime](../reference/runtime.md#the-three-kernels) |
 | Groups | A contiguous range of cores in core order, named in the command. Completion is per group: cores report to their row's leader, row leaders to the first core, which acknowledges with one write. Several groups run at once. | [runtime](../reference/runtime.md#the-three-kernels) |
 | Static breakpoints | A value to one core: `emit` writes into a fixed slot, waits for the write, increments the receiver's port; `arrive` is a timed counted wait. `reduce` by owner and by tree. A block to a row or a column: broadcast with a window. | [ports](../reference/ports.md), [broadcasts](../reference/broadcast.md) |
-| Dynamic breakpoints | A queue per core in DRAM, positions reserved by an atomic add on the receiver; packets of up to 32 messages; bins per destination; a limited population of live messages (a send quota); sent and consumed counters in a status line when a core goes idle. Generic reader and writer kernels own these, so a program's handler code lives in the compute kernel. Through a `Session` and under the test feeder; one dynamic run at a time. | [dynamic](../reference/dynamic.md) |
+| Dynamic breakpoints | Slots in every core's L1 for each core of its card, and a queue per core in DRAM for what finds no free slot; packets of up to 32 messages, read where they lie; a limited population of live messages (a send quota); sent and consumed counters in a status line when a core goes idle. Generic reader and writer kernels own these, so a program's handler code lives in the compute kernel. Through a `Session` and under the test feeder; one dynamic run at a time. | [dynamic](../reference/dynamic.md) |
 | Trace | Per-command wall-clock timestamps per core, read back after the run. | [runtime](../reference/runtime.md#trace) |
 
 ## Commands and handlers
@@ -82,11 +82,11 @@ flight, and each receiver writes a progress marker to the sender when its comput
 ([broadcasts](../reference/broadcast.md)). Commands that use either carry `KM_FLAG_EXCLUSIVE`, so two
 commands whose groups overlap are never in flight together.
 
-A dynamic breakpoint depends on data. Each receiver has a queue in DRAM large enough
-for every live message. A sender collects messages per destination, reserves positions in
-the receiver's queue with one atomic add and writes the messages there; it never waits for
-the receiver, so a full inbox cannot deadlock the grid. The receiver reads its queue in
-order, as packets of up to 32 messages. The number of live messages is limited by a send
+A dynamic breakpoint depends on data. Each receiver keeps a few slots in its L1 for every
+sender, and has a queue in DRAM large enough for every live message. A sender writes a
+message into a free slot of its own there, or into the queue when it has none; it never
+waits for the receiver, so a full receiver cannot deadlock the grid. The receiver hands
+its compute kernel packets of up to 32 messages. The number of live messages is limited by a send
 quota. When a core has been idle for a while it writes its sent and consumed counters
 in a status line at the submitter, and the run is over when every line says idle with the
 same counters on two successive sweeps and the sums match.
