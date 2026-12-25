@@ -5,6 +5,8 @@
 #include "km_batch.hpp"
 #include "km_threads.hpp"
 
+KM_FLOATS_BEGIN
+
 namespace km {
 
     // A float to bfloat16's bits, half to even.
@@ -100,3 +102,5 @@ namespace km {
     }
 
 }  // namespace km
+
+KM_FLOATS_END

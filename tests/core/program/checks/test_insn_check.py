@@ -72,6 +72,12 @@ def test_the_groups_and_the_switch():
     assert insn_check.group_of("vdivu.vv") is not None
     for allowed in ("fmul.s", "fcvt.s.wu", "div", "divu", "frflags", "vfmul.vv"):
         assert insn_check.group_of(allowed) is None
+    # a float's cast to an integer: the core rounds it to nearest whatever is asked
+    assert insn_check.group_of("fcvt.w.s", "a0,fa5,rtz") == insn_check.ROUNDED
+    assert insn_check.group_of("fcvt.wu.s", "a0,fa5,rtz") == insn_check.ROUNDED
+    for right in ("a0,fa5,rne", "a0,fa5"):
+        assert insn_check.group_of("fcvt.w.s", right) is None
+    assert insn_check.group_of("vfcvt.rtz.x.f.v", "v2,v1") is None
     assert not insn_check.enabled({"KMR_INSN_CHECK": "0"})
     assert insn_check.enabled({})
 
