@@ -50,7 +50,12 @@ class Runtime:
 
     @staticmethod
     def answering(name, incoming):
-        return f"uint32_t* {name} = km_threads.answering({incoming});"
+        return (
+            f"volatile uint32_t* {name} = km_threads.answering({incoming});\n"
+            f"if ({name} == nullptr) {{\n"
+            "    break;  // the run gave up\n"
+            "}"
+        )
 
 
 def product_of(function):

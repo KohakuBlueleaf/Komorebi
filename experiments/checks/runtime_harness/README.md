@@ -120,12 +120,12 @@ between kernels.
 | `give_up_compute_input` | rank 1's compute waits for a second input tile that never comes: the same |
 | `give_up_writer_output` | rank 1's writer waits for a second output tile that never comes: the same |
 | `messages_smoke` | one message is forwarded once between two cores; the run ends quiet |
-| `messages_random` | 60 messages of 12 forwards on 4 cores with two bins: bins evicted, packets filled and split; against the replay |
+| `messages_random` | 60 messages of 12 forwards on 4 cores, through slots and queues; against the replay |
 | `messages_idle_flapping` | an idle time of 50 cycles and chunk delays up to 3000: lines go idle and busy again many times, the end comes only after the last consume |
 | `messages_one_core` | every forward of every message to rank 0, whose queue holds the whole population |
 | `messages_quota` | one core sends until `send` returns false |
-| `messages_gap` | the first packet commit to DRAM is lost: the reader reports the gap with core and position, the grid stops |
-| `messages_overflow` | more messages than the queue holds: the overflow is reported |
+| `messages_gap` | 400 messages to one core, more than its slots hold; the first commit to its queue in DRAM is lost: the reader reports the gap with core and position, the grid stops |
+| `messages_overflow` | 800 messages to one core, more than its slots and its queue hold: the overflow is reported |
 | `messages_stall` | a core stalls in its body: the run stops and names it |
 
 The `mb_` scenarios run at mailbox depths 1 and 4.

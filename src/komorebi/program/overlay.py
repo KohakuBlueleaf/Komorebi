@@ -10,6 +10,10 @@ import os
 import re
 import shlex
 import subprocess
+import sys
+import threading
+import time
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -513,7 +517,9 @@ def run(command, cwd=None):
 def run_into(out, command_of, cwd=None):
     """Runs the build step command_of(path) into a temporary name beside `out`, moved
     to `out` only when it returned 0: a stopped step never leaves a partial `out`."""
-    temporary = out.with_name(f".{out.stem}-{os.getpid()}{out.suffix}")
+    temporary = out.with_name(
+        f".{out.stem}-{os.getpid()}-{threading.get_ident()}{out.suffix}"
+    )
     try:
         run(command_of(temporary), cwd=cwd)
         os.replace(temporary, out)
@@ -524,7 +530,9 @@ def run_into(out, command_of, cwd=None):
 def write_into(out, text):
     """Writes `text` to `out` as run_into writes a step's output: under a temporary
     name, then moved, so that a build beside this one never reads it half written."""
-    temporary = out.with_name(f".{out.stem}-{os.getpid()}{out.suffix}")
+    temporary = out.with_name(
+        f".{out.stem}-{os.getpid()}-{threading.get_ident()}{out.suffix}"
+    )
     try:
         temporary.write_text(text)
         os.replace(temporary, out)
@@ -872,7 +880,7 @@ def compile_part(recipe, overlay, kernel, part, cache, slot_bytes, index, more=N
         )
     # the link reads the object twice (ld, then lto-wrapper): from a name of its own,
     # as a build beside this one may replace part.o with its own copy in between
-    pinned = work / f".part-{os.getpid()}.o"
+    pinned = work / f".part-{os.getpid()}-{threading.get_ident()}.o"
     pinned.unlink(missing_ok=True)
     os.link(obj, pinned)
     try:
@@ -881,19 +889,22 @@ def compile_part(recipe, overlay, kernel, part, cache, slot_bytes, index, more=N
         outside = undefined_outside(names, memory)
         own = own_functions(recipe, pinned, elf_symbols(recipe, recipe.elf))
         symbols = link_symbols(recipe, own, work)
-        links = []
-        for base in (LINK_BASE, LINK_BASE + ALIGN):
+
+        def link(base):
             script, elf = work / f"part-{base:x}.ld", work / f"part-{base:x}.elf"
             write_into(script, SCRIPT.format(base=base, length=LINK_LENGTH) + provided)
             if not elf.is_file():
                 run_into(
                     elf,
-                    lambda path, ld=script: recipe.link_command(
-                        pinned, ld, path, memory, symbols
+                    lambda path: recipe.link_command(
+                        pinned, script, path, memory, symbols
                     ),
                     work,
                 )
-            links.append(linked_facts(recipe, elf, base, outside))
+            return linked_facts(recipe, elf, base, outside)
+
+        with ThreadPoolExecutor(2) as side_by_side:  # each link is a whole LTO step
+            links = list(side_by_side.map(link, (LINK_BASE, LINK_BASE + ALIGN)))
     finally:
         pinned.unlink(missing_ok=True)
     persistent = persistent_facts(recipe, links[0].constants)
@@ -1162,6 +1173,7 @@ def build_overlays(
                     f"{wanted}: the kernels are built for {most_slots}; "
                     f"slots(count={wanted}) on the first program builds them for more"
                 )
+    wanted_parts = []  # (overlay, kernel, part, slot bytes or None, the writer's own)
     for overlay in overlays:
         for kernel, part in overlay.parts():
             # the service part sizes its own slot; a program's part meets its slots
@@ -1170,33 +1182,65 @@ def build_overlays(
                 count, size = declared.get(kernel, (0, None))
                 declared[kernel] = (min(count + 1, most_slots), size)
             size = declared[kernel][1] if overlay.number != number or cold else None
-            builder = getattr(overlay, "build_part", None)  # a part of several units
-            linked = (
-                builder(by_part[part], kernel, part, cache, size)
-                if builder is not None
-                else build_part(by_part[part], overlay, kernel, part, cache, size)
+            wanted_parts.append((overlay, kernel, part, size, cold))
+
+    def made(job):
+        overlay, kernel, part, size, _ = job
+        builder = getattr(overlay, "build_part", None)  # a part of several units
+        if builder is not None:
+            return builder(by_part[part], kernel, part, cache, size)
+        return build_part(by_part[part], overlay, kernel, part, cache, size)
+
+    for (overlay, _, part, _, cold), linked in zip(
+        wanted_parts, built_side_by_side(made, wanted_parts)
+    ):
+        images[overlay.number, part] = linked.image
+        if linked.elf and linked.kernel:
+            parts.setdefault(linked.kernel, []).append(linked.elf)
+        if overlay.number != number or cold:
+            extents.setdefault(part, []).append(linked.extent)
+            log(f"overlay {overlay.name}: {part} part {len(linked.image)} B")
+            continue
+        service = -(-linked.extent // ALIGN) * ALIGN
+        log(f"overlay {overlay.name}: {part} part {len(linked.image)} B, own slot")
+        if linked.extent > most:  # the load's L1 table decides
+            log(
+                f"the service overlay's {part} part takes {linked.extent:,} "
+                f"B, over {named} ({most:,} B): a class built with session= "
+                "reserved less than this load takes"
             )
-            images[overlay.number, part] = linked.image
-            if linked.elf and linked.kernel:
-                parts.setdefault(linked.kernel, []).append(linked.elf)
-            if overlay.number != number or cold:
-                extents.setdefault(part, []).append(linked.extent)
-                log(f"overlay {overlay.name}: {part} part {len(linked.image)} B")
-                continue
-            service = -(-linked.extent // ALIGN) * ALIGN
-            log(f"overlay {overlay.name}: {part} part {len(linked.image)} B, own slot")
-            if linked.extent > most:  # the load's L1 table decides
-                log(
-                    f"the service overlay's {part} part takes {linked.extent:,} "
-                    f"B, over {named} ({most:,} B): a class built with session= "
-                    "reserved less than this load takes"
-                )
     slots = {}
     for kernel, (count, size) in declared.items():
         for part in KERNEL_PARTS[kernel]:
             largest = -(-max(extents.get(part, [ALIGN])) // ALIGN) * ALIGN
             slots[part] = (count, size if size is not None else largest)
     return Built(images, slots, service, service, parts=parts)
+
+
+def built_side_by_side(make, jobs):
+    """make(job) of each job, in threads, in order. When parts are compiled (not found
+    built), stderr says so first, then how many are ready."""
+    before, started, told = PARTS_BUILT["compiled"], time.perf_counter(), False
+    with ThreadPoolExecutor(min(len(jobs), os.cpu_count() or 1, 8) or 1) as pool:
+        futures = [pool.submit(make, job) for job in jobs]
+        pending = set(futures)
+        while pending:
+            done, pending = wait(pending, timeout=0.5, return_when=FIRST_COMPLETED)
+            if PARTS_BUILT["compiled"] == before:
+                continue
+            if not told:
+                said(f"compiling {len(jobs)} kernel parts, once for these sources")
+                told = True
+            if done:
+                ready = len(jobs) - len(pending)
+                seconds = time.perf_counter() - started
+                said(f"{ready} of {len(jobs)} kernel parts ready ({seconds:.0f} s)")
+    return [future.result() for future in futures]
+
+
+def said(line):
+    """A line of a build the user waits for, on stderr."""
+    print(f"komorebi: {line}", file=sys.stderr, flush=True)
 
 
 def fitted(built, declared_slots, room, log=lambda message: None, level=False):

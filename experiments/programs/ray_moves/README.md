@@ -246,6 +246,8 @@ after the writer's two-stage flush (below), card 1, one run each size, exact.
   (about 8 µs a 4 KiB page there), not the cores' compute.
 - R = 128 needs 6160 bytes, more than the 4096-byte maximum of these kernels' message
   bins; it is not measured.
+- 2026-12-25: `bodies` of 2 KiB 41.8 million a second; `pages` and `zero-copy` of 2 KiB run
+  into their time limit on the present runtime, which is not looked into.
 - The runtime's bodies do not halve with the page: 30.3 and 29.4 M a second. The bound
   is each core's writer: `forward` with a body waits until the writer has reserved the
   position, written the body and the line and committed (about 2,100 cycles a visit);

@@ -186,7 +186,7 @@ def writes_beside():
     real = builtins.open
     tests = os.path.exists, os.path.isfile, Path.exists, Path.is_file
     stdlib = sysconfig.get_paths()["stdlib"]
-    own = str(Path(__file__).resolve().parents[1])  # the komorebi package
+    own = f"{Path(__file__).parents[1]}{os.sep}"  # the komorebi package
 
     def caller():
         """The first frame past the libraries' (the hook's callers there): its file."""
@@ -196,6 +196,8 @@ def writes_beside():
         return frame.f_code.co_filename if frame else ""
 
     def library(name):
+        if name.startswith(own):  # komorebi's writes are its own, installed or not
+            return False
         return name.startswith(stdlib) or "site-packages" in name
 
     def beside(name):

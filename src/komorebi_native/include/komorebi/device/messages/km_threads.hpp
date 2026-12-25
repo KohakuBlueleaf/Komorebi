@@ -4,6 +4,8 @@
 
 #include <stdint.h>
 
+#include <tuple>
+
 #include "komorebi/device/core/km_bits.hpp"
 #include "komorebi/device/core/km_float.hpp"
 
@@ -430,16 +432,20 @@ namespace km {
             reply(in[1], in[2]);
         }
 
-        // The message that answers the question `in` of a batch, the answer's words to
-        // be set from word 2 on; and that message sent.
-        uint32_t* answering(const volatile uint32_t* in) {
+        // The outgoing message that answers the question `in` of a batch, the answer's
+        // words to be set in it from word 2 on, nullptr once the run is given up.
+        volatile uint32_t* answering(const volatile uint32_t* in) {
             asker_ = in[1];
-            out_[1] = in[2];
-            return out_;
+            volatile uint32_t* message = messages_.reserve(asker_ & 0xFFFF);
+            if (message != nullptr) {
+                message[1] = in[2];
+            }
+            return message;
         }
 
+        // That message sent.
         void answered() {
-            reply(asker_, out_[1]);
+            messages_.commit(asker_ & 0xFFFF, asker_ >> 16);
         }
 
         void batched(uint32_t questions) {
@@ -882,7 +888,7 @@ namespace km {
             threads_.batched(questions);
         }
 
-        uint32_t* answering(const volatile uint32_t* in) {
+        volatile uint32_t* answering(const volatile uint32_t* in) {
             return threads_.answering(in);
         }
 

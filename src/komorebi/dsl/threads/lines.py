@@ -20,8 +20,10 @@ from komorebi.dsl.threads.front import (
     U32,
     Array,
     Object,
+    Several,
     Tiles,
     fields_of,
+    parts_of,
 )
 from komorebi.dsl.threads.graph import Function
 from komorebi.dsl.threads.owner import (
@@ -244,7 +246,7 @@ class Lines:
                     "write x - 1 for x + -1, or make it a float",
                 )
             return f"{int(value.number)}u"
-        if value.kind == kind and isinstance(kind, Array | Object):
+        if value.kind == kind and isinstance(kind, Array | Object | Several):
             return value.text
         given = value.kind.name if value.kind else "a value of no known type"
         if kind == U32 and value.kind == F32:
@@ -339,6 +341,17 @@ class Lines:
         if found is not None:
             return self.placed(node, *found)
         base = self.value(node.value)
+        if isinstance(base.kind, Several):
+            place, count = self.fold(node.slice), len(base.kind.parts)
+            if place not in range(count):
+                self.refuse(
+                    node,
+                    f"{ast.unparse(node.slice)} is none of the {count} values of "
+                    f"{ast.unparse(node.value)}",
+                    f"write a number, 0 to {count - 1}, or a, b = "
+                    f"{ast.unparse(node.value)}",
+                )
+            return Value(f"std::get<{place}>({base.text})", base.kind.parts[place])
         if not isinstance(base.kind, Array):
             self.refuse(node, f"{ast.unparse(node.value)} has no elements", "name it")
         at = self.index(node, node.slice, base.kind.count)
@@ -773,6 +786,9 @@ class Lines:
 
     def assign(self, s):
         targets = s.targets if isinstance(s, ast.Assign) else [s.target]
+        if isinstance(targets[0], ast.Tuple) and isinstance(s.value, ast.Call):
+            self.take_apart(s, targets[0].elts)
+            return
         pairs = []
         for target in targets:
             if isinstance(target, ast.Tuple):
@@ -781,6 +797,8 @@ class Lines:
                 pairs.append((target, s.value))
         if len(pairs) == 1:
             target, value = pairs[0]
+            if isinstance(target, ast.Name) and not self.f.locals[target.id].type:
+                self.value(value)  # which says better why it has no type
             text, kind = self.place(target)
             if isinstance(kind, Object):
                 self.make_object(s, target, value, text)
@@ -798,6 +816,22 @@ class Lines:
             sets.append(f"{text} = {name};")
         for each in sets:
             self.put(each)
+        self.depth -= 1
+        self.put("}")
+
+    def take_apart(self, s, targets):
+        """`a, b = f(x)`: one call, then its values from left to right."""
+        value, name = self.value(s.value), self.temporary()
+        several = isinstance(value.kind, Several)
+        self.put("{")
+        self.depth += 1
+        self.put(f"const {value.kind.cxx} {name} = {value.text};")
+        for k, (target, part) in enumerate(
+            zip(targets, parts_of(value.kind), strict=True)
+        ):
+            given = Value(f"std::get<{k}>({name})" if several else f"{name}[{k}]", part)
+            text, kind = self.place(target)
+            self.put(f"{text} = {self.fit(given, kind, s, ast.unparse(target))};")
         self.depth -= 1
         self.put("}")
 
@@ -886,7 +920,8 @@ class FunctionLines(Lines):
             self.refuse(
                 self.f.definition,
                 f"-> {ast.unparse(self.f.definition.returns)} is no type of a value",
-                f"write -> km.{spelling('u32')}, km.{spelling('fp32')} or an array's",
+                f"write -> km.{spelling('u32')}, km.{spelling('fp32')} or an array's, "
+                "or tuple[...] of them",
             )
         for argument in self.f.arguments():
             kind = self.f.locals[argument.arg].type
@@ -921,21 +956,65 @@ class FunctionLines(Lines):
                 self.refuse(s, "a return without a value", "return one")
             self.put("return;")
             return
+        if isinstance(s.value, ast.Tuple):
+            self.returns_several(s, s.value.elts)
+            return
         if self.returns is None:
             self.refuse(
                 s,
                 f"{self.f.name} returns a value, and its line does not say its type",
                 f"write def {self.f.name}(...) -> km.{spelling('u32')}, or its type",
             )
-        value = self.value(s.value)
-        if isinstance(value.kind, Array) and not self.own(s.value):
+        self.put(f"return {self.given_back(s, s.value, self.returns)};")
+
+    def returns_several(self, s, values):
+        """`return a, b`."""
+        kinds = [self.f.typing.of(value) for value in values]
+        if len(parts_of(self.returns)) != len(values) or isinstance(
+            self.returns, Array
+        ):
+            said = ", ".join(getattr(kind, "name", "T") for kind in kinds)
+            gives = self.returns.name if self.returns else "no type"
             self.refuse(
                 s,
-                f"{ast.unparse(s.value)} is an array of the caller's or of the "
-                "program's, and Python would return that one",
-                f"write return {value.kind.name}({ast.unparse(s.value)}), a copy",
+                f"{self.f.name} returns {len(values)} values here, and its line says "
+                f"{gives}",
+                f"write def {self.f.name}(...) -> tuple[{said}]",
             )
-        self.put(f"return {self.fit(value, self.returns, s, self.f.name)};")
+        arrays = [
+            value.id
+            for value, kind in zip(values, kinds, strict=True)
+            if isinstance(value, ast.Name) and isinstance(kind, Array)
+        ]
+        for name in arrays:
+            if arrays.count(name) > 1:
+                kind = self.f.locals[name].type.name
+                self.refuse(
+                    s,
+                    f"{name} is returned twice, and is one array in Python",
+                    f"write {kind}({name}) for one of them, a copy",
+                )
+        given = [
+            self.given_back(s, value, kind)
+            for value, kind in zip(values, self.returns.parts, strict=True)
+        ]
+        self.put(f"return {self.returns.cxx}{{{', '.join(given)}}};")
+
+    def given_back(self, s, node, kind):
+        """The C++ text of a value returned as a `kind`."""
+        value = self.value(node)
+        if isinstance(value.kind, Array) and not self.own(node):
+            self.refuse(
+                s,
+                f"{ast.unparse(node)} is an array of the caller's or of the "
+                "program's, and Python would return that one",
+                (
+                    f"write return {value.kind.name}({ast.unparse(node)}), a copy"
+                    if node is s.value
+                    else f"write {value.kind.name}({ast.unparse(node)}) for it, a copy"
+                ),
+            )
+        return self.fit(value, kind, s, self.f.name)
 
     def own(self, node):
         """Whether an array is this function's own: made here, under no other name."""
