@@ -289,11 +289,24 @@ def shift_overlays(programs):
         program.overlay_shift = shift
         shift += max((each.number for each in program.overlays.values()), default=0)
     declared = programs[0].overlay_slots  # the first program's slots are the run's
+    for program in programs[1:]:
+        if program.overlay_slots.home:
+            raise ProgramError(
+                f"{program.name}: slots(home=True), and the run's slots are its first "
+                f"program's, {programs[0].name}: one program is at home, the first"
+            )
+    if declared.home and hasattr(programs[0], "spill"):
+        raise ProgramError(
+            f"{programs[0].name}: slots(home=True) on a merged program: which of its "
+            "sources are in its part changes at the load"
+        )
+    # the program at home runs beside the shared slots
+    guests = programs[1:] if declared.home else programs
     for kernel in overlay.KERNELS:
         count = declared.count
         count = count.get(kernel) if isinstance(count, dict) else count
         if count == 1 and any(
-            kernel in each.sources for p in programs for each in p.overlays.values()
+            kernel in each.sources for p in guests for each in p.overlays.values()
         ):
             raise ProgramError(
                 f"{programs[0].name}: one {kernel} slot, and a program's {kernel} part "

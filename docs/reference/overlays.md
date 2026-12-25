@@ -30,7 +30,7 @@ run = session.load(program)  # builds, checks and places every part
 | Call | What it does |
 |---|---|
 | `Program.overlay(name, parts, number=None, defines=None)` | declares an overlay. `parts` is a folder holding any of `reader.cpp`, `writer.cpp`, `compute.cpp`, or a dict `{kernel: source}`. `number` (1 to 62; 63 is the runtime's service overlay) defaults to the constant `kOverlay<Name>` of the handlers header (`scale_tiles` is `kOverlayScaleTiles`), the way a handler's number does. `defines` go to this overlay's parts only. Returns the program |
-| `Program.slots(count=None, bytes=None, service=None)` | the slots of each kernel that has parts: `count` 1 or more (only the L1 budget table refuses a count), `bytes` a multiple of 64, each an int or `{"reader"\|"writer"\|"compute": value}`; `service` `"own"` or `"shared"` places the service overlay (below), None lets the load choose. By default, one slot for each overlay with a part there, each as large as the program's largest part there; a count not given is lowered toward 1, the largest slots first (in a load whose groups switch program: the part with the most slots first, the largest of those, so the counts stay level), while the L1 budget table does not fit (one log line a part: `slots: 4 a reader where the program's overlays would take 5: L1 left N B`). Over 4 slots of a part, the kernels are built with `KM_OVERLAY_SLOTS` and the records of slots 4 and up follow the overlay area (16 B a slot a part); a program with up to 4 keeps its kernel text. Returns the program |
+| `Program.slots(count=None, bytes=None, service=None, home=False)` | the slots of each kernel that has parts: `count` 1 or more (only the L1 budget table refuses a count), `bytes` a multiple of 64, each an int or `{"reader"\|"writer"\|"compute": value}`; `service` `"own"` or `"shared"` places the service overlay (below), None lets the load choose. By default, one slot for each overlay with a part there, each as large as the program's largest part there; a count not given is lowered toward 1, the largest slots first (in a load whose groups switch program: the part with the most slots first, the largest of those, so the counts stay level), while the L1 budget table does not fit (one log line a part: `slots: 4 a reader where the program's overlays would take 5: L1 left N B`). Over 4 slots of a part, the kernels are built with `KM_OVERLAY_SLOTS` and the records of slots 4 and up follow the overlay area (16 B a slot a part); a program with up to 4 keeps its kernel text. `home=True` (a program in the runtime's form): the program's own part has a slot of its own on each kernel, exactly as large as it is, and `count` and `bytes` are of the slots beside it ([below](#a-large-program-and-rare-overlays)). Returns the program |
 | `run.program.overlays_built` | after `load`: `images` `{(number, part): bytes}`, `slots` `{part: (count, bytes)}` (the program's), `service` (the bytes of the service overlay's own slot, 0 when it shares the reader slots) and `why` (the load's reason) |
 | `km.OverlayError` | the builder refused a part (below); nothing was loaded |
 | `km.L1BudgetError` | the buffers, control blocks and slots do not fit a core's L1; `.table` is the L1 budget table of a core |
@@ -122,6 +122,37 @@ compute core, as a compute kernel is.
 The gave-up record names the kind `overlay` (for a meet on the wrong overlay) or the
 timeout, the `where` above, and the overlay's number (`"overlay"` in the decoded state).
 
+### A large program and rare overlays
+
+A program in the runtime's form is itself an overlay, and all slots of a kernel have one
+size, so a large program with a few small overlays pays for its own size once more for
+every slot. With `slots(home=True)` the program is **at home**: slot 0 of each kernel is
+its own, exactly as large as its part, and nothing else is loaded there. Its overlays,
+the other programs of the run and the classes added to it take the slots from 1 on, as
+large as the largest of them.
+
+```python
+class Work(km.Program):
+    @km.handler  # in the program's part: always there
+    def often(self): ...
+
+    @km.handler(overlay=True)  # loaded into the shared slot when a command names it
+    def seldom(self): ...
+
+
+work = Work(form="runtime", session=session).slots(count=1, home=True)
+run = session.load(work)
+```
+
+- The program at home is the run's first (its slots are the run's). Another program that
+  asks for it, a program in the kernel form and a merged program are refused by name.
+- `count=1` is enough for overlays that take turns, as the program calls them from its own
+  slot. A class added later that has overlays of its own needs 2.
+- A group that switches to another program and back finds the program at home still there:
+  the load back reads no code.
+- The kernels know the home overlay's number from a define (`KM_OVERLAY_HOME`); a load
+  that does not ask is built without it, as before.
+
 ## The builder
 
 The builder compiles a part with the commands the runtime uses for that kernel and core (the
@@ -147,6 +178,10 @@ It refuses a part, with an `OverlayError` that names the overlay and the part, w
 | it defines its own copy of the runtime's state (an object the persistent kernel also defines) | the kernel's copy is the one that counts. A movement part uses the kernel's words of which halves were filled and drained (`km_movement.hpp`, linked against its symbols), or words of its own when the kernel never moves; the build's 22 constant tables of the buffers are not state when their bytes are the kernel's (else refused, naming the table); nor is a constant the part holds read-only (in its `.rodata`, a header's `constexpr` table compiled into both) whose bytes are those of the kernel's object of that name (else refused, saying the bytes differ); a math part's `throttled_mop_status` is built set unknown at entry, and the kernel's after the call |
 | its two links are not byte-identical | it would not run in any slot |
 | its code, data and `.bss` are larger than its slot | it would overwrite the next slot |
+
+A part that is compiled without the link-time step (the pack core's with
+`enable_trisc2_rvv`) has a section for each function, and the link drops those its entry
+does not reach: a header's functions that another handler uses are not carried along.
 
 Parts are cached under the native cache folder, keyed by their preprocessed source, the
 recipe, the persistent kernel and the linker script. The preprocessed source and the

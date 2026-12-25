@@ -201,7 +201,7 @@ def test_the_load_chooses_the_service_slot():
     assert shared.why == "it holds 7 program slots, not 6"
     asked = overlay.choose(made, overlay.Slots(service="shared"), room)
     assert asked.service == 0 and asked.why == "as slots() asks"
-    assert session_kernels.slot_rows(own.slots, own.service, own.why)[:2] == [
+    assert session_kernels.slot_rows(own)[:2] == [
         ("slots: service (reader), its own: the L1 left has the room", 0),
         ("slots: service (reader), 1 x 9,088 B", 9088),
     ]

@@ -362,6 +362,11 @@ def slots_most(program, placed=None):
     declared = getattr(program, "overlay_slots", None)  # None: a class not yet made
     if declared is None:
         return fixed
+    if declared.home:
+        raise ProgramError(
+            f"{program.name}: slots(home=True) in the kernel form: its own code is in "
+            "its kernels and takes no slot; it is for a program in the runtime's form"
+        )
     own = list(program.overlays.values())
     counts = [
         declared.of(kernel, own)[0]
@@ -373,17 +378,16 @@ def slots_most(program, placed=None):
 
 def placed_slots(placed):
     """{kernel: count} a load of several programs wants, before its kernels are built:
-    a switching run's (a declared count, else one a program, one more for an own
-    overlay named ahead); else the largest group's, one an overlay with a part there.
-    A merged program's spilled sources come with a declared count (komorebi.merge)."""
+    a switching run's (a declared count, else switch_count); else the largest group's,
+    one an overlay with a part there; the home slot with them. A merged program's
+    spilled sources come with a declared count (komorebi.merge)."""
     declared = placed.programs[0].overlay_slots
-    count = declared.count
-    out = {}
+    count, home = declared.count, declared.home
+    out = dict.fromkeys(overlay.KERNELS, 1) if home else {}
     if placed.switch:
-        ahead = added_program.ahead_own_kernels(placed)
         for kernel in overlay.KERNELS:
             wanted = count.get(kernel) if isinstance(count, dict) else count
-            out[kernel] = wanted or len(placed.programs) + (kernel in ahead)
+            out[kernel] = home + (wanted or switch_count(placed, kernel))
         return out
     single = len(placed.programs) == 1
     for group in placed.groups:
@@ -396,13 +400,35 @@ def placed_slots(placed):
             ),
             *(made for each in held for made in programs.own_overlays(each)),
         ]
+        if home:
+            at_home = overlay.home_number()
+            overlays = [each for each in overlays if each.number != at_home]
         for kernel in overlay.KERNELS:
             if declared.reserved(kernel) or any(
                 kernel in each.sources for each in overlays
             ):
                 wanted = declared.of(kernel, overlays)[0]
-                out[kernel] = max(out.get(kernel, 0), wanted)
+                out[kernel] = max(out.get(kernel, 0), home + wanted)
     return out
+
+
+def switch_count(placed, kernel):
+    """The shared slots of `kernel` a switching run takes by default: one a program not
+    at home and one where a class named ahead has an own overlay."""
+    count = len(placed.programs) - placed.programs[0].overlay_slots.home
+    return count + (kernel in added_program.ahead_own_kernels(placed))
+
+
+def slots_needed(placed, kernel):
+    """The shared slots of `kernel` a switching run cannot do with fewer of: a running
+    program's part takes one unless it is at home, its own overlay there another."""
+    own = added_program.ahead_own_kernels(placed) | _loaded_own_kernels(placed)
+    first = placed.programs[0]
+    if not first.overlay_slots.home:
+        return 1 + (kernel in own)
+    guests = [*placed.programs[1:], *added_program._ahead_of(placed)]
+    counts = [1 + (kernel in _own_kernels([guest])) for guest in guests]
+    return max([int(kernel in _own_kernels([first])), *counts])
 
 
 def rings_dropped(backend):
@@ -515,16 +541,18 @@ def go_layout(panels, columns, cores, abi_headers=None):
     )
 
 
-def slot_rows(slots, service=0, why=""):
-    """The L1 budget table's rows of overlay slots ({part: (count, bytes)}) and of the
-    service overlay's own reader slot (`service` bytes; 0: the reader's, `why`)."""
+def slot_rows(built):
+    """The L1 budget table's rows of a Built's slots: the service overlay's own (0: it
+    is in the reader's, why), the home slots, the shared ones."""
+    service, why = built.service, built.why
     rows = [(f"slots: service (reader), 1 x {service:,} B", service)] if service else []
     if why:
         place = "its own" if service else "in the reader slots"
         rows = [(f"slots: service (reader), {place}: {why}", 0)] + rows
+    rows += [(f"slots: {p}, home", size) for p, size in (built.home or {}).items()]
     return rows + [
         (f"slots: {part}, {count} x {size:,} B", count * size)
-        for part, (count, size) in slots.items()
+        for part, (count, size) in built.slots.items()
         if count
     ]
 
@@ -666,42 +694,38 @@ def _start_loads(run, placed, part=False):
 
 def _common_slots(placed, declared, built, most):
     """A switching run's slots of the largest part any program has there: the declared
-    count, else one a program up to `most` (the kernels' slots), one more where a class
-    named ahead has an own overlay, and 2 at least where a loaded program has one (its
-    part loads into another slot)."""
-    slots = {}
+    count, else switch_count up to `most` (the kernels' slots), slots_needed at least;
+    and the home slots of the group that holds the first program."""
+    slots, home = {}, {} if declared.home else None
     for made in built:
         for part, (_, size) in made.slots.items():
             slots[part] = max(slots.get(part, 0), size)
+        if made.home:
+            home = made.home
     count = declared.count
     service = max(made.service for made in built)
-    own = added_program.ahead_own_kernels(placed)
-    loaded = _loaded_own_kernels(placed)
     out = {}
     for part, size in slots.items():
         kernel = next(k for k, parts in overlay.KERNEL_PARTS.items() if part in parts)
         wanted = count.get(kernel) if isinstance(count, dict) else count
-        if wanted == 1 and kernel in own | loaded:
+        needed = slots_needed(placed, kernel)
+        if wanted is not None and wanted < needed:
             raise ProgramError(
                 f"Program.slots(count=1) for the {kernel}: a program of this run has "
                 f"an overlay of its own with a {kernel} part, which its part loads "
                 "into another slot while it runs; give it 2 or more"
             )
-        more = 1 if kernel in own else 0
-        default = min(len(placed.programs) + more, most)
-        if kernel in loaded:
-            default = max(default, 2)
-        out[part] = (wanted or default, size)
-    return overlay.Built({}, out, service, service)
+        default = min(switch_count(placed, kernel), most - declared.home)
+        out[part] = (wanted or max(default, needed, 1), size)
+    return overlay.Built({}, out, service, service, home=home)
 
 
 def _own_slots_kept(placed, common):
     """Refuses slots the L1 lowered to one in a kernel where a program's own overlay
-    loads beside its program overlay: its first call would find no slot."""
-    own = added_program.ahead_own_kernels(placed) | _loaded_own_kernels(placed)
+    loads beside its program overlay in another: its first call would find no slot."""
     for part, (count, _) in common.slots.items():
         kernel = next(k for k, parts in overlay.KERNEL_PARTS.items() if part in parts)
-        if kernel in own and count < 2:
+        if count < slots_needed(placed, kernel):
             raise ProgramError(
                 f"the {part} slots lowered to {count}: a program of this run loads an "
                 f"overlay of its own there beside its program overlay, which needs 2; "
@@ -740,9 +764,14 @@ def switch_group_slots(made, declared, switch):
 def _loaded_own_kernels(placed):
     """The kernels where a program the run loads has a part of an overlay of its own
     (its handlers' overlays, besides its program overlay)."""
+    return _own_kernels(placed.programs)
+
+
+def _own_kernels(programs_of):
+    """The kernels where one of these programs has a part of an overlay of its own."""
     return {
         kernel
-        for program in placed.programs
+        for program in programs_of
         for each in program.overlays.values()
         for kernel in each.sources
     }

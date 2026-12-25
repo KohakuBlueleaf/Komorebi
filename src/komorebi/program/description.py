@@ -431,12 +431,11 @@ class Program:
         self.added_ahead = [*getattr(self, "added_ahead", ()), made]
         return self
 
-    def slots(self, count=None, bytes=None, service=None):
-        """Declares the slots: `count` (1 or more; None: one an overlay with a part
-        there, as the L1 holds) and `bytes` per slot, each an int or a {kernel: value},
-        and the service overlay's ("own", "shared"; None: the load chooses). Named
-        `bytes` also give the kernels the path of run.addon: KM_ADDED_HANDLERS."""
-        self.overlay_slots = Slots(count, bytes, service)
+    def slots(self, count=None, bytes=None, service=None, home=False):
+        """Declares the slots, `count` and `bytes` (an int or a {kernel: value} each),
+        the service overlay's place and, with `home`, a slot of its own size for this
+        program's part beside those the others share (docs/reference/overlays.md)."""
+        self.overlay_slots = Slots(count, bytes, service, home)
         if bytes is None:
             self.defines.pop("KM_ADDED_HANDLERS", None)
         else:

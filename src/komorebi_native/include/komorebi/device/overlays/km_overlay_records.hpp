@@ -12,6 +12,12 @@
 #define KM_OVERLAY_SLOTS 4
 #endif
 
+// The overlay at home: slot 0 of every kernel is its own, as large as its part, and
+// every other loads into a slot from 1 on (Program.slots(home=True); 0: none is).
+#if !defined(KM_OVERLAY_HOME)
+#define KM_OVERLAY_HOME 0
+#endif
+
 namespace km {
 
     // The overlay area: kOverlayAreaBytes after the control block, written by the
@@ -77,17 +83,16 @@ namespace km {
     constexpr uint32_t kOverlaySwitch = (
         kOverlayTable + 8 * kOverlayParts * kOverlaysMax
     );
-    constexpr uint32_t kSwitchHolding = 0;  // the program field held (host, reader)
-    constexpr uint32_t kSwitchMask = 1;     // its buffers below 32, a bit each
-    constexpr uint32_t kSwitchGo = 2;       // the load's sequence: buffers set up
+    constexpr uint32_t kSwitchHolding = 0;   // the program field held (host, reader)
+    constexpr uint32_t kSwitchMask = 1;      // its buffers below 32, a bit each
+    constexpr uint32_t kSwitchGo = 2;        // the load's sequence: buffers set up
     constexpr uint32_t kSwitchMaskHigh = 3;  // its buffers from 32 on
-    constexpr uint32_t kSwitchArrived = 4;  // per follower: the load's sequence
+    constexpr uint32_t kSwitchArrived = 4;   // per follower: the load's sequence
     constexpr uint32_t kSwitchNone = 0xFFFFFFFFu;
     // The service overlay's own slot's record, in the switch line after its words.
     constexpr uint32_t kOverlayServiceRecord = kOverlaySwitch + 32;
-    // The program's record, read by the reader from DRAM: its buffers below 32, a bit
-    // each, and its field, its table entries, its buffers from 32 on, then (address,
-    // bytes, pages, page bytes) per buffer index.
+    // The program's record, read from DRAM: its buffers a bit each (two words), field,
+    // table entries, then (address, bytes, pages, page bytes) per buffer index.
     constexpr uint32_t kOverlayRecord = kOverlaySwitch + 64;
     constexpr uint32_t kRecordMask = 0;
     constexpr uint32_t kRecordField = 1;

@@ -101,6 +101,10 @@ DROPPED_COMPILE = ("-MMD",)
 RING_DEFINE = "KM_RING_DEPTH_MAX"
 DROPPED_DEFINE = "-DFULL_KERNEL_NAME="
 DROPPED_LINK = ("-T", "-Wl,--just-symbols=", "-Wl,--emit-relocs")
+# A part compiled without the link-time step (the pack core's with vector code) keeps
+# every function its headers define: a section each, and the link drops the unreached.
+NO_LTO = "-fno-lto"
+SECTIONS = ("-ffunction-sections", "-fdata-sections")
 SCRIPT = """\
 OUTPUT_ARCH(riscv)
 ENTRY(km_overlay_entry)
@@ -167,6 +171,16 @@ def slots_define(most):
     """The kernels' define of `most` slots of a part, given only over the 4 the
     area's block holds, so that a program with up to 4 keeps its text."""
     return [("KM_OVERLAY_SLOTS", str(most))] if slot_records(most) else []
+
+
+def home_number():
+    """The overlay at home in a load with slots(home=True): its first program's part."""
+    return constants()["kOverlayService"] - 1
+
+
+def home_define(declared):
+    """The kernels' define of the overlay at home, given only where slots() asks."""
+    return [("KM_OVERLAY_HOME", str(home_number()))] if declared.home else []
 
 
 def service(recipes=None):
@@ -367,6 +381,7 @@ class Recipe:
             *own,
             "-fpie",
             "-fvisibility=hidden",
+            *(SECTIONS if NO_LTO in self.cflags else ()),
             *(f"-D{name}={value}" for name, value in defines.items()),
             action,
             str(source),
@@ -385,6 +400,7 @@ class Recipe:
             *(word for word in self.lflags if not word.startswith(DROPPED_LINK)),
             f"-T{script}",
             f"-Wl,--just-symbols={symbols or self.elf}",
+            *(("-Wl,--gc-sections",) if NO_LTO in self.cflags else ()),
             *wraps,
             str(obj),
             *own,
@@ -1094,11 +1110,13 @@ def kept_part(cache, key, name, part, slot_bytes, make):
 class Slots:
     """Slots per kernel: `count` (1 or more; None: one an overlay with a part there,
     as many as the L1 left holds) and `bytes` each (None: the largest part the
-    kernel's overlays have), each an int for every kernel or a {kernel: value}."""
+    kernel's overlays have), each an int for every kernel or a {kernel: value}. With
+    `home` the loaded program's own part has a slot of its size besides these."""
 
     count: object = None
     bytes: object = None
     service: object = None  # "own", "shared" or None: the load chooses
+    home: bool = False
 
     def of(self, kernel, overlays, most=None):
         """(count, bytes or None) of `kernel` for `overlays` (with a part there); an
@@ -1125,7 +1143,8 @@ class Slots:
 class Built:
     """A program's overlays built: images by (number, part), the programs' slots by
     part {part: (count, bytes)}, the service overlay's own reader slot (its bytes, 0:
-    it shares the reader's), its part's bytes, why, every slot's bytes in L1 a core."""
+    it shares the reader's), its part's bytes, why, every slot's bytes in L1 a core;
+    the home slots {part: bytes} besides `slots` (None: a load with no overlay home)."""
 
     images: dict
     slots: dict
@@ -1133,10 +1152,12 @@ class Built:
     service_part: int = 0
     why: str = ""
     parts: dict = field(default_factory=dict)  # {kernel ELF: [part ELFs]} (the stack)
+    home: dict = None
 
     @property
     def slot_bytes(self):
-        return self.service + sum(count * size for count, size in self.slots.values())
+        shared = sum(count * size for count, size in self.slots.values())
+        return self.service + sum((self.home or {}).values()) + shared
 
 
 def build(program, recipes, cache, log=lambda message: None):
@@ -1153,6 +1174,8 @@ def build_overlays(
     persistent kernels) and sizes the slots as `declared_slots` (Slots) says: a Built.
     `most`: the slots of a part the kernels are built for (None: the header's)."""
     most_slots = constants()["kOverlaySlotsMax"] if most is None else most
+    most_slots -= declared_slots.home
+    at_home = home_number() if declared_slots.home else None
     by_part = {TARGETS[target]: recipe for target, recipe in recipes.items()}
     island = any(
         "KM_PAGE_LINKS" in define
@@ -1166,7 +1189,7 @@ def build_overlays(
     )
     declared, images, extents, service, parts = {}, {}, {}, 0, {}
     number = constants()["kOverlayService"]
-    own = [overlay for overlay in overlays if overlay.number != number]
+    own = [overlay for overlay in overlays if overlay.number not in (number, at_home)]
     for kernel in KERNELS:
         if declared_slots.reserved(kernel) or any(
             kernel in overlay.sources for overlay in own
@@ -1187,7 +1210,8 @@ def build_overlays(
             if cold:  # its writer part: a writer slot it keeps for the load
                 count, size = declared.get(kernel, (0, None))
                 declared[kernel] = (min(count + 1, most_slots), size)
-            size = declared[kernel][1] if overlay.number != number or cold else None
+            sized = cold or overlay.number not in (number, at_home)
+            size = declared[kernel][1] if sized else None
             wanted_parts.append((overlay, kernel, part, size, cold))
 
     def made(job):
@@ -1197,12 +1221,17 @@ def build_overlays(
             return builder(by_part[part], kernel, part, cache, size)
         return build_part(by_part[part], overlay, kernel, part, cache, size)
 
+    home = None if at_home is None else {}
     for (overlay, _, part, _, cold), linked in zip(
         wanted_parts, built_side_by_side(made, wanted_parts)
     ):
         images[overlay.number, part] = linked.image
         if linked.elf and linked.kernel:
             parts.setdefault(linked.kernel, []).append(linked.elf)
+        if overlay.number == at_home:
+            home[part] = -(-linked.extent // ALIGN) * ALIGN
+            log(f"overlay {overlay.name}: {part} part {len(linked.image)} B, at home")
+            continue
         if overlay.number != number or cold:
             extents.setdefault(part, []).append(linked.extent)
             log(f"overlay {overlay.name}: {part} part {len(linked.image)} B")
@@ -1220,7 +1249,7 @@ def build_overlays(
         for part in KERNEL_PARTS[kernel]:
             largest = -(-max(extents.get(part, [ALIGN])) // ALIGN) * ALIGN
             slots[part] = (count, size if size is not None else largest)
-    return Built(images, slots, service, service, parts=parts)
+    return Built(images, slots, service, service, parts=parts, home=home)
 
 
 def built_side_by_side(make, jobs):
@@ -1262,7 +1291,7 @@ def fitted(built, declared_slots, room, log=lambda message: None, level=False):
         asked = count.get(kernel) if isinstance(count, dict) else count
         return asked is None and slots[part][0] > 1
 
-    while built.service + sum(c * b for c, b in slots.values()) > room:
+    while replace(built, slots=slots).slot_bytes > room:
         lowered = [part for part in slots if free(part)]
         if not lowered:
             break
@@ -1378,17 +1407,20 @@ def area_words(built, placed, image_address, image_page_bytes, slot_base, most=N
         at += built.service
     for index, part in enumerate(PARTS):
         count, size = built.slots.get(part, (0, 0))
-        words[c["kOverlayBase"] + index] = at if count else 0
-        words[c["kOverlaySlots"] + index] = count
+        sizes = [size] * count
+        if built.home is not None:  # slot 0 is the home part's alone
+            sizes = [built.home.get(part, 0), *sizes]
+        words[c["kOverlayBase"] + index] = at if sizes else 0
+        words[c["kOverlaySlots"] + index] = len(sizes)
         words[c["kOverlaySlotBytes"] + index] = size
-        for slot in range(count):  # each record's slot address
+        for slot, taken in enumerate(sizes):  # each record's slot address
             record = (
                 c["kOverlayRecords"] + 16 * (fixed * index + slot)
                 if slot < fixed
                 else c["kOverlayMoreRecords"] + 16 * (more * index + slot - fixed)
             )
             words[record // 4 + c["kOverlayAddress"]] = at
-            at += size
+            at += taken
     for (number, part), (row, size) in placed.items():
         entry = (
             c["kOverlayTable"] + 8 * (c["kOverlayParts"] * number + PARTS.index(part))

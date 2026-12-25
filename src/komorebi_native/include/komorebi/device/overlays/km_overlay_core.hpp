@@ -25,6 +25,9 @@ namespace km {
     // The runtime's service overlay (PUSH, PULL, COPY: a reader part), in every run.
     constexpr uint32_t kOverlayService = kOverlaysMax - 1;
 
+    // The first slot of a part that any overlay may take: slot 0 unless one is at home.
+    const uint32_t kOverlayShared = KM_OVERLAY_HOME != 0 ? 1 : 0;
+
     // The overlay that holds program `program` of the run (a command's program field):
     // numbers from 62 down, below them the programs' own overlays.
     inline uint32_t program_overlay(uint32_t program) {
@@ -104,14 +107,20 @@ namespace km {
         return kOverlaySlotsMax;
     }
 
-    // The slot a load of `number`'s `part` takes: an empty one, else the least recently
-    // used one not running; kOverlaySlotsMax: none.
+    // The slot a load of `number`'s `part` takes: its home, else an empty one, else the
+    // least recently used one not running; kOverlaySlotsMax: none.
     inline uint32_t overlay_free_slot(
         uint32_t control, uint32_t part, uint32_t number
     ) {
+        if (KM_OVERLAY_HOME != 0 && number == KM_OVERLAY_HOME) {
+            return 0;
+        }
         const uint32_t slots = overlay_area(control)[kOverlaySlots + part];
         uint32_t found = kOverlaySlotsMax, oldest = 0;
-        for (uint32_t slot = 0; slot < slots && slot < kOverlaySlotsMax; slot++) {
+        for (
+            uint32_t slot = kOverlayShared; slot < slots && slot < kOverlaySlotsMax;
+            slot++
+        ) {
             volatile tt_l1_ptr uint32_t* record = overlay_record(control, part, slot);
             if (record[kOverlayCalling] != 0) {
                 continue;
@@ -129,9 +138,12 @@ namespace km {
         return found;
     }
 
-    // The slot's bytes (the own slot's: the service's).
+    // The slot's bytes (the own slot's: the service's; the home's: its part's).
     inline uint32_t overlay_slot_bytes(uint32_t control, uint32_t part, uint32_t slot) {
         volatile tt_l1_ptr uint32_t* area = overlay_area(control);
+        if (KM_OVERLAY_HOME != 0 && slot == 0) {
+            return overlay_entry(control, KM_OVERLAY_HOME, part)[1];
+        }
         return (
             slot == kOverlayOwnSlot
                 ? area[kOverlayServiceSlot / 4]
@@ -674,13 +686,13 @@ namespace km {
 #if KM_WRITER_COLD
     public:
         // At a load's start, before the writer runs L1 code (no meet): its part read
-        // into its first slot, kept (marked running), its cache invalidated.
+        // into the first slot, kept (marked running), its cache invalidated.
         bool load_kept(uint32_t control) {
             const uint32_t slot = fetch(control, kOverlayPartWriter);
             if (slot == kOverlaySlotsMax) {
                 return false;
             }
-            if ((slot & 0xFFu) != 0) {  // the first slot was not free at the start
+            if ((slot & 0xFFu) != kOverlayShared) {  // not free at the start
                 return give_up(kGaveOverlay, kWhereOverlaySlots);
             }
             if (!landed()) {
@@ -688,7 +700,7 @@ namespace km {
             }
             overlay_invalidate(overlay_cache_bit(kOverlayPartWriter));
             volatile tt_l1_ptr uint32_t* record = (
-                overlay_record(control, kOverlayPartWriter, 0)
+                overlay_record(control, kOverlayPartWriter, kOverlayShared)
             );
             record[kOverlayCalling] = 1;
             record[kOverlayHeld] = number_;
@@ -829,7 +841,7 @@ namespace km {
     bool cold_hold(Kernel& writer) {
         const uint32_t control = writer.args().control;
         volatile tt_l1_ptr uint32_t* record = (
-            overlay_record(control, kOverlayPartWriter, 0)
+            overlay_record(control, kOverlayPartWriter, kOverlayShared)
         );
         const uint32_t number = kOverlayService + KM_OVERLAY_SHIFT;
         const uint32_t code = writer.poll_at(

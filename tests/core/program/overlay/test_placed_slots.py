@@ -7,7 +7,12 @@ from types import SimpleNamespace
 
 from komorebi.program import overlay
 from komorebi.program import several as programs
-from komorebi.session.kernels import placed_slots, slots_most
+from komorebi.session.kernels import (
+    _common_slots,
+    placed_slots,
+    slots_most,
+    slots_needed,
+)
 
 ALL = {"reader": "r.cpp", "writer": "w.cpp", "compute": "c.cpp"}
 
@@ -38,6 +43,25 @@ def test_a_switching_run_takes_one_a_program_and_one_for_an_own_overlay_ahead():
     assert counts == {"reader": 5, "writer": 4, "compute": 4}
     declared = [program(count={"reader": 2})] + [program() for _ in range(5)]
     assert placed_slots(plan(declared, [range(6)], True))["reader"] == 2
+
+
+def test_a_program_at_home_takes_a_slot_beside_the_shared_ones():
+    home = program(ahead=[SimpleNamespace(overlays={})])
+    home.overlay_slots = overlay.Slots(count=1, home=True)
+    home.overlays = {"rare": SimpleNamespace(sources=ALL)}
+    one = plan([home], [[0]], True)
+    assert placed_slots(one) == dict.fromkeys(ALL, 2)
+    assert all(slots_needed(one, kernel) == 1 for kernel in ALL)
+    made = overlay.Built({}, {"reader": (1, 512)}, 0, 64, home={"reader": 4096})
+    common = _common_slots(one, home.overlay_slots, [made], 4)
+    assert common.slots == {"reader": (1, 512)} and common.slot_bytes == 4608
+    words = overlay.area_words(common, {}, 0, 64, 0x1000)
+    c = overlay.constants()
+    assert words[c["kOverlaySlots"]] == 2 and words[c["kOverlaySlotBytes"]] == 512
+    records = c["kOverlayRecords"] // 4 + c["kOverlayAddress"]
+    assert list(words[[records, records + 4]]) == [0x1000, 0x2000]
+    home.overlay_slots = overlay.Slots()  # not at home: its part takes a slot too
+    assert slots_needed(one, "reader") == 2
 
 
 def test_groups_count_their_own_overlays(monkeypatch):
