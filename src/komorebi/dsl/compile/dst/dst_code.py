@@ -5,10 +5,22 @@ DST_HALF = 4  # fp32 tiles in DST's half a tile function's calls take (half sync
 DST_FULL = 8  # fp32 tiles in all of DST (full sync: sums wider than a half)
 
 
-def pack(dst, half, width=1):
+def on_chip(wormhole, text):
+    """`text` of the generated code for Wormhole alone, or for Blackhole alone."""
+    return f"#if {'' if wormhole else '!'}defined(ARCH_WORMHOLE)\n{text}\n#endif"
+
+
+def pack(dst, half, width=1, relu=False):
     """DST tiles `dst` .. `dst + width - 1` packed into pages of `half`; DST
-    released."""
+    released. `relu`: a Blackhole core's packer clamps them at zero."""
     packs = "".join(f"    pack_tile({dst + t}, {half});\n" for t in range(width))
+    if relu:  # set and put back around these packs alone
+        clamp, plain = (
+            on_chip(False, f"    pack_relu_config(ckernel::ReluConfig::{mode}());")
+            + "\n"
+            for mode in ("zero", "none")
+        )
+        packs = clamp + packs + plain
     return (
         "tile_regs_commit();\n"
         "tile_regs_wait();\n"

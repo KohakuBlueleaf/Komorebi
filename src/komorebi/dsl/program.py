@@ -1771,7 +1771,15 @@ def tile_costs(compiled):
         "copies and the pack not, nor a step's turn: 87 cycles after a step of "
         "another state row, 169 after one of the same row):"
     ]
-    for handler, line, text, function, cxx in compiled.tile_calls:
+    for place, (handler, line, text, function, cxx) in enumerate(compiled.tile_calls):
+        field_ = compiled.packed_relus.get(place)
+        if field_ is not None:
+            lines.append(
+                f"  {handler}, line {line}, `{text}`: {function.name} by the packer "
+                f"as it packs self.{field_}, no cycles of the math CPU (on Wormhole "
+                f"the math CPU's, tile_{cxx}.hpp)"
+            )
+            continue
         key, unit = compiled.units[cxx]
         width = key[2]  # (function, formats, width[, the operands' DST tiles])
         count, cycles, _ = unit.cost("math")
