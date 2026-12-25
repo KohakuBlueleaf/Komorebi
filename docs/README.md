@@ -31,7 +31,7 @@ Komorebi is on PyPI (`pip install "komorebi-tt[runtime]"`), an early release for
   [The dispatcher](concepts/dispatch.md), [the Tensix runtime](concepts/runtime.md) and
   [islands](concepts/islands.md) (two cards as one session), [how reset works](concepts/reset.md)
   (getting a core back without a reset of the card), then the longer design pages on [micro-op streams](streams.md), [graphs](graphs.md) and [X280 threads](threads.md).
-- **Guides**: how to do one thing. [Debug a command that does not finish](guides/debug-a-command-that-does-not-finish.md), [recover from one that does not return](guides/recovery.md), [measure a command](guides/measure-a-command.md) and [development](development.md).
+- **Guides**: how to do one thing. [Your first threads](guides/first-threads.md): three small programs, whole. [Debug a command that does not finish](guides/debug-a-command-that-does-not-finish.md), [recover from one that does not return](guides/recovery.md), [measure a command](guides/measure-a-command.md) and [development](development.md).
 - **Reference**: exact descriptions of what is built: the [host API](reference/host.md), the
   [Tensix runtime](reference/runtime.md), [ports, emit and reduce](reference/ports.md),
   [broadcast](reference/broadcast.md), [Movement](reference/movement.md),

@@ -44,7 +44,7 @@ def lower(self, cls, ranks, place, copies, live, frames, slots, given, cores=0):
             f"{fewest} at least: with fewer a value waits for the others' messages"
         )
     place = dict(place or {})
-    self.spans = spans_of(owner, ranks, place)
+    self.spans = spans_of(owner, ranks, place, self.lowered.asked)
     placed = placements(cls.__name__, owner, ranks, place, copies or {})
     self.frames = frames if self.lowered.frame_words else 0
     self.slots_of_box = slots if self.lowered.slot_words else 0
@@ -70,10 +70,10 @@ def fill(cls, owner, states, values):
             )
 
 
-def spans_of(owner, ranks, place):
-    """{method: its range of ranks} of the threads and asked methods `place` names,
+def spans_of(owner, ranks, place, asked=()):
+    """{method: its range of ranks} of the threads and `asked` methods `place` names,
     taken out of it; the others keep off the ranks given to a batch method."""
-    methods = {*owner.threads, *owner.helpers, *owner.batches}
+    methods = {*owner.threads, *asked, *owner.batches}
     spans = {name: place.pop(name) for name in list(place) if name in methods}
     for name, span in spans.items():
         if not isinstance(span, range) or span.step != 1 or not span:

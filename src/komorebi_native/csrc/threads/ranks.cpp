@@ -65,6 +65,9 @@ namespace km {
         }
 
         void take(uint32_t units) {
+            if (units > quota_) {
+                stop("quota", units, quota_);
+            }
             quota_ -= units;
         }
 
@@ -78,23 +81,10 @@ namespace km {
         void commit(uint32_t to, uint32_t handler) {
             line_.handler = handler;
             queues[to].push_back(line_);
+            for (uint32_t& word : line_.words) {
+                word = 0xBAD0BAD0;  // a word nobody writes is one nobody may read
+            }
             sent++;
-        }
-
-        void forward(uint32_t to, const uint32_t* words, uint32_t handler) {
-            volatile uint32_t* line = reserve(to);
-            for (uint32_t word = 1; word < kWords; word++) {
-                line[word] = words[word];
-            }
-            commit(to, handler);
-        }
-
-        void send_or_give_up(uint32_t to, const uint32_t* words, uint32_t handler) {
-            if (quota_ == 0) {
-                stop("quota", to, 0);
-            }
-            quota_--;
-            forward(to, words, handler);
         }
 
         void give_up(uint32_t, uint32_t site, uint32_t seen) {
@@ -106,15 +96,12 @@ namespace km {
             std::exit(3);
         }
 
-        static uint32_t kWords;
         uint32_t handler_;
 
     private:
         uint32_t rank_, quota_;
         Message line_ = {};
     };
-
-    uint32_t Messages::kWords = 0;
 }  // namespace km
 
 #include "threads.hpp"
@@ -132,7 +119,6 @@ static uint32_t next(FILE* file) {
 int main(int, char** argv) {
     FILE* in = std::fopen(argv[1], "rb");
     const uint32_t ranks = next(in), quota = next(in);
-    km::Messages::kWords = next(in);
     std::mt19937 random(next(in));
     std::vector<uint32_t> args(next(in));
     for (uint32_t& word : args) {
