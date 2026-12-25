@@ -179,6 +179,19 @@ def test_values_meet_by_the_homes_rule_with_hardly_a_unit():
     same(Merges, "t", N * 40, 4, runs=runs)
 
 
+class LastGo(km.Program):
+    sums: km.Home[km.u32, N] = km.home(merge=km.add)
+
+    @km.thread
+    def t(self, i: km.u32):
+        km.emit(self.sums[i], i)
+        km.go(self.sums[0])
+
+
+def test_a_method_may_end_with_a_go():
+    assert (on_ranks(LastGo, "t", N)["sums"] == np.arange(N)).all()
+
+
 class Placed(km.Program):
     table: km.Copies[km.Words[3], N]
     out: km.Home[km.u32, N]

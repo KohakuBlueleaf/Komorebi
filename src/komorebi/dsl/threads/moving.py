@@ -496,8 +496,9 @@ class ThreadLines(Lines):
     def enter(self, number, state):
         """The label a message's thread goes on at: its state taken back."""
         self.put("if (false) {")
-        self.put(f"    case {number}:")
-        for at, name in self.places(state, HEADER_WORDS)[0]:
+        places = self.places(state, HEADER_WORDS)[0]
+        self.put(f"    case {number}:" + (";" if not places else ""))
+        for at, name in places:
             self.put(f"    km::Threads::get(km_in, {at}, {name});")
         self.put("}")
 
