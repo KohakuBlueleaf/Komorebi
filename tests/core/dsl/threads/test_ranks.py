@@ -179,6 +179,43 @@ def test_values_meet_by_the_homes_rule_with_hardly_a_unit():
     same(Merges, "t", N * 40, 4, runs=runs)
 
 
+class LastGo(km.Program):
+    sums: km.Home[km.u32, N] = km.home(merge=km.add)
+
+    @km.thread
+    def t(self, i: km.u32):
+        km.emit(self.sums[i], i)
+        km.go(self.sums[0])
+
+
+def test_a_method_may_end_with_a_go():
+    assert (on_ranks(LastGo, "t", N)["sums"] == np.arange(N)).all()
+
+
+MANY = 1 << 14
+
+
+class Crowd(km.Program):
+    here: km.Home[km.u32, MANY]
+    out: km.Home[km.u32, MANY]
+    sums: km.Home[km.u32, MANY] = km.home(merge=km.add)
+
+    @km.thread
+    def t(self, i: km.u32):
+        km.go(self.here[i])
+        a = self.here[i] + i
+        km.emit(self.sums[MANY - 1 - i], a)
+        km.go(self.out[MANY - 1 - i])
+        self.out[MANY - 1 - i] = a
+
+
+def test_more_threads_than_units_emit_and_go_on():
+    """The threads that wait for a second unit never hold them all."""
+    after = on_ranks(Crowd, "t", MANY, ranks=8, quota=512, deadline=15.0)
+    for name in ("out", "sums"):
+        assert (after[name] == np.arange(MANY)[::-1]).all()
+
+
 class Placed(km.Program):
     table: km.Copies[km.Words[3], N]
     out: km.Home[km.u32, N]
