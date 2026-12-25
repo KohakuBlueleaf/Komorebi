@@ -49,7 +49,10 @@ namespace km {
                 landed_++;
             }
             const uint32_t asked = counted(kFetchAsked), freed = counted(kFetchFreed);
-            while (issued_ != asked && issued_ - freed < KM_MESSAGES_FETCH) {
+            while (
+                issued_ != asked && issued_ - freed < KM_MESSAGES_FETCH &&
+                issued_ - landed_ < kFetchOpen
+            ) {
                 if (!read(
                     l1(record(issued_)),
                     pages_ + issued_ % KM_MESSAGES_FETCH * KM_MESSAGES_FETCH_BYTES,

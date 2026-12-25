@@ -48,23 +48,27 @@ readers that do nothing else, the best of 1, 4 and 14 in flight.
 
 | Threads a rank | 4 KiB pages | 1 KiB | 64 B |
 |---|---|---|---|
-| 1 | 86.9 M a second, 356 GB/s | 95.1 M | 92.2 M |
-| 4 | 101.2 M, 415 GB/s | 266.2 M | 263.6 M |
-| 16 | 99.5 M, 408 GB/s | 287.1 M | 443.0 M |
-| 34 | 100.0 M, 410 GB/s | | |
-| 1, `fetch_now` | 96.0 M, 393 GB/s | | |
+| 1 | 87.4 M a second, 358 GB/s | 95.9 M | 95.8 M |
+| 4 | 101.3 M, 415 GB/s | 265.9 M | 265.2 M |
+| 16 | 103.4 M, 424 GB/s | 358.4 M | 438.0 M |
+| 34 | 104.0 M, 426 GB/s | | |
+| 1, `fetch_now` | 95.2 M, 390 GB/s | | |
 | readers alone | 104.3 M, 427 GB/s | 368.8 M | 513.9 M |
 
-So the loop reads 4 KiB pages at 95 to 97 % of what the DRAM gives random reads with 4
-threads a rank or more. The class form gives 91.3, 101.2, 99.8 and 100.0 M at 1, 4, 16 and
-34 threads. At 16 threads a rank 1 KiB pages are slower than they were: 374 M a second
-before a send from compute became faster, 287 M since. The cause is not known yet.
+So the loop reads 4 KiB pages at 97 to 99 % of what the DRAM gives random reads with 4
+threads a rank or more. The class form gives 87.4, 101.3, 103.5 and 103.9 M at 1, 4, 16 and
+34 threads.
+
+A core has at most four requests open at once. Without that limit 1 KiB pages at 16
+threads come at 287 M a second: as many bytes move, but the first two rows of the grid get
+a fifth less than the others, and the run waits for them. Four were the best limit, or as
+good as any, from 64 B to 4 KiB, 4 to 34 threads and 1 to 118 ranks.
 
 | Case | Result |
 |---|---|
-| 1 rank (`--count 3`), 200 pages a thread | 1 thread 271 µs, 1.4 µs a page; 16 threads 1,249 µs, 0.39 µs a page |
-| 16 threads, a move every 4 pages (`--steps 400 --moves 4`) | exact; 100 M pages a second |
-| 34 threads, a move after every page (`--steps 400 --moves 1`) | exact; 99 M pages a second |
+| 1 rank (`--count 3`), 200 pages a thread | 1 thread 260 µs, 1.3 µs a page; 16 threads 893 µs, 0.28 µs a page |
+| 16 threads, a move every 4 pages (`--steps 400 --moves 4`) | exact; 101 M pages a second |
+| 34 threads, a move after every page (`--steps 400 --moves 1`) | exact; 101 M pages a second |
 | 16 threads, 1 slot (`--steps 400 --slots 1`) | exact; 83 M pages a second: one slot is about a thread alone |
 | pages past the table's end (`--past-end`) | the run given up: `fetch (page 37056: past its tensor's last page)` |
 

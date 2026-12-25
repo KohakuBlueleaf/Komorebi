@@ -523,14 +523,18 @@ second:
 
 | | 4 KiB pages | 1 KiB | 64 B |
 |---|---|---|---|
-| 1 thread a rank | 87 (356 GB/s) | 95 | 92 |
-| 4 threads | 101 (415 GB/s) | 256 | 258 |
-| 16 threads | 99 (406 GB/s) | 374 | 383 |
-| 34 threads | 100 (408 GB/s) | | |
-| `fetch_now`, 1 thread | 95 (389 GB/s) | | |
+| 1 thread a rank | 87 (358 GB/s) | 96 | 96 |
+| 4 threads | 101 (415 GB/s) | 266 | 265 |
+| 16 threads | 103 (424 GB/s) | 358 | 438 |
+| 34 threads | 104 (426 GB/s) | | |
+| `fetch_now`, 1 thread | 95 (390 GB/s) | | |
 | readers alone, the best of 1, 4 and 14 in flight | 104 (427 GB/s) | 369 | 514 |
 
-On a run of one rank, a thread alone takes 1.4 µs a page and 16 threads 0.39 µs a page.
+A core has at most four requests open at once (`kFetchOpen`); the others wait for one to
+land. With more open on a full grid some cores' reads wait far longer than others', and
+the run waits for those cores.
+
+On a run of one rank, a thread alone takes 1.3 µs a page and 16 threads 0.28 µs a page.
 
 ## How a message travels
 
@@ -717,8 +721,10 @@ Every wait has a timeout and watches the stop flag. A core that gives up writes 
 reason, the queue position and the run into its control block (`KM_CONTROL_MESSAGES +
 KM_MESSAGES_GAVE`), writes a `gave up` status line, and the submitter stops the run on every
 core. Under a `Session` the dispatcher ends the session with the `RUN` command's
-timeout and names the core in its core block (`KMD_H_MESSAGES_GAVE`, 1 + core). No reset is needed: the next run starts on
-the same loaded program.
+timeout and names the core in its core block (`KMD_H_MESSAGES_GAVE`, 1 + core). The load takes no
+command after that: load the program again. The run cut off can leave messages in slots
+and the byte of a body's stage at 1, and nothing clears them in the old load; a load makes
+its slots, counts and stages anew, all zero.
 
 | Code | Reason | Meaning |
 |---|---|---|
