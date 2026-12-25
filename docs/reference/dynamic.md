@@ -519,11 +519,11 @@ second:
 
 | | 4 KiB pages | 1 KiB | 64 B |
 |---|---|---|---|
-| 1 thread a rank | 79 (325 GB/s) | 88 | 89 |
-| 4 threads | 100 (410 GB/s) | 222 | 231 |
-| 16 threads | 98 (403 GB/s) | 343 | 340 |
+| 1 thread a rank | 87 (356 GB/s) | 95 | 92 |
+| 4 threads | 101 (415 GB/s) | 256 | 258 |
+| 16 threads | 99 (406 GB/s) | 374 | 383 |
 | 34 threads | 100 (408 GB/s) | | |
-| `fetch_now`, 1 thread | 80 (330 GB/s) | | |
+| `fetch_now`, 1 thread | 95 (389 GB/s) | | |
 | readers alone, the best of 1, 4 and 14 in flight | 104 (427 GB/s) | 369 | 514 |
 
 On a run of one rank, a thread alone takes 1.4 µs a page and 16 threads 0.39 µs a page.
@@ -540,9 +540,12 @@ alone writes its places, so no two cores ever agree on one.
    writes back what it has freed (a **credit**, a byte a pair of cores).
 2. When the NoC has acknowledged the messages, the writer writes its count, one byte,
    into the receiver's list of counts.
-3. The receiver's reader compares that list with what it has taken. It hands compute a
-   packet of up to 32 messages: their addresses, not a copy. Compute reads each message
-   in its slot.
+3. The receiver's reader compares that list with what it has taken, but only when the
+   NoC's own count of the writes that landed in this core has moved: that is two register
+   reads (66 cycles), the list of 118 senders 400. The NoC counts only writes it
+   acknowledges, so a count is always sent by one: a posted write or an atomic would go
+   unseen. The reader hands compute a packet of up to 32 messages: their addresses, not a
+   copy. Compute reads each message in its slot.
 4. When compute has left the packet, the slots go back: the reader writes the credit for
    half of a sender's slots at a time, or for all when it has nothing else to do.
 

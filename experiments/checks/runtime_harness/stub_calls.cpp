@@ -298,6 +298,10 @@ namespace kmsim {
 
     }  // namespace
 
+    uint32_t noc_writes_landed() {
+        return g->me().writes_landed;
+    }
+
     void noc_read(uint64_t src, uint32_t dst, uint32_t bytes) {
         uint32_t core, off;
         if (!target(src, bytes, core, off) || !own(dst, bytes)) {

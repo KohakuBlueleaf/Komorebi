@@ -88,7 +88,8 @@ namespace km {
             noc_async_write_one_packet(from, to, 16);
         }
 
-        // One byte at `to`, whose address there is `address`.
+        // One byte at `to`, whose address there is `address`; acknowledged, never posted:
+        // the receiver looks at its counts only when such a write has landed.
         void byte(uint64_t to, uint32_t address, uint32_t value) {
             const uint32_t at = address & 15;  // the NoC keeps a byte's place in 16
             volatile tt_l1_ptr uint8_t*
@@ -122,15 +123,29 @@ namespace km {
             }
         }
 
-        // Whether a line has landed that take() has not given.
-        bool waiting() const {
-            volatile tt_l1_ptr uint32_t* counts = l1(area_.base + kSlotsCounts);
-            for (uint32_t word = area_.word(); word < area_.word_end(); word++) {
-                if (counts[word] != given_[word]) {
-                    return true;
-                }
+        // Whether a line has landed that take() has not given. The counts are read only
+        // when a write has landed in this core since a look that found none.
+        bool waiting() {
+            if (some_) {
+                return true;
             }
-            return false;
+            const uint32_t writes = landed();
+            if (writes == writes_ && !again_) {
+                return false;
+            }
+            writes_ = writes;
+            again_ = false;
+            // The counts are loaded once the sum above is made (Wormhole's fence does
+            // nothing): a write it does not hold moves the counter, and is seen then.
+            asm volatile("" : : "r"(writes) : "memory");
+            invalidate_l1_cache();
+            volatile tt_l1_ptr uint32_t* counts = l1(area_.base + kSlotsCounts);
+            for (
+                uint32_t word = area_.word(); !some_ && word < area_.word_end(); word++
+            ) {
+                some_ = counts[word] != given_[word];
+            }
+            return some_;
         }
 
         // The addresses of at most `most` landed lines, and their senders; from the
@@ -140,6 +155,8 @@ namespace km {
         ) {
             volatile tt_l1_ptr uint32_t* counts = l1(area_.base + kSlotsCounts);
             uint32_t taken = 0;
+            some_ = false;
+            again_ = true;  // it may leave lines behind
             for (uint32_t seen = area_.word(); seen < area_.word_end(); seen++) {
                 const uint32_t now = counts[word_];
                 uint32_t given = given_[word_];
@@ -200,6 +217,15 @@ namespace km {
         }
 
     private:
+        // The acknowledged writes whose bytes are here, over both NoCs, this core's own to
+        // itself too. A posted write, an atomic or a plain store is not counted.
+        static uint32_t landed() {
+            return (
+                NOC_STATUS_READ_REG(0, NIU_SLV_WR_ACK_SENT) +
+                NOC_STATUS_READ_REG(1, NIU_SLV_WR_ACK_SENT)
+            );
+        }
+
         static uint32_t count(const uint32_t* counts, uint32_t core) {
             return counts[core / 4] >> core % 4 * 8 & 0xFF;
         }
@@ -218,6 +244,8 @@ namespace km {
         uint32_t given_[kSlotsCountWords];  // a byte a sender: the lines take() gave
         uint8_t freed_[KM_CORES_MAX], credited_[KM_CORES_MAX];
         uint32_t word_, owed_ = 0;
+        uint32_t writes_ = 0;               // landed() at the last look at the counts
+        bool some_ = false, again_ = true;  // that look found a line; look anyway
     };
 
     // A writer's lines, in groups: a group's receivers hear of its lines once all of
