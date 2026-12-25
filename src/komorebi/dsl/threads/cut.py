@@ -287,12 +287,28 @@ class Thread(Function):
             if placed.kind == "everywhere" or place_key(name, index) in node.here:
                 continue
             there = sorted(f"self.{n}[{i}]" for n, i in node.here)
+            went = [
+                other.line
+                for other in self.nodes
+                if other.word is not None
+                and other.word.kind == "go"
+                and place_key(other.word.name, other.word.index)
+                == place_key(name, index)
+            ]
+            why = f"{text} is read where the thread does not stand"
+            if there:
+                why += f": it went to {', '.join(there)}"
+            elif went:
+                why += (
+                    " on every way to this line: one does not come from the "
+                    f"km.{spelling('word_go')} at line {went[-1]}, or changes the "
+                    "index after it"
+                )
             self.refuse(
                 node.statement,
-                f"{text} is read where the thread does not stand"
-                + (f": it went to {', '.join(there)}" if there else ""),
-                f"write km.{spelling('word_go')}({text}) before this line (nothing "
-                "happens when the thread is there already)",
+                why,
+                f"write km.{spelling('word_go')}({text}) before this line; it costs "
+                "nothing when the thread is there already",
             )
 
     # pinned or moving

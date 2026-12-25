@@ -1,7 +1,7 @@
-"""Rejects a kernel whose linked ELF holds an instruction its Tensix core lacks (each
-group documented as absent; the build allows them where the pack thread's vector flags
-imply F), a call of libgcc's 64-bit division, or a vector-unit word its chip computes
-otherwise than the Blackhole word it was written as (chips.Chip.insn_refusal)."""
+"""Rejects a kernel whose linked ELF holds an instruction its Tensix core lacks (the
+pack thread's vector flags let the compiler emit it) or computes otherwise: a float's
+cast to an integer, a vector-unit word of another chip (chips.Chip.insn_refusal);
+or a call of libgcc's 64-bit division."""
 
 import hashlib
 import os
@@ -26,6 +26,10 @@ GROUPS = (
         re.compile(r"v(fr?div|fsqrt|frsqrt7|frec7)\."),
     ),
 )
+# Converts to the nearest integer whatever rounding is asked, so a C++ cast of 2.75
+# gives 3 (experiments/core/pack_floats); the vector conversions round as asked.
+ROUNDED = "float made an integer toward zero, which this core rounds to nearest"
+_CAST = re.compile(r"fcvt\.wu?\.[sh]$")
 # A call of libgcc's 64-bit division (by a value not a power of two): not
 # position-independent, so an overlay part's two links differ; hundreds of cycles.
 LIBGCC_DIVISION = "libgcc's 64-bit division"
@@ -59,11 +63,14 @@ def enabled(environ=None):
     return (os.environ if environ is None else environ).get(SWITCH, "1") != "0"
 
 
-def group_of(mnemonic):
+def group_of(mnemonic, operands=""):
     """The name of the absent group `mnemonic` belongs to, else None."""
     for name, pattern in GROUPS:
         if pattern.match(mnemonic):
             return name
+    asked = operands.rpartition(",")[2].strip()
+    if _CAST.match(mnemonic) and asked in ("rtz", "rdn", "rup", "rmm"):
+        return ROUNDED
     return None
 
 
@@ -80,7 +87,7 @@ def scan(listing, refusal=chips.no_insn_refusal):
             continue
         found = _INSN.match(text)
         if found:
-            group = group_of(found.group(2))
+            group = group_of(found.group(2), found.group(3).split("#")[0])
             if group:
                 out.append((int(found.group(1), 16), found.group(2), group, label))
             why = refusal(found.group(2), found.group(3).split("#")[0].strip())

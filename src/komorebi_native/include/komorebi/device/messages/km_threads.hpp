@@ -5,16 +5,9 @@
 #include <stdint.h>
 
 #include "komorebi/device/core/km_bits.hpp"
+#include "komorebi/device/core/km_float.hpp"
 
-// One copy in the kernel, wherever it is called: a core's kernel buffer is small.
-#define KM_ONCE __attribute__((noinline))
-
-// Where math.sqrt, exp and log note an error, which nobody reads. The C library's own
-// brings its whole state along, 1.7 KB, more than a compute CPU has.
-extern "C" __attribute__((weak)) int* __errno() {
-    static int noted;
-    return &noted;
-}
+KM_FLOATS_BEGIN
 
 namespace km {
 
@@ -85,31 +78,6 @@ namespace km {
 
     inline uint32_t right(uint32_t a, uint32_t by) {
         return by < 32 ? a >> by : 0;
-    }
-
-    // int(x): toward zero, a negative one as its word mod 2^32.
-    inline uint32_t whole(float x) {
-        return (
-            x < 0.0f
-                ? static_cast<uint32_t>(static_cast<int32_t>(x))
-                : static_cast<uint32_t>(x)
-        );
-    }
-
-    inline float magnitude(float x) {
-        return x < 0.0f ? -x : x;
-    }
-
-    inline float floor_of(float x) {
-        if (!(magnitude(x) < 8388608.0f)) {  // 2^23: a whole number already
-            return x;
-        }
-        const float toward_zero = static_cast<float>(static_cast<int32_t>(x));
-        return toward_zero > x ? toward_zero - 1.0f : toward_zero;
-    }
-
-    inline float remainder(float a, float b) {
-        return a - floor_of(a / b) * b;
     }
 
     // min(a, b) and max(a, b): the first of two equals.
@@ -195,6 +163,28 @@ namespace km {
             return index;
         }
     };
+
+    // The values a function returns together.
+    template <typename T, typename... Rest>
+    struct Several {
+        T first;
+        Several<Rest...> rest;
+    };
+
+    template <typename T>
+    struct Several<T> {
+        T first;
+    };
+
+    // Value `K` of them.
+    template <uint32_t K, typename... T>
+    inline const auto& value_of(const Several<T...>& values) {
+        if constexpr (K == 0) {
+            return values.first;
+        } else {
+            return value_of<K - 1>(values.rest);
+        }
+    }
 
     // A state of the program: this core's part at `base`. `Group` ranks hold one copy
     // of it, `Copies` such groups one after another (one: a home).
@@ -462,16 +452,20 @@ namespace km {
             reply(in[1], in[2]);
         }
 
-        // The message that answers the question `in` of a batch, the answer's words to
-        // be set from word 2 on; and that message sent.
-        uint32_t* answering(const volatile uint32_t* in) {
+        // The outgoing message that answers the question `in` of a batch, the answer's
+        // words to be set in it from word 2 on, nullptr once the run is given up.
+        volatile uint32_t* answering(const volatile uint32_t* in) {
             asker_ = in[1];
-            out_[1] = in[2];
-            return out_;
+            volatile uint32_t* message = messages_.reserve(asker_ & 0xFFFF);
+            if (message != nullptr) {
+                message[1] = in[2];
+            }
+            return message;
         }
 
+        // That message sent.
         void answered() {
-            reply(asker_, out_[1]);
+            messages_.commit(asker_ & 0xFFFF, asker_ >> 16);
         }
 
         void batched(uint32_t questions) {
@@ -914,7 +908,7 @@ namespace km {
             threads_.batched(questions);
         }
 
-        uint32_t* answering(const volatile uint32_t* in) {
+        volatile uint32_t* answering(const volatile uint32_t* in) {
             return threads_.answering(in);
         }
 
@@ -962,3 +956,5 @@ namespace km {
     };
 
 }  // namespace km
+
+KM_FLOATS_END

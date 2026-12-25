@@ -28,6 +28,10 @@ def twist(x: km.u32, by: km.u32) -> km.u32:
     return x << by ^ x >> 32 - by
 
 
+def halves(x: km.u32) -> tuple[km.u32, km.Words[2]]:
+    return x.bit_count(), km.Words[2](x >> 16, x & 65535)
+
+
 def scaled(row: km.Floats[3], by: km.fp32) -> km.Floats[3]:
     made = km.Floats[3](0.0, 0.0, 0.0)
     for k in range(3):
@@ -36,7 +40,7 @@ def scaled(row: km.Floats[3], by: km.fp32) -> km.Floats[3]:
 
 
 class Arithmetic(km.Program):
-    words: km.Home[km.Words[12], N]
+    words: km.Home[km.Words[14], N]
     floats: km.Home[km.Floats[9], N]
     seeds: km.Everywhere[km.u32, N]
 
@@ -57,6 +61,8 @@ class Arithmetic(km.Program):
         row[9] = int(half * i) + len(row)
         row[10] = -2 // 3 + (1 << 5) * 9
         row[11] ^= x
+        row[12], two = halves(x)
+        row[13] = two[0] - two[1]
         km.go(self.floats[i])
         a = i * SCALE
         b: km.fp32 = float(i)

@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 from komorebi.dsl.front.names import spelling
 from komorebi.dsl.threads.batch import Batch, Runtime
-from komorebi.dsl.threads.front import MERGES, Merge, Object, Tiles
+from komorebi.dsl.threads.front import MERGES, Merge, Object, Several, Tiles
 from komorebi.dsl.threads.lines import Lines, Unit, Value, cxx, state_cxx
 from komorebi.errors import ProgramError
 
@@ -148,6 +148,13 @@ class Moving:
                     f"{name} gives no answer",
                     f"write def {name}(...) -> km.{spelling('u32')}, or its type",
                 )
+            if isinstance(method.returns, Several):
+                lines.refuse(
+                    node,
+                    f"{name} answers with {len(method.returns.parts)} values",
+                    f"an answer is one: write -> km.{spelling('words')}[n] or "
+                    f"km.{spelling('floats')}[n], and the values in it",
+                )
             kinds = [method.f.locals[a.arg].type for a in method.f.arguments()]
             what = f"{name}'s values"
             words = QUESTION_WORDS + sum(kind.bytes for kind in kinds) // 4
@@ -227,6 +234,8 @@ class Moving:
             + ("km_threads" if self.batch is None else "km_thread_batch")
             + '.hpp"',
             "",
+            "KM_FLOATS_BEGIN",
+            "",
             "namespace km_program {",
             "",
         ]
@@ -268,7 +277,8 @@ class Moving:
             slots, self.token, *self.box, FULL_BOX,
             "{" + ", ".join(spans[lines.f.name] for lines in self.threads) + "}",
         ]  # fmt: skip
-        out += ["", *self.program(binds, layout), "", "}  // namespace km_program", ""]
+        out += ["", *self.program(binds, layout), "", "}  // namespace km_program"]
+        out += ["", "KM_FLOATS_END", ""]
         return "\n".join(out)
 
     def program(self, binds, layout):

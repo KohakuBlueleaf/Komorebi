@@ -199,7 +199,7 @@ runtime's ports and group completion do.
 cores of the run's group (`counters`, 2 by default, 1 to 4), which only answer. A lost
 answer still ends the run with reason 32, never with a wrong result. The cost is that the
 counter tiles take no message, and 2,112 bytes of L1 on every core for every program: 10^6
-forwards take 11.8 ms with 2 counter tiles and 11.6 ms with one. For a program's own
+forwards take 2.85 ms with 2 counter tiles and 2.81 ms with one. For a program's own
 atomics, nothing.
 
 A returned value can also be overwritten. A NoC atomic sends its old value to the
@@ -462,6 +462,23 @@ the vector unit use a reciprocal with Newton steps.
 and raises `km.KernelInstructionError`, naming the thread, the instruction, the function
 and the source line, before anything is loaded. About 11 ms a thread the first time a
 build is seen; `KMR_INSN_CHECK=0` turns it off.
+
+Described in [Host API, instructions the cores lack](host.md#instructions-the-cores-lack).
+
+### A float's cast to an integer
+
+**The hazard.** In a compute kernel built with `enable_trisc2_rvv`, pack's C++ casts a
+float to an integer by `fcvt.w.s` with rounding toward zero asked. The core ignores what
+is asked and rounds to nearest: `static_cast<int32_t>(2.75f)` is 3. The vector
+conversions (`vfcvt.rtz.x.f.v`) do round toward zero, and without the option the cast is
+software and right ([measured](../../experiments/core/pack_floats/README.md)).
+
+**The rule.** `km::whole(x)` of `komorebi/device/core/km_float.hpp`, from the bits. Where
+nearest is meant, `__builtin_lrintf`, or `fcvt.w.s` in assembly with `rne`.
+
+**The guard.** Refused at the load with the instructions the cores lack:
+`km.KernelInstructionError` names the function and the source line. `KMR_INSN_CHECK=0`
+turns it off.
 
 Described in [Host API, instructions the cores lack](host.md#instructions-the-cores-lack).
 

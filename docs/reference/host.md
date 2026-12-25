@@ -1141,7 +1141,10 @@ groups the core's instruction set documents as absent: float divide and square r
 float divide, square root and their estimates (`vfdiv`, `vfrdiv`, `vfsqrt`,
 `vfrsqrt7`, `vfrec7`), and a call of libgcc's 64-bit division (`__udivdi3`,
 `__umoddi3`, `__divdi3`, `__moddi3`: a 64-bit word divided by a value that is not a
-power of two; slow, and not position-independent), named at its caller. On a Wormhole chip also a Blackhole vector-unit word the core
+power of two; slow, and not position-independent), named at its caller. So is a float's
+cast to an integer (`fcvt.w.s` or `fcvt.wu.s` that asks for `rtz`): the core has the
+instruction and rounds to nearest whatever it asks, so `int(2.75f)` would be 3
+([Hazards](hazards.md#a-floats-cast-to-an-integer)). On a Wormhole chip also a Blackhole vector-unit word the core
 computes otherwise: `SFPMAD`, `SFPADD` or `SFPMUL` with a negate bit, and `SFPGT`,
 `SFPLE`, `SFPMUL24` or `SFPARECIP` written as raw words ([Hazards, a Blackhole
 vector-unit word in a kernel](hazards.md#a-blackhole-vector-unit-word-in-a-kernel)).

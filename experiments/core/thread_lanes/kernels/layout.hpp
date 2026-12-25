@@ -21,7 +21,7 @@ namespace layout {
 
     // Output: the nonce, then a block a way of running: 4 times a packet a segment,
     // then the rays' results.
-    constexpr uint32_t kWays = 5, kTimes = 4;
+    constexpr uint32_t kWays = 6, kTimes = 4;
     constexpr uint32_t kStepWords = 2, kScatterWords = 13;
     constexpr uint32_t kScatterTimes = kPackets * kTimes;
     constexpr uint32_t kStepOut = 2 * kScatterTimes;

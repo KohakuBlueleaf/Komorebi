@@ -308,7 +308,7 @@ Islands run on Wormhole in part (below).
 
 A dynamic run forwards to a rank of another island as to any rank: the kernels do not
 change. By default a message to another island's rank is a delivery by the link
-service: the writer hands its bin to its link core, which pushes it to the far
+service: the writer hands it to its link core, which pushes it to the far
 island's link core, which writes it into the rank's queue; any group runs, and pages
 cross the same links meanwhile ([islands](../reference/islands.md#the-run)). A program
 declared with `hold_links=True`, between two cards, takes the faster old path below
