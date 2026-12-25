@@ -35,9 +35,14 @@ class Placement:
         else:
             self.owner = np.asarray(rule.table)
             if len(self.owner) != count:
-                raise ProgramError(f"{said}: {len(self.owner)} ranks for {count}")
+                raise ProgramError(
+                    f"{said}: a list of {len(self.owner)} ranks, and {name} has "
+                    f"{count} indices; give one for each"
+                )
             if self.owner.min() < 0 or self.owner.max() >= self.group:
-                raise ProgramError(f"{said}: a rank outside 0 to {self.group - 1}")
+                raise ProgramError(
+                    f"{said}: a rank outside 0 to {self.group - 1} in the list"
+                )
             order = np.argsort(self.owner, kind="stable")
             held = np.bincount(self.owner, minlength=self.group)
             starts = np.cumsum(held) - held
@@ -45,7 +50,10 @@ class Placement:
             self.place[order] = index - np.repeat(starts, held)
             self.part = int(held.max())
         if self.part >> PLACE_BITS:
-            raise ProgramError(f"{said}: {self.part:,} indices on one rank")
+            raise ProgramError(
+                f"{said}: {self.part:,} indices on one rank, {(1 << PLACE_BITS) - 1:,} "
+                "at most; spread it over more ranks"
+            )
         self.cxx = {
             "block": f"km::Block<{count}u, {self.group}u>",
             "cyclic": f"km::Cyclic<{count}u, {self.group}u>",
@@ -104,7 +112,11 @@ def placements(name, owner, ranks, place, copies):
         for state in given:
             if state not in owner.placed or owner.placed[state].kind not in kinds:
                 said = " or ".join(f"km.{spelling(kind)}" for kind in kinds)
-                raise ProgramError(f"{name}: {what} of {state!r}: name a {said}")
+                have = [n for n, each in owner.placed.items() if each.kind in kinds]
+                raise ProgramError(
+                    f"{name}: {what} of {state!r}: name a {said} of the class "
+                    f"({', '.join(have) or 'it has none'})"
+                )
     made = {}
     for state, placed in owner.placed.items():
         held = copies.get(state, 1)

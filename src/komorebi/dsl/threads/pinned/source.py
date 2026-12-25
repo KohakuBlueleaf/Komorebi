@@ -2,6 +2,7 @@
 lists' readers, one case an operation the threads' lines use."""
 
 import inspect
+from pathlib import Path
 
 from komorebi.dsl.compile.tiles.functions import traced_results
 from komorebi.dsl.files import camel
@@ -510,10 +511,13 @@ def unit_of(function, name, takes):
     """The unit program of `function` on `takes` float32 tiles."""
     parameters = [f"x{n}" for n in range(takes)]
     given = len(inspect.signature(function.function).parameters)
+    said, code = f"the tile function {name}", getattr(
+        function.function, "__code__", None
+    )
+    if code is not None:  # not Python's own +, -, *
+        said += f" (line {code.co_firstlineno} of {Path(code.co_filename).name})"
     if getattr(function, "key", None) is None and given != takes:
-        raise ProgramError(
-            f"the tile function {name} takes {given} tiles, {takes} given"
-        )
+        raise ProgramError(f"{said} takes {given} tiles, {takes} given")
     tensors = [TensorParam(each, False, F32) for each in parameters]
     result = TensorParam("result", True, F32)
     ir = KernelIR(name, [*tensors, result], [], {})
@@ -530,7 +534,7 @@ def unit_of(function, name, takes):
         return unit_program(ir, "fp32", load_macro=True)
     except (PlanError, UnitError) as error:
         raise ProgramError(
-            f"the tile function {name} is not lowered by the tile compiler: {error}"
+            f"{said} is not lowered by the tile compiler: {error}"
         ) from error
 
 

@@ -14,6 +14,7 @@ from komorebi.dsl.threads.front import (
     Array,
     BatchMethod,
     HomeOptions,
+    Living,
     Matrix,
     Object,
     Placed,
@@ -45,6 +46,12 @@ class Owner:
         self.merges, self.tile_functions = {}, {}
         for klass in reversed(cls.__mro__):
             for name, annotation in inspect.get_annotations(klass).items():
+                if isinstance(annotation, Living):
+                    said = f"km.{spelling(annotation.kind)}"
+                    raise ProgramError(
+                        f"{cls.__name__}.{name}: {said} alone; write {name}: "
+                        f"{said}[T, n], an element's type and how many"
+                    )
                 if isinstance(annotation, Placed):
                     matrix = isinstance(annotation.type, Matrix)
                     (self.matrices if matrix else self.placed)[name] = annotation
@@ -59,7 +66,11 @@ class Owner:
                     self.tile_functions[name] = value
                 elif isinstance(value, HomeOptions):
                     self.merges[name] = value.merge
-                elif inspect.isfunction(value) and not name.startswith("__"):
+                elif (
+                    inspect.isfunction(value)
+                    and not name.startswith("__")
+                    and not value.__module__.startswith("komorebi.")
+                ):
                     self.helpers[name] = value
         self.constants = dict(constants or {})
         self.declared = front.constants_of(cls)
@@ -85,6 +96,36 @@ class Owner:
         """The state `node` names (`self.X`), or None."""
         name = self_name(node)
         return name if name in self.placed else None
+
+
+def names_known(owner, given):
+    """Refuses a make's keyword that is no state and no constant of the class."""
+    states = [*owner.placed, *owner.matrices]
+    for name in given:
+        if name not in states and name not in owner.declared:
+            raise ProgramError(
+                f"{owner.cls.__name__} has no state or constant {name} (its states: "
+                f"{', '.join(states)}; its constants: "
+                f"{', '.join(owner.declared) or 'none'})"
+            )
+
+
+def constants_known(cls, constants):
+    """Refuses a make that leaves a constant without a value."""
+    for name in front.constants_of(cls):
+        if constants.get(name) is None:
+            raise ProgramError(
+                f"{cls.__name__}: the constant {name} has no value; give it to the "
+                f"make, {name}=, or a default, {name} = km.{spelling('constant')}(...)"
+            )
+
+
+def no_host(cls, **given):
+    """The `on_host()` of a class whose threads work on tiles."""
+    raise ProgramError(
+        f"{cls.__name__}: its threads work on tiles, and run on a card only; "
+        "on_host() is for threads of words and floats"
+    )
 
 
 def self_name(node):

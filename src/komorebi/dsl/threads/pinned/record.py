@@ -142,6 +142,12 @@ class Tensor:
     def tiles(self):
         return self
 
+    def __getattr__(self, name):
+        Recorder.now.refuse(
+            f"{self.name}.{name} is nothing a thread of tiles reads",
+            f"write {self.name}.tiles[r0:r1, c0:c1] in a km.{spelling('stream')}(...)",
+        )
+
     def __getitem__(self, index):
         sides = []
         for part, size in zip(index, self.shape, strict=True):

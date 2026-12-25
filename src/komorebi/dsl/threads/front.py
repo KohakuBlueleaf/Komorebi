@@ -263,7 +263,8 @@ class Living:
             return self.matrix(said, key[0], 1, count, vector=True)
         if kind is None or isinstance(kind, Object):
             raise ProgramError(
-                f"{said}[{key[0]!r}, ...]: an element is km.{spelling('u32')}, "
+                f"{said}[{getattr(kind, 'name', repr(key[0]))}, ...]: an element is "
+                f"km.{spelling('u32')}, "
                 f"km.{spelling('fp32')}, km.{spelling('words')}[n], "
                 f"km.{spelling('floats')}[n] or km.{spelling('tile_values')}[n]"
             )
@@ -285,10 +286,13 @@ class Living:
                 if format_ == front.FORMATS["bfp8"]
                 else ""
             )
+            known = {id(value): f"km.{name}" for name, value in front.FORMATS.items()}
             raise ProgramError(
-                f"{said}[{format_!r}, {rows!r}, {columns!r}]: a matrix is "
-                f"km.{spelling('copies')}[km.bf16, rows, columns] or "
-                f"km.{spelling('copies')}[km.bfp8_b, rows, columns], two ints{other}"
+                f"{said}[{known.get(id(format_), repr(format_))}, {rows!r}, "
+                f"{columns!r}]: a matrix is km.{spelling('copies')}[km.bf16, rows, "
+                f"columns] or km.{spelling('copies')}[km.bfp8_b, rows, columns], two "
+                f"ints{other}; rows of words or floats are "
+                f"{said}[km.{spelling('floats')}[columns], rows]"
             )
         return Placed(self.kind, Matrix(format_, rows, columns, vector), 1)
 
@@ -337,8 +341,9 @@ def place_of(owner, name, given):
         table = tuple(int(rank) for rank in given)
     except (TypeError, ValueError):
         raise ProgramError(
-            f"{owner}: place of {name} is {given!r}; give km.{spelling('block')}, "
-            f"km.{spelling('cyclic')} or a list with a rank for each index"
+            f"{owner}: place of {name} is {given!r}; give "
+            f"km.{spelling('place_block')}, km.{spelling('place_cyclic')} or a list "
+            "with a rank for each index"
         ) from None
     return Place("table", table)
 
@@ -374,6 +379,9 @@ class BatchMethod:
 
 
 def batch(most):
+    if inspect.isfunction(most):
+        said = f"km.{spelling('batch_questions')}"
+        raise ProgramError(f"@{said} of {most.__name__}: write @{said}(32)")
     if isinstance(most, bool) or not isinstance(most, int) or not 1 <= most <= 32:
         raise ProgramError(
             f"km.{spelling('batch_questions')}({most!r}): the most questions together, "

@@ -44,6 +44,12 @@ FOLDS = {
     ast.LShift: operator.lshift, ast.RShift: operator.rshift, ast.Pow: operator.pow,
     ast.BitAnd: operator.and_, ast.BitOr: operator.or_, ast.BitXor: operator.xor,
 }  # fmt: skip
+ARRAYS = f"write km.{spelling('words')}[n](...) or km.{spelling('floats')}[n](...)"
+WAYS = {  # what to write for an expression no thread has, by its node
+    ast.List: ARRAYS,
+    ast.Tuple: ARRAYS,
+    ast.Slice: "take the elements one by one, in a for over a range",
+}
 WRAPPING = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*"}
 
 
@@ -65,6 +71,11 @@ class Site:
     line: int
     source: str
     why: str  # with {seen}, the value the card saw
+
+
+def named_kind(value):
+    """The name of a value's type, for a refusal."""
+    return value.kind.name if value.kind else "a value of no known type"
 
 
 def cxx(name):
@@ -221,7 +232,8 @@ class Lines:
             try:
                 return FOLDS[type(node.op)](left, right)
             except (ArithmeticError, ValueError, TypeError) as error:
-                self.refuse(node, f"{ast.unparse(node)}: {error}", "another number")
+                why = f"{ast.unparse(node)}: {error.args[-1]}"
+                self.refuse(node, why, "write another number")
         return None
 
     def number(self, node, number):
@@ -248,7 +260,7 @@ class Lines:
             return f"{int(value.number)}u"
         if value.kind == kind and isinstance(kind, Array | Object | Several):
             return value.text
-        given = value.kind.name if value.kind else "a value of no known type"
+        given = named_kind(value)
         if kind == U32 and value.kind == F32:
             self.refuse(
                 node,
@@ -258,7 +270,7 @@ class Lines:
         self.refuse(
             node,
             f"{what} is {kind.name if kind else '?'}, and gets {given}",
-            "fit them",
+            f"give it a {kind.name}" if kind else "write its type, name: T = value",
         )
 
     def scalar(self, value, node):
@@ -287,7 +299,11 @@ class Lines:
             self.refuse(
                 node,
                 f"{ast.unparse(node)} is no expression of a thread",
-                "use numbers, names, elements, arithmetic, comparisons and calls",
+                WAYS.get(
+                    type(node),
+                    "use numbers, names, elements, arithmetic, "
+                    "comparisons and calls",
+                ),
             )
         return method(node)
 
@@ -329,7 +345,12 @@ class Lines:
             )
         base = self.value(node.value)
         if not isinstance(base.kind, Object):
-            self.refuse(node, f"{ast.unparse(node.value)} has no fields", "name one")
+            self.refuse(
+                node,
+                f"{ast.unparse(node.value)} is {named_kind(base)}, which has no "
+                f".{node.attr}",
+                "name a held object's field, or write len(...) for an array's length",
+            )
         return base
 
     def value_subscript(self, node):
@@ -353,7 +374,13 @@ class Lines:
                 )
             return Value(f"km::value_of<{place}>({base.text})", base.kind.parts[place])
         if not isinstance(base.kind, Array):
-            self.refuse(node, f"{ast.unparse(node.value)} has no elements", "name it")
+            self.refuse(
+                node,
+                f"{ast.unparse(node.value)} is {named_kind(base)}, which has no "
+                "elements",
+                f"write {ast.unparse(node.value)} alone, or make it a "
+                f"km.{spelling('words')}[n] or a km.{spelling('floats')}[n]",
+            )
         at = self.index(node, node.slice, base.kind.count)
         return Value(f"{base.text}[{at}]", base.kind.element)
 
@@ -622,7 +649,11 @@ class Lines:
         """km.Words[n](...): n values, a copy of one array's, or none: zeros."""
         kind = self.f.typing.of(node)
         if not isinstance(kind, Array):
-            self.refuse(node, f"{ast.unparse(node.func)} makes no array", "km.Words[n]")
+            self.refuse(
+                node,
+                f"{ast.unparse(node.func)} makes no array",
+                f"write km.{spelling('words')}[n](...)",
+            )
         if not node.args:
             return Value(f"{kind.cxx}{{}}", kind)
         if len(node.args) == 1 and kind.count > 1:
@@ -672,13 +703,22 @@ class Lines:
     def call_len(self, node):
         value = self.one(node)
         if not isinstance(value.kind, Array):
-            self.refuse(node, f"{ast.unparse(node.args[0])} has no length", "a number")
+            self.refuse(
+                node,
+                f"{ast.unparse(node.args[0])} is {named_kind(value)}, which has no "
+                "length",
+                f"give it a km.{spelling('words')}[n] or a km.{spelling('floats')}[n]",
+            )
         return self.number(node, value.kind.count)
 
     def call_min(self, node):
         call = "km::least" if node.func.id == "min" else "km::most"
         if len(node.args) < 2:
-            self.refuse(node, f"{ast.unparse(node)} takes two numbers or more", "a, b")
+            self.refuse(
+                node,
+                f"{ast.unparse(node)} takes two numbers or more",
+                f"write {node.func.id}(a, b), or for an array's values a loop",
+            )
         values = [self.scalar(self.value(arg), arg) for arg in node.args]
         kind = F32 if any(value.kind == F32 for value in values) else U32
         first, *rest = (

@@ -52,6 +52,20 @@ def value_of(other):
     return other.value if isinstance(other, Index) else other
 
 
+def counts(part):
+    """Whether a part of a tile's index is a number."""
+    return isinstance(part, Index | int | np.integer)
+
+
+def gives(out):
+    """What an index that is no row and column gives, for its refusal."""
+    if not isinstance(out, tuple):
+        return "one number" if counts(out) else "nothing"
+    if len(out) == 2:
+        return "no number for one of them"
+    return f"{len(out)} values"
+
+
 def binary(name):
     def operation(self, other):
         return Index(getattr(self.value, name)(value_of(other)))
@@ -225,14 +239,14 @@ def values(owner, where, node, expression, names, given):
             at_run_time(where, node, read)
         if out is OUTSIDE:
             found[:, some] = -1
-        elif isinstance(out, tuple) and len(out) == 2 and OUTSIDE not in out:
+        elif isinstance(out, tuple) and len(out) == 2 and all(map(counts, out)):
             for axis, part in enumerate(out):
                 found[axis, some] = value_of(part)
         else:
             refuse(
                 where,
                 node,
-                f"a tile's index is a row and a column, and this gives {out!r}",
+                "a tile's index is a row and a column, and this gives " + gives(out),
                 f"give (row, column), or km.{spelling('no_row')} for no such row",
             )
     return found[0].reshape(shape), found[1].reshape(shape)

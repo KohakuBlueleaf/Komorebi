@@ -12,7 +12,7 @@ from komorebi.dsl.threads.cut import cut_owner
 from komorebi.dsl.threads.front import F32
 from komorebi.dsl.threads.making.placement import placements
 from komorebi.dsl.threads.moving import STARTS_WORD, Moving, lowers
-from komorebi.dsl.threads.owner import Owner
+from komorebi.dsl.threads.owner import Owner, constants_known, names_known
 from komorebi.errors import ProgramError
 
 # km_threads.hpp kThreads*
@@ -20,13 +20,28 @@ ENDED, LEFT, UNREAD, BATCHES, QUESTIONS = range(5)
 BUSY, CYCLES = 6, 8  # two words each, the low one first
 STATUS_WORDS = 12
 WAITS, FRAME_ENTRY, FRAME_THREAD = (2, 4), 1, 2  # km_threads.hpp kFrame*
+COUNTERS = 2  # tiles that count messages, after the ranks
 UNITS = 8  # messages a core may have alive, at least: at 4 a value waits for a token
 
 
 def lower(self, cls, ranks, place, copies, live, frames, slots, given, cores=0):
     """The part of a make that needs no card: (the class's Owner, {state: Placement},
     the states' values), the threads lowered for `ranks` ranks, of `cores` cores."""
-    constants, values = constants_given(cls, {}, given)
+    for word, value in {"ranks": ranks, "frames": frames, "slots": slots}.items():
+        if not isinstance(value, int | np.integer) or value < 1:
+            raise ProgramError(f"{cls.__name__}: {word}={value!r}: an int of 1 or more")
+    if cores and ranks > cores - COUNTERS:
+        raise ProgramError(
+            f"{cls.__name__}: ranks={ranks}; the session has {cores} cores, and "
+            f"{COUNTERS} of them count messages: {cores - COUNTERS} at most"
+        )
+    owner = Owner(cls)
+    names_known(owner, given)
+    states = {*owner.placed, *owner.matrices}
+    values = {name: given[name] for name in given if name in states}
+    rest = {name: given[name] for name in given if name not in states}
+    constants, _ = constants_given(cls, {}, rest)
+    constants_known(cls, constants)
     owner = Owner(cls, constants)
     self.name, self.ranks = cls.__name__, ranks
     self.methods = cut_owner(owner)
@@ -53,12 +68,6 @@ def lower(self, cls, ranks, place, copies, live, frames, slots, given, cores=0):
 
 def fill(cls, owner, states, values):
     """Writes the values a make was given to its states."""
-    for name in values:
-        if name not in states:
-            raise ProgramError(
-                f"{cls.__name__} has no state or constant {name} (its states: "
-                f"{', '.join(states)})"
-            )
     for name, state in states.items():
         if name in values:
             state.write(values[name])
@@ -150,6 +159,8 @@ def ended(self, names, count, status, frames):
 def command(methods, names, count, args):
     """The RUN command's words: the count, each argument's bits, the methods that
     start, a bit each."""
+    if not whole(count):
+        raise ProgramError(f"{count!r} threads: how many is an int of 0 or more")
     for name in names:
         words = [count, *arguments(methods[name], args)]
     starts = sum(1 << list(methods).index(name) for name in names)
@@ -167,16 +178,23 @@ def arguments(thread, args):
         )
     words = []
     for argument, value in zip(takes, args, strict=True):
-        if thread.locals[argument.arg].type is F32:
+        real = thread.locals[argument.arg].type is F32
+        if real and isinstance(value, int | float | np.number):
             words.append(struct.unpack("<I", struct.pack("<f", value))[0])
-        elif isinstance(value, int | np.integer) and 0 <= value < 1 << 32:
+        elif not real and whole(value):
             words.append(int(value))
         else:
+            wanted = "a number" if real else "an int from 0 to 4,294,967,295"
             raise ProgramError(
-                f"{thread.where.cls}.{thread.name}: {argument.arg}={value!r} is no "
-                "32-bit word"
+                f"{thread.where.cls}.{thread.name}: {argument.arg}={value!r}; give "
+                f"{wanted}, or change {argument.arg}'s type"
             )
     return words
+
+
+def whole(value):
+    """Whether a value of the host is a 32-bit word."""
+    return isinstance(value, int | np.integer) and 0 <= value < 1 << 32
 
 
 def fault(sites, number, seen):

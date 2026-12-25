@@ -10,6 +10,7 @@ from komorebi.dsl.files import builds, camel, put, text_key
 from komorebi.dsl.front import front
 from komorebi.dsl.front.names import spelling
 from komorebi.dsl.program import constants_given
+from komorebi.dsl.threads.owner import constants_known, no_host
 from komorebi.dsl.threads.regular import index, reader
 from komorebi.dsl.threads.regular.plan import MHZ, WINDOW, Operand, Plan
 from komorebi.errors import ProgramError
@@ -25,6 +26,7 @@ def prepare(cls):
     reader.read(cls)
     cls.__init__ = make
     cls.run = run
+    cls.on_host = classmethod(no_host)
     cls.group = property(lambda self: self.lowered.rectangle["group"])
     cls.report = classmethod(lambda cls: reader.report(reader.read(cls)))
     return True
@@ -54,6 +56,7 @@ def make(
         raise ProgramError(
             f"{cls.__name__} has no tensor or constant {', '.join(left_over)}"
         )
+    constants_known(cls, constants)
     self.thread = thread = reader.read(cls, constants)
     output = tensors[thread.write.tensor]
     counts = [math.prod(output.shape[:-1]) // 32, output.shape[-1] // 32]
