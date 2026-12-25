@@ -84,6 +84,21 @@ until i changes or the thread goes on. A read anywhere else is refused.
 
 A name takes the type its first line gives it, or the one written: `row: km.fp32 = ...`.
 
+A function returns one of these, or several together, a tuple of words, floats and
+arrays. It may not change an array it was given: it returns the changed copy beside its
+value.
+
+```python
+def draw(random: km.u32) -> tuple[km.u32, km.fp32]:
+    random ^= random << 13
+    random ^= random >> 17
+    random ^= random << 5
+    return random, (random >> 9) / 8388608.0
+
+
+random, x = draw(random)  # in a thread
+```
+
 **A thread's lines mean what they mean in Python, or are refused.** An element that is a
 word or a float is a value: `old = self.left[i]` reads it there, and `old` keeps it
 whatever happens to the place. An element that is an array or tiles is, taken by a name, a
