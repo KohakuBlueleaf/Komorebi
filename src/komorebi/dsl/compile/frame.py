@@ -82,9 +82,12 @@ class Frame:
     deferred_casts: list = field(default_factory=list)
     # compute's lines before them (a field's sums count)
     opening: list = field(default_factory=list)
-    opening_b: list = field(default_factory=list)  # mover B's (the same count)
     # a field of sums -> its counter's C++ name
     summed: dict = field(default_factory=dict)
+    # the bodies (ids) of loops the build knows to have a turn, and a field of sums ->
+    # the statement list (id) at whose end it surely has a sum
+    runs: set = field(default_factory=set)
+    begun: dict = field(default_factory=dict)
     # field -> (its fill's node, its block) until a body takes it
     filled: dict = field(default_factory=dict)
     # field -> (the range loops around its fill, its line)

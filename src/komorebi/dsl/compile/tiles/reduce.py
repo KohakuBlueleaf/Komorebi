@@ -14,8 +14,8 @@ from komorebi.dsl.compile.dst.dst_code import (
     add_tile,
     max_tile,
     pack,
-    sums_reserve,
     sums_room,
+    sums_whole,
 )
 from komorebi.dsl.compile.layout import PAGE_BYTES
 from komorebi.dsl.compile.records import Value
@@ -370,7 +370,7 @@ def field_reduce(frame, node, name, field_, form, size, group):
         f"copy_init({site}.cb);\n"
         f"KM_PACK_FORMAT({buffer});\n"
         f"if ({room}) {{\n"
-        f"    pack_reconfig_l1_acc({sums} > 0 ? 1 : 0);\n"
+        "    pack_reconfig_l1_acc(1);\n"
         "}\n"
         f"for (uint32_t {tile} = 0; {tile} < {tiles}; {tile}++) {{\n"
         "    tile_regs_acquire();\n"
@@ -385,14 +385,13 @@ def field_reduce(frame, node, name, field_, form, size, group):
         "}\n"
         f"if ({room}) {{\n"
         "    pack_reconfig_l1_acc(0);\n"
-        "}\n"
-        f"{sums}++;"
+        "}"
     )
     body = "\n".join("    " + line for line in combine.split("\n"))
     compute = [
         Line(
             f"// self.{field_}'s sums and the group's: each arrival added into it\n"
-            f"{sums_reserve(sums, room, buffer)}"
+            f"{sums_whole(frame, field_, buffer, tiles)}"
             f"km_ok = km_ok && km::reduce(compute, {site}, "
             f"{group.format(cpu='compute')}, {form}, "
             f"[&](uint32_t km_slot) {{\n{body}\n}});\n"
