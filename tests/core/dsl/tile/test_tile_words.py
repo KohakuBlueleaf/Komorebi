@@ -26,7 +26,7 @@ def word(op, kind="simple", reads=(), writes=(), **args):
     return (op, args, "", kind, list(reads), list(writes))
 
 
-def header(name="silu", fn=trace.silu, inputs=1):
+def header(name="silu", fn=trace.silu, inputs=1, **options):
     """A unit program of `fn` over `inputs` streams and its emitted header."""
     params = [TensorParam(n, False, F32) for n in "abc"[:inputs]]
     y = TensorParam("y", True, F32)
@@ -35,7 +35,7 @@ def header(name="silu", fn=trace.silu, inputs=1):
         proxies, ys = [trace.TensorProxy(p) for p in params], trace.TensorProxy(y)
         for t in trace.grid(trace.num_tiles(proxies[0])):
             trace.store(ys.tiles[t], fn(*[trace.load(p.tiles[t]) for p in proxies]))
-    unit = unit_program(ir)
+    unit = unit_program(ir, **options)
     return unit, emit(unit)
 
 
@@ -154,6 +154,16 @@ def test_wormhole_refuses_the_instructions_and_modifiers_it_does_not_have():
         None, word("STALLWAIT", wait_res=0x20)
     )
     assert WORMHOLE(None, word("STALLWAIT", wait_res=0x4)) is None  # C2: the same
+
+
+def test_a_load_macro_s_templates_keep_the_product_s_sign():
+    """a - 2 b, b plain-loaded in turns of registers: its templates (VD 12, 13) name
+    the turn's register and negate the product (modifier 1), whatever register b has."""
+    unit, _ = header("less", lambda a, b: a - 2.0 * b, 2, load_macro=True)
+    words = [x.args for x in unit.init["math"] if isinstance(x, unit_module.Insn)]
+    templates = [args for args in words if args.get("lreg_dest", 0) >= 12]
+    assert [x["instr_mod1"] for x in templates] == [1, 1]
+    assert templates[0]["lreg_src_b"] != templates[1]["lreg_src_b"]
 
 
 def test_wormhole_refuses_a_result_read_the_cycle_after_it_is_not_held():
