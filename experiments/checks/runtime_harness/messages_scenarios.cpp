@@ -324,7 +324,14 @@ namespace {
         for (uint32_t core = 0; core < h.cores; core++) {
             overflows += gave_where(s, core) == km::kWhereMessagesOverflow;
         }
-        o.check.expect(overflows != 0, fmt("a core gave up with overflow, %u %u", gave_where(s, 0), gave_where(s, 1)));
+        o.check.expect(
+            overflows != 0,
+            fmt(
+                "a core gave up with overflow, %u %u",
+                gave_where(s, 0),
+                gave_where(s, 1)
+            )
+        );
         o.check.expect(s.timed_out, "the grid was stopped");
         finish(s, o);
     }
