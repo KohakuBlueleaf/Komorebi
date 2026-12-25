@@ -1307,7 +1307,9 @@ another built.
   part's island), so later commands are checked against them; a load's `depth`,
   `host_depth` and `event_depth` are refused as the card's dispatcher refuses them. Not
   checked on the mock: a command to an X280 thread (`cluster=`), a chain's submit (the
-  chain was checked when built), and every command after a mocked `run.addon`.
+  chain was checked when built), and every command after a mocked `run.addon` of code.
+  `run.addon(program)`, a class, is the session's own: its parts are built and checked, it
+  takes its program field and its record, and later commands are checked against it.
   `run.addon(name, parts)` builds its parts against each island's loaded kernels and
   checks them as the card's does (refused alike), writing nothing, so a prebuilt
   script's addons compile nothing on the card; each add has its own `built:` line (the

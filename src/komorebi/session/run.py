@@ -6,6 +6,7 @@ bookkeeping is the same against a fake transport.
 import time
 import warnings
 from array import array
+from typing import NamedTuple
 
 import numpy as np
 
@@ -71,6 +72,18 @@ NO_LIST = 0xFF  # a core with no kept reset list (KMD_RESET_DIRECTORY)
 PROBE_LATE = 30.0
 PROBE_NAMED = 4  # the cores a refused command names
 IDLE_WAITS = ("next", "writer")  # a reader's and a writer's wait between commands
+
+
+class Command(NamedTuple):
+    """A command as Run.submit or Run.load sends it (Run.command): its handler's number,
+    its program field, its group (first, count) in ranks, its flags (KM_FLAG_*) and its
+    words."""
+
+    handler: int
+    program: int
+    group: tuple
+    flags: int
+    words: list
 
 
 def _still_waiting(core):
@@ -644,6 +657,21 @@ class Run(EventsMixin, StopMixin):
             args = handler.args(*self._regions_named(method, args))
         number, program_field = self._handler(handler)
         return program_field, number, [int(word) for word in args]
+
+    def command(self, what, group=None, args=(), part=False):
+        """The Command that submit(what, group, args) would send, or, `what` a program,
+        load(what, group): checked as theirs, nothing sent. For what sends commands
+        itself: an X280 thread, or a list one reads. `part`: an island's part."""
+        if isinstance(what, Program):
+            program_field, first, count, record = self._load_words(what, group)
+            flags = self._flag_part if part else 0
+            number, words = self.h["KM_HANDLER_LOAD"], [record]
+            return Command(number, program_field, (first, count), flags, words)
+        number, group, words, flags, program_field, _, _ = self._submit_words(
+            what, group, args, False, False, False, None, None, part
+        )
+        words = [int(word) for word in words]
+        return Command(int(number), program_field, tuple(group), flags, words)
 
     def _regions_named(self, method, args):
         """A class handler's arguments with each region parameter given by its name
