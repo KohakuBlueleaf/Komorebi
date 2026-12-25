@@ -68,16 +68,25 @@ namespace km {
             quota_ -= units;
         }
 
-        void forward(uint32_t to, const uint32_t* words, uint32_t handler) {
+        volatile uint32_t* reserve(uint32_t to) {
             if (to >= count()) {
                 stop("rank", to, 0);
             }
-            Message message{handler, {}};
-            for (uint32_t word = 1; word < kWords; word++) {
-                message.words[word] = words[word];
-            }
-            queues[to].push_back(message);
+            return line_.words;
+        }
+
+        void commit(uint32_t to, uint32_t handler) {
+            line_.handler = handler;
+            queues[to].push_back(line_);
             sent++;
+        }
+
+        void forward(uint32_t to, const uint32_t* words, uint32_t handler) {
+            volatile uint32_t* line = reserve(to);
+            for (uint32_t word = 1; word < kWords; word++) {
+                line[word] = words[word];
+            }
+            commit(to, handler);
         }
 
         void send_or_give_up(uint32_t to, const uint32_t* words, uint32_t handler) {
@@ -102,6 +111,7 @@ namespace km {
 
     private:
         uint32_t rank_, quota_;
+        Message line_ = {};
     };
 
     uint32_t Messages::kWords = 0;
