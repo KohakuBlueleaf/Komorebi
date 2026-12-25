@@ -100,6 +100,7 @@ nav:
       - graphs.md
       - threads.md
   - Guides:
+      - guides/first-threads.md
       - guides/debug-a-command-that-does-not-finish.md
       - guides/recovery.md
       - guides/measure-a-command.md

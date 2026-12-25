@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from komorebi.dsl.front.names import spelling
 from komorebi.dsl.threads.batch import Batch, Runtime
 from komorebi.dsl.threads.front import MERGES, Merge, Object, Several, Tiles
+from komorebi.dsl.threads.graph import ways_on
 from komorebi.dsl.threads.lines import Lines, Unit, Value, cxx, state_cxx
 from komorebi.errors import ProgramError
 
@@ -71,6 +72,11 @@ class Moving:
         self.asked = {}  # a method -> (its questions' number, its Lines)
         self.batch = None  # (its questions' number, its Batch), a km.batch method
         self.pairs = {}  # (to, from), two thread methods -> (the type sent, its line)
+        self.waits = any(
+            node.word is not None and node.word.kind == "wait"
+            for thread in threads.values()
+            for node in thread.nodes
+        )
         self.threads = [
             ThreadLines(thread, self, number)
             for number, thread in enumerate(threads.values(), 1)
@@ -481,8 +487,16 @@ class ThreadLines(Lines):
                 at += local.bytes // 4
         return places, at
 
-    def put_state(self, node, state):
-        """The lines that put a state in the message to send."""
+    def message(self, to, places):
+        """The lines that write a message to rank `to`: [(its word, C++ value)]."""
+        if places:
+            self.put(f"if (uint32_t* km_out = km_t.out({to})) {{")
+            for at, value in places:
+                self.put(f"    km::Threads::set(km_out, {at}, {value});")
+            self.put("}")
+
+    def put_state(self, node, state, to):
+        """The lines that put a state in the message to send to rank `to`."""
         places, words = self.places(state, HEADER_WORDS)
         self.program.carries(
             self,
@@ -491,8 +505,7 @@ class ThreadLines(Lines):
             "what is in use here",
             f"keep the large value in a km.{spelling('home')}",
         )
-        for at, name in places:
-            self.put(f"km_t.put({at}, {name});")
+        self.message(to, places)
 
     def enter(self, number, state):
         """The label a message's thread goes on at: its state taken back."""
@@ -561,7 +574,7 @@ class ThreadLines(Lines):
             f"if ({to} != km_t.rank()) {{",
         )
         self.depth += 1
-        self.put_state(node, state)
+        self.put_state(node, state, to)
         self.put(f"km_t.go({to}, {number});")
         self.put("return;")
         self.closed()
@@ -596,9 +609,10 @@ class ThreadLines(Lines):
         if last:
             self.put("    km_t.end();")
         self.put("} else {")
-        for number, name in enumerate(words, HEADER_WORDS):
-            self.put(f"    km_t.put({number}, {name});")
-        self.put(f"    km_t.{'last' if last else 'emit'}({to}, {entry});")
+        self.depth += 1
+        self.message(to, list(enumerate(words, HEADER_WORDS)))
+        self.put(f"km_t.{'last' if last else 'emit'}({to}, {entry});")
+        self.depth -= 1
         self.put("}")
         if last:
             self.put("return;")
@@ -621,7 +635,7 @@ class ThreadLines(Lines):
             self.keep_state(node, state)
             self.put(f"km_t.later({number}, {self.own_index()});")
         else:
-            self.put_state(node, state)
+            self.put_state(node, state, "km_t.rank()")
             self.put(f"km_t.again({number});")
         self.put("return;")
         self.closed()
@@ -645,6 +659,25 @@ class ThreadLines(Lines):
             f"{cxx(word.result)} = {text};",
         ]
 
+    def comes_again(self, node):
+        """The way back to an ask for a thread that came by a go and finds no frame: it
+        goes round its core until an answer frees one. None: it has one, its state is
+        too long for a message, or a thread of the class waits, maybe for ever."""
+        came = any(
+            other.word is not None
+            and other.word.kind == "go"
+            and node in ways_on(other)
+            for other in self.f.nodes
+        )
+        state = self.f.kept(node, node.before)
+        if self.held or not came or self.program.waits:
+            return None
+        if self.places(state, HEADER_WORDS)[1] > MESSAGE_WORDS:
+            return None
+        number = self.entry(node, self.cuts)
+        self.enter(number, state)
+        return number
+
     def word_ask(self, node, word):
         """The question: here when the method is asked at this rank, else a message, and
         the thread waits in its frame."""
@@ -652,6 +685,7 @@ class ThreadLines(Lines):
             self, node.statement, word.name
         )
         state = self.f.kept(node, node.after - {word.result})
+        again = self.comes_again(node)
         number = self.entry(node, self.resumes)
         to = self.temporary()
         index = self.word(word.index, "an index")
@@ -676,11 +710,19 @@ class ThreadLines(Lines):
         else:
             self.put("{")
         self.depth += 1
+        if again is not None:
+            self.put("if (!km_t.room()) {")
+            self.depth += 1
+            self.put_state(node, self.f.kept(node, node.before), "km_t.rank()")
+            self.put(f"km_t.go(km_t.rank(), {again});")
+            self.put("return;")
+            self.closed()
         self.keep_state(node, state)
-        at = QUESTION_WORDS
+        places, at = [], QUESTION_WORDS
         for name, kind in given:
-            self.put(f"km_t.put({at}, {name});")
+            places.append((at, name))
             at += kind.bytes // 4
+        self.message(to, places)
         self.put(f"km_t.ask({to}, {question}, {number}, {self.own_index()});")
         self.put("return;")
         self.closed()

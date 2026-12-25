@@ -216,6 +216,25 @@ def test_more_threads_than_units_emit_and_go_on():
         assert (after[name] == np.arange(MANY)[::-1]).all()
 
 
+class Gathered(km.Program):
+    here: km.Home[km.u32, 2]
+    out: km.Home[km.u32, N * 9]
+
+    def twice(self, x: km.u32) -> km.u32:
+        return x * 2
+
+    @km.thread
+    def t(self, i: km.u32):
+        km.go(self.here[i % 2])
+        answer: km.u32 = km.ask(self.twice[i], i + 1)
+        km.emit(self.out[i], answer)
+
+
+def test_more_threads_than_frames_ask_where_they_went():
+    after = on_ranks(Gathered, "t", N * 9, ranks=5, frames=1)
+    assert (after["out"] == 2 * np.arange(1, N * 9 + 1)).all()
+
+
 class Placed(km.Program):
     table: km.Copies[km.Words[3], N]
     out: km.Home[km.u32, N]
