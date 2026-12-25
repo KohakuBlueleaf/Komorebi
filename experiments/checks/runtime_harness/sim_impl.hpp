@@ -93,7 +93,8 @@ namespace kmsim {
             std::deque<uint32_t> mbox[4][4];  // [from][to], thread ids 1 to 3
             std::deque<std::vector<float>> src;
             std::vector<float> dst[16];
-            int dst_state = 0;  // 0 free, 1 math, 2 committed, 3 pack
+            int dst_state = 0;           // 0 free, 1 math, 2 committed, 3 pack
+            uint32_t writes_landed = 0;  // the NoC's count of acknowledged writes
             uint32_t writer_sequence = 0;
             uint32_t reader_sequence = 0,
                      compute_sequence = 0;  // command each side works on
@@ -429,6 +430,9 @@ namespace kmsim {
                     q.from->atomics--;
                 } else {
                     std::memcpy(to, q.data, q.bytes);
+                    if (q.dst != kDram) {
+                        cores[q.dst].writes_landed++;
+                    }
                     q.from->writes--;
                     q.from->trid_writes[q.trid]--;
                 }

@@ -48,18 +48,18 @@ readers that do nothing else, the best of 1, 4 and 14 in flight.
 
 | Threads a rank | 4 KiB pages | 1 KiB | 64 B |
 |---|---|---|---|
-| 1 | 79.3 M a second, 325 GB/s | 88.4 M | 89.3 M |
-| 4 | 100.3 M, 411 GB/s | 221.7 M | 231.1 M |
-| 16 | 98.4 M, 403 GB/s | 343.3 M | 340.3 M |
-| 34 | 99.7 M, 408 GB/s | | |
-| 1, `fetch_now` | 80.4 M, 330 GB/s | | |
+| 1 | 87.0 M a second, 356 GB/s | 95.2 M | 92.2 M |
+| 4 | 101.2 M, 415 GB/s | 256.4 M | 257.5 M |
+| 16 | 99.0 M, 406 GB/s | 373.5 M | 382.6 M |
+| 34 | 99.6 M, 408 GB/s | | |
+| 1, `fetch_now` | 94.9 M, 389 GB/s | | |
 | readers alone | 104.3 M, 427 GB/s | 368.8 M | 513.9 M |
 
-So the loop reads 4 KiB pages at 94 to 96 % of what the DRAM gives random reads with 4
-threads a rank or more. The class form gives 79.9, 99.8, 96.3 and 96.8 M at 1, 4, 16 and
-34 threads. Small pages are slower than while messages came through DRAM alone (4 threads
-then read 270 M pages of 1 KiB and 283 M of 64 B); the reader's loop now also looks
-through the counts of 118 senders, which may be why.
+So the loop reads 4 KiB pages at 95 to 97 % of what the DRAM gives random reads with 4
+threads a rank or more. The class form gives 79.9, 100.3, 97.1 and 97.7 M at 1, 4, 16 and
+34 threads. Small pages are read a little slower than while messages came through DRAM alone:
+98.5 and 270 M pages of 1 KiB at 1 and 4 threads, 100.8 and 282.8 M of 64 B. At 16
+threads 1 KiB pages are now faster (344 M then) and 64 B pages as fast (383.6 M).
 
 | Case | Result |
 |---|---|

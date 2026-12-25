@@ -353,7 +353,15 @@ inline bool noc_cmd_bufs_mid_clear() {
 // overlays and multicasts (no scenario runs a link, loads an overlay or multicasts).
 #define NOC_MAX_TRANSACTION_ID 0xF
 #define NIU_MST_NONPOSTED_WR_REQ_SENT 0
-#define NOC_STATUS_READ_REG(noc, reg) 0u
+#define NIU_SLV_WR_ACK_SENT 1
+#define NOC_STATUS_READ_REG(noc, reg) kmsim_noc_status(noc, reg)
+
+// The writes that have landed in this core, counted on NoC 0; other counts are 0.
+inline uint32_t kmsim_noc_status(uint32_t noc, uint32_t reg) {
+    kmsim::point("NOC_STATUS_READ_REG");
+    return noc == 0 && reg == NIU_SLV_WR_ACK_SENT ? kmsim::noc_writes_landed() : 0;
+}
+
 #define NOC_UNICAST_ADDR_X(addr) 0u
 #define NOC_UNICAST_ADDR_Y(addr) 0u
 #ifndef MEM_MAP_END
