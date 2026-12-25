@@ -36,14 +36,10 @@ void kernel_main() {
             )) {
                 return;
             }
-            const uint32_t mask = km::program_line(control)[km::kSwitchMask];
-            UNPACK((setup_local_cb_read_write_interfaces<true, false, false>(
-                km::program_buffers(control), 0, mask
-            )));
-            PACK((setup_local_cb_read_write_interfaces<false, true, true>(
-                km::program_buffers(control), 0, mask
-            )));
-            km::fields_held &= ~mask;  // the buffers set up anew hold no fill
+            const km::Buffers mask = km::program_mask(control);
+            UNPACK((km::set_up_buffers<true, false, false>(km::program_buffers(control), mask)));
+            PACK((km::set_up_buffers<false, true, true>(km::program_buffers(control), mask)));
+            km::fields_held &= ~mask.low;  // the buffers set up anew hold no fill
         } else if (km::handler(command) - 1u >= KM_HANDLER_USER_MAX) {
             return;  // NOP: no program's
         }

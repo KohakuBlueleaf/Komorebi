@@ -17,10 +17,8 @@ void kernel_main() {
             )) {
                 return false;
             }
-            setup_local_cb_read_write_interfaces<true, true, false>(
-                km::program_buffers(control),
-                0,
-                km::program_line(control)[km::kSwitchMask]
+            km::set_up_buffers<true, true, false>(
+                km::program_buffers(control), km::program_mask(control)
             );
         } else if (km::handler(command) - 1u >= KM_HANDLER_USER_MAX) {
             return true;  // NOP: no program's

@@ -169,7 +169,7 @@ def pad_reserve(backend, placed, reserve):
     used = {b.index for p in [*placed.programs, *ahead] for b in p.buffers}
     used |= {cb[0] for cb in backend._runtime_cbs()}
     # the highest free index: a class made later takes the low ones first
-    backend.switch_pad = max(set(range(programs.SWITCH_BUFFERS)) - used)
+    backend.switch_pad = max(set(range(programs.OUTPUT_BUFFERS * 2)) - used)
     backend.switch_loaded = len(placed.programs)
     backend.added_own = set()  # the overlay numbers added classes' own overlays took
     # the entry command's code in the service overlay, for a class ahead with its own
@@ -528,9 +528,10 @@ def refused(run, program, island=False):
     if clash or high:
         named = ", ".join(map(programs.buffer_named, high))
         return (
-            f"{program.name}: buffer indices {clash or 'from 32'}: the runtime's own "
-            f"(in a switch run a program's buffers are 0 to 31, not {sorted(runtime)})"
-            + (f"; at 32 or above: {named}" if high else "")
+            f"{program.name}: buffer indices {clash or f'from {programs.SWITCH_BUFFERS}'}: the "
+            f"runtime's own (a switch run's programs take 0 to "
+            f"{programs.SWITCH_BUFFERS - 1}, not {sorted(runtime)})"
+            + (f"; above them: {named}" if high else "")
         )
     try:
         check_families(

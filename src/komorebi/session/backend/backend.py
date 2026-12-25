@@ -1110,13 +1110,12 @@ class _Backend:
         area[c["kOverlayCount"]] = c["kOverlaysMax"]
         line = c["kOverlaySwitch"] // 4
         area[line + c["kSwitchHolding"]] = c["kSwitchNone"]
-        area[line + c["kSwitchMask"]] = 0
+        area[line + c["kSwitchMask"]] = area[line + c["kSwitchMaskHigh"]] = 0
         if group.programs:
             program_field = group.programs[0]
             area[line + c["kSwitchHolding"]] = program_field
-            area[line + c["kSwitchMask"]] = sum(
-                1 << index for index in self.switch_layouts[program_field]
-            )
+            low, high = programs.buffer_masks(self.switch_layouts[program_field])
+            area[line + c["kSwitchMask"]], area[line + c["kSwitchMaskHigh"]] = low, high
 
     def _switch_records(self, placed, image, placed_rows, symbols):
         """Each program's record in DRAM (its table entries and buffers), and why a

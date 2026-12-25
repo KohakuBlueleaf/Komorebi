@@ -7,6 +7,7 @@
 #include "internal/circular_buffer_init.h"
 #include "../core/km_core.hpp"
 #include "../core/km_command.hpp"
+#include "km_overlay_buffers.hpp"
 #include "km_overlay_records.hpp"
 
 #if defined(TRISC_MATH)
@@ -260,6 +261,12 @@ namespace km {
         );
     }
 
+    // The buffers the last load gave this core.
+    inline Buffers program_mask(uint32_t control) {
+        volatile tt_l1_ptr uint32_t* line = program_line(control);
+        return {line[kSwitchMask], line[kSwitchMaskHigh]};
+    }
+
     // A follower's part of a load (`follower` 0 the writer, 1 to 3 compute): marks its
     // arrival, its earlier commands done, and parks until the reader's go.
     inline bool program_follow(
@@ -309,12 +316,12 @@ namespace km {
 
     // Whether each buffer in `mask` is where `buffers` puts it: the start's load of
     // the program the cores already hold checks the host's layout against the live one.
-    inline bool program_layout_live(const uint32_t tt_l1_ptr* buffers, uint32_t mask) {
-        for (uint32_t cb = 0; cb < 32; cb++) {
+    inline bool program_layout_live(const uint32_t tt_l1_ptr* buffers, Buffers mask) {
+        for (uint32_t cb = 0; cb < kCoreBuffers; cb++) {
             const LocalCBInterface& live = get_local_cb_interface(cb);
             const uint32_t* words = buffers + 4 * cb;
             if (
-                ((mask >> cb) & 1u) != 0 &&
+                mask.has(cb) &&
                 (live.fifo_size != words[1] || live.fifo_limit != words[0] + words[1])
             ) {
                 return false;
@@ -374,7 +381,10 @@ namespace km {
             }
         }
 #endif
-        const uint32_t mask = record[kRecordMask], both = mask | line[kSwitchMask];
+        const Buffers mask{record[kRecordMask], record[kRecordMaskHigh]};
+        const Buffers both{
+            mask.low | line[kSwitchMask], mask.high | line[kSwitchMaskHigh]
+        };
         if (code == kGaveNone && record[kRecordField] != field) {
             code = kGaveOverlay;
         }
@@ -388,9 +398,9 @@ namespace km {
             code = reader.poll_at(
                 kWhereProgramSwitch,
                 [&] {
-                    for (uint32_t cb = 0; cb < 32; cb++) {
+                    for (uint32_t cb = 0; cb < kCoreBuffers; cb++) {
                         if (
-                            ((both >> cb) & 1u) != 0 &&
+                            both.has(cb) &&
                             (
                                 (
                                     *get_cb_tiles_received_ptr(cb) ^
@@ -413,15 +423,13 @@ namespace km {
             );
             return false;
         }
-        for (uint32_t cb = 0; cb < 32; cb++) {
-            if (((both >> cb) & 1u) != 0) {
+        for (uint32_t cb = 0; cb < kCoreBuffers; cb++) {
+            if (both.has(cb)) {
                 *get_cb_tiles_received_ptr(cb) = 0;
                 *get_cb_tiles_acked_ptr(cb) = 0;
             }
         }
-        setup_local_cb_read_write_interfaces<true, true, false>(
-            program_buffers(control), 0, mask
-        );
+        set_up_buffers<true, true, false>(program_buffers(control), mask);
         const uint32_t held = line[kSwitchHolding];
         for (uint32_t part = 0; part < kOverlayParts; part++) {
             if (held != kSwitchNone) {
@@ -437,7 +445,8 @@ namespace km {
             entry[1] = record[kRecordTable + 2 * part + 1];
         }
         line[kSwitchHolding] = field;
-        line[kSwitchMask] = mask;
+        line[kSwitchMask] = mask.low;
+        line[kSwitchMaskHigh] = mask.high;
         volatile tt_l1_ptr uint32_t* epoch = overlay_epoch(control);
         *epoch = (*epoch + 1) &
             kOverlayEpochMask;  // the table changed: every check again
