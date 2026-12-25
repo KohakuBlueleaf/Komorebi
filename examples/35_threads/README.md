@@ -42,22 +42,22 @@ python path.py --group 1                 # the whole scene on every core
 
 ## Measured
 
-Card 0, 2026-12-25, 10000 threads of 43 steps, every run exact; the median of 5 runs of
+One card, 2026-12-25, 10000 threads of 43 steps, every run exact; the median of 5 runs of
 the `RUN` command, beside example 14's hand-written handlers on the same card
 (`message_handlers.py --threads 10000 --steps 43 --repeat 5`, `--count` two more
 than the ranks).
 
 | Ranks | handlers.py | example 14 | lookup.py |
 |---:|---:|---:|---:|
-| 1 | 16.82 ms | 208.19 ms | 21.81 ms |
-| 12 | 27.56 ms | 23.77 ms | 24.15 ms |
-| 118 | 3.61 ms | 3.09 ms | 3.20 ms |
+| 1 | 19.66 ms | 169.86 ms | 23.63 ms |
+| 12 | 19.71 ms | 20.38 ms | 16.95 ms |
+| 118 | 2.86 ms | 2.84 ms | 2.51 ms |
 
 The row of one rank is no merit of the form: example 14 sends each of its 860,000 steps
-as a message to its own core, about 0.24 us each, and a thread that goes to an index of
-its own core sends none. The thread takes about 16 % longer than example 14 because it
-also keeps its counts in L1 and checks its indices. At 12 ranks half of the messages find
-no free slot and go through DRAM, one in ten at 118
+as a message to its own core, about 0.2 us each, and a thread that goes to an index of
+its own core sends none. On more ranks the thread takes as long as example 14's handlers,
+though it also keeps its counts in L1 and checks its indices. At 12 ranks half of the
+messages find no free slot and go through DRAM, one in ten at 118
 ([which programs meet the queue](../../docs/reference/dynamic.md#how-a-message-travels)).
 
 `selfplay.py`: 8 games a core in all, 32 simulations a move, a position's worth four
@@ -86,20 +86,20 @@ them and 12 to 41 % beside 16.
 
 `ask.py` against [example 37](../37_message_batch), whose handlers are written by hand
 (`network.py --servers 1 4 16 --window 32`), on 118 cores: a network of 128 inputs, one
-hidden layer of 128 and 8 outputs, 32 questions out a core, the median of 3 runs. Every
+hidden layer of 128 and 8 outputs, 32 questions out a core; example 37's the median of 3
+runs. Every
 answer of `ask.py` is exact. Its question is 4 words, a bit an input, spread into a row
-where the network is; example 37 sends its 128 inputs as bfloat16, a body of 256 bytes
-that goes through DRAM.
+where the network is; example 37 sends its 128 inputs as bfloat16, a body of 256 bytes.
 
 | Cores with the network | ask.py, million questions a second | example 37 |
 |---:|---:|---:|
-| 1 | 1.47 | 1.09 |
-| 4 | 5.70 | 4.17 |
-| 16 | 20.43 | 13.42 |
+| 1 | 1.50 | 1.76 |
+| 4 | 5.87 | 6.51 |
+| 16 | 21.04 | 20.12 |
 
 `wide.py`: 128 inputs, three hidden layers of 512 with biases, 61 answers, weights in
-bfp8_b at HiFi2 (0.76 MB of matrices on a core), on 12 cores, asked by 106: 7.46 million
-questions a second, 31.3 together (the median of 3 runs). With weights whose sums need no rounding all 620,736
+bfp8_b at HiFi2 (0.76 MB of matrices on a core), on 12 cores, asked by 106: 7.66 million
+questions a second, 31.4 together. With weights whose sums need no rounding all 620,736
 answers are exact; with random ones the error against float64 is 1.3 % of the answers'
 root mean square, most of it bfp8_b's own rounding of the weights (at HiFi4 it is 1.1 %,
 and 5.83 million a second).
@@ -123,12 +123,12 @@ One card, 2026-12-25, 262,144 paths of 31.6 cells, the median of 3 runs of
 
 | Cores a copy | Cores | ms | million paths a second | million cells a second | cores busy |
 |---:|---:|---:|---:|---:|---:|
-| 1 | 118 | 20.8 | 12.61 | 398 | 98 % |
-| 2 | 118 | 29.5 | 8.88 | 280 | 77 % |
-| 4 | 116 | 36.0 | 7.29 | 230 | 72 % |
-| 8 | 112 | 44.7 | 5.87 | 185 | 71 % |
-| 16 | 112 | 60.1 | 4.36 | 138 | 68 % |
-| 118 | 118 | 267.2 | 0.98 | 31 | 17 % |
+| 1 | 118 | 20.2 | 12.98 | 410 | 98 % |
+| 2 | 118 | 27.1 | 9.66 | 305 | 78 % |
+| 4 | 116 | 33.1 | 7.92 | 250 | 71 % |
+| 8 | 112 | 39.6 | 6.61 | 209 | 70 % |
+| 16 | 112 | 51.4 | 5.10 | 161 | 66 % |
+| 118 | 118 | 220.3 | 1.19 | 38 | 17 % |
 
 **Right** is judged against the same algorithm in numpy with the same random words, in
 fp64. A ray that passes within rounding of an edge goes another way, so some paths end
@@ -143,7 +143,9 @@ elsewhere in any fp32 (by more than 1/256, a step of an 8-bit picture):
 The noise of the picture itself is 0.0933. One path a pixel gives the same film bit for
 bit on every number of cores and every `--group`, and on the host (`Paths.on_host`).
 
-Where a path's time goes, in us of a core (its wall time x cores / paths):
+Where a path's time goes, in us of a core (its wall time x cores / paths), by stamps taken
+before a message was written in the page it leaves from, when these runs took 20.8, 44.7
+and 267.2 ms:
 
 | Cores a copy | 1 | 8 | 118 |
 |---|---:|---:|---:|
@@ -155,7 +157,7 @@ Where a path's time goes, in us of a core (its wall time x cores / paths):
 
 The idle cores wait for one of each copy: every path begins in the eye's cell, and the
 core that holds it is busy 99 to 100 % of the run. Six cores more than whole groups make
-it worse (`--ranks 118`, 14 copies: 47.3 ms).
+it worse (`--ranks 118`, 14 copies: 47.3 ms beside 44.7).
 
 The thread's lines run on pack's CPU, by its own float instructions. It has none for a
 division and a square root: about 2.7 of the 8.7 us are what it takes to round those as

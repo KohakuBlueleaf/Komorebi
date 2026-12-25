@@ -39,22 +39,23 @@ handed over:
 
 | Questions in the batch | 1 | 2 | 4 | 8 | 16 | 32 |
 |---|---|---|---|---|---|---|
-| µs | 3.20 | 3.57 | 4.46 | 6.01 | 9.31 | 15.75 |
-| µs a question | 3.20 | 1.79 | 1.11 | 0.75 | 0.58 | 0.49 |
+| µs | 2.53 | 2.74 | 3.32 | 4.33 | 6.41 | 10.68 |
+| µs a question | 2.53 | 1.37 | 0.83 | 0.54 | 0.40 | 0.33 |
 
-About 2.8 µs is the tile work, the same for any count; each question adds 0.40 µs, its
+About 2.3 µs is the tile work, the same for any count; each question adds 0.26 µs, its
 256 bytes copied into the tile and its answer copied out.
 
 **The run**, questions a second (thousands) by the ranks that hold the network and the
-questions each asking rank has out:
+questions each asking rank has out, the median of 3 runs
+(`--servers 1 4 16 --window 1 8 32 --repeat 3`):
 
 | Ranks with the network | 1 out | 8 out | 32 out |
 |---|---|---|---|
-| 1 | 1,086 | 1,085 | 1,078 |
-| 4 | 3,540 | 4,172 | 4,082 |
-| 16 | 6,763 | 14,089 | 13,200 |
+| 1 | 1,778 | 1,775 | 1,761 |
+| 4 | 4,609 | 6,738 | 6,507 |
+| 16 | 6,761 | 19,956 | 20,121 |
 
-A rank with full batches answers 1.08 million a second, one batch in 30 µs, of which the
-evaluation is 15.6. The rest is the messages: a question brings its row as a body, which
-goes through DRAM ([how a message
+A rank with full batches answers 1.78 million a second, one batch in 18 µs, of which the
+evaluation is 10.7. The rest is the messages: a question brings its row as a body, from
+L1 to L1 ([how a message
 travels](../../docs/reference/dynamic.md#how-a-message-travels)).
