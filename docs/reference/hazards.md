@@ -194,11 +194,17 @@ of 10^6 forwards ended with reason 32 (`lost`).
 
 **The rule.** A program counts acknowledgements and never reads a returned value, as the
 runtime's ports and group completion do.
-A program that must read one knows a lost one by this: the atomic is acknowledged
-(`flushed(kFlushAtomics)`) and the value has not come. It then goes by the count itself, so
-that one core too many acts and none too few. The completion of an ordered program does so
-(`km::left_last`) and counts those it met in word 0 of the control block: about one in
-10^7 answers with calls packed on two cards (2026-12-26).
+
+**A returned value can also be wrong.** On a Blackhole p150a (2026-12-26), 120 cores that
+drew numbers from one counter got, about once in 50,000 draws, the right old value OR-ed
+with a constant such as `0xc0f84245`; the add itself was right. Every time it was the one
+missing number with that constant's bits added. The constant was the same for all cores,
+another one after a rebuild and for another place of the counter. It came with the counter
+in words 5, 7, 9, 11, 13, 15 and 21 to 31 (odd) of an array, and not in 6,392 commands with
+no use of the value. What the constant is, was not found; that it depends on the counter's
+place in L1 is measured. So no check of the value makes it safe: a program never acts on it.
+The completion of an ordered program adds one, waits until that has landed and reads the
+count itself (`km::left_last`).
 
 **The guard.** For a dynamic run, a switch: the tails live on counter tiles, the last
 cores of the run's group (`counters`, 2 by default, 1 to 4), which only answer. A lost

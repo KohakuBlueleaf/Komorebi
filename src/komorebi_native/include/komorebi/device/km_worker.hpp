@@ -347,7 +347,6 @@ namespace km {
             control(KM_CONTROL_LIVE)[kLvTraceCap] = trace_.base() ? arguments.trace_cap
                                                                   : 0;
             *control(KM_CONTROL_STOP) = 0;
-            control(KM_CONTROL_RESERVED)[0] = 0;
             for (uint32_t word = 1; word < 4; word++) {
                 control(KM_CONTROL_BOUND)[word] = 0;
             }

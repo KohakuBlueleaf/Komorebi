@@ -44,47 +44,22 @@ namespace km {
     }
 
 #if KM_ORDERED
-    // An ordered run: whether this core has to say that all `count` have left: each adds
-    // one at the first core and is told how many came before, so none waits.
+    // An ordered run: whether this core says that all have left: each adds one, then
+    // reads the count. The add's own answer can be wrong (hazards.md); two may say it.
     inline bool left_last(
         const Core& core, uint64_t counter, uint32_t count, bool& last
     ) {
-        constexpr uint32_t kNone = 0xFFFFFFFFu;
-        const uint32_t control = core.args().control;
-        volatile tt_l1_ptr uint32_t* before = out_slot(control, kOutHello);
-        before[0] = kNone;
-        invalidate_l1_cache();  // the store lands before the answer can
-        noc_fast_atomic_increment<noc_mode, true>(
-            noc_index,
-            write_at_cmd_buf,
-            counter,
-            NOC_UNICAST_WRITE_VC,
-            1,
-            31,
-            false,
-            false,
-            control + KM_CONTROL_OUT + 16 * kOutHello
-        );
-        atomic_return_reset(noc_index, write_at_cmd_buf);
+        volatile tt_l1_ptr uint32_t* got = out_slot(core.args().control, kOutHello);
+        noc_semaphore_inc(counter, 1);
         if (!core.flushed(kFlushAtomics, kStWriter)) {
             return false;
         }
-        const uint32_t from = wall();
-        while (before[0] == kNone && wall() - from < 1024) {
-            invalidate_l1_cache();
-        }
-        if (before[0] != kNone) {
-            last = before[0] == count - 1;
-            return true;
-        }
-        // The add has landed and its answer is lost (hazards.md): the count itself. All
-        // are in: the last may not know it either, and to say it twice does no harm.
-        noc_async_read(counter, control + KM_CONTROL_OUT + 16 * kOutHello, 16);
+        noc_async_read(counter, reinterpret_cast<uint32_t>(got), 16);
         if (!core.flushed(kFlushReads, kStWriter)) {
             return false;
         }
-        last = before[0] == count;
-        add_sat(core.control(KM_CONTROL_RESERVED), 1);
+        invalidate_l1_cache();
+        last = got[0] == count;
         return true;
     }
 #endif
