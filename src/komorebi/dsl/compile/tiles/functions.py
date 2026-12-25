@@ -1334,6 +1334,13 @@ def tile_unit(frame, node, function, formats, width=1, fields=(), tiles=None):
     return unit, cxx
 
 
+def only_relu(unit):
+    """Whether a traced tile function is max(x, 0) of its tile and nothing else."""
+    stored, *others = unit.ir.stores
+    value = stored.value
+    return not others and value.kind == "relu" and value.args[0].kind == "load"
+
+
 def timed_call(frame, call, timed):
     """A call's lines; `timed` (stamps): between two tensix_sync(), its span on
     the math CPU's wall clock to the stamps page."""

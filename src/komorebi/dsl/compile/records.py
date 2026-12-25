@@ -116,6 +116,7 @@ class Value:
     loop: dict | None = None  # broadcast: the range loop its blocks count
     waited: bool = False  # a written tile: mover B has waited for its page
     popped: bool = False  # a written tile: mover B has freed its page
+    clamped: bool = False  # sums whose relu the packer does as it packs them
     words: dict | None = None  # a message: its class's named words
     message: type | None = None  # a message, or a batch of them: its km.Message class
     width: int = 1  # a streamed row, or a tile function's result: its tiles
@@ -291,6 +292,8 @@ class Reports:
     zips: dict = field(default_factory=dict)
     tile_calls: list = field(default_factory=list)  # each call of a tile function
     held_calls: dict = field(default_factory=dict)  # (handler, line): fields held
+    # a relu the packer does, its place in tile_calls -> the field it is written to
+    packed_relus: dict = field(default_factory=dict)
     # Each product `acc += f(block, self.w)`: (handler, line, text, function, columns,
     # block tiles).
     products: list = field(default_factory=list)

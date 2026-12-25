@@ -3,6 +3,7 @@ constants, and the type of an expression of a thread's lines."""
 
 import ast
 import inspect
+import typing
 
 from komorebi.dsl.compile.expressions import OPERATORS
 from komorebi.dsl.front import front
@@ -16,6 +17,8 @@ from komorebi.dsl.threads.front import (
     Matrix,
     Object,
     Placed,
+    Scalar,
+    Several,
     ThreadMethod,
     Tiles,
     fields_of,
@@ -23,8 +26,9 @@ from komorebi.dsl.threads.front import (
 )
 from komorebi.errors import ProgramError
 
-MATH = {"sqrt": "sqrtf", "floor": "floorf", "exp": "expf", "log": "logf",
-        "sin": "sinf", "cos": "cosf"}  # fmt: skip
+MATH = {"sqrt": "km::root", "floor": "km::floor_of", "exp": "__builtin_expf",
+        "log": "__builtin_logf", "sin": "km::sine",
+        "cos": "km::cosine"}  # fmt: skip
 BITS = {"bit_count": "popcount", "bit_length": "bit_length"}  # a word's, in C++
 KINDS = {spelling("u32"): U32, spelling("fp32"): F32}  # km.u32(x), km.fp32(x)
 COMPARED = (ast.Compare, ast.BoolOp)
@@ -116,7 +120,12 @@ def element(owner, node):
 
 def returned(function):
     """The type a function's `->` annotation gives, or None."""
-    return type_of(inspect.get_annotations(function).get("return"))
+    annotation = inspect.get_annotations(function).get("return")
+    if typing.get_origin(annotation) is not tuple:
+        return type_of(annotation)
+    parts = tuple(type_of(part) for part in typing.get_args(annotation))
+    kept = parts and all(isinstance(part, Scalar | Array) for part in parts)
+    return Several(parts) if kept else None
 
 
 class Typing:
@@ -161,6 +170,9 @@ class Typing:
             base = self.of(node.value)
             if isinstance(base, Tiles):
                 return Tiles(1)
+            if isinstance(base, Several):
+                place = self.whole(node.slice)
+                return base.parts[place] if place in range(len(base.parts)) else None
             return base.element if isinstance(base, Array) else None
         if isinstance(node, ast.Attribute):
             return self.attribute(node)

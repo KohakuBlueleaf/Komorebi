@@ -9,7 +9,13 @@ from komorebi.dsl.compile import expressions, handler_buffers, scope, tile_looku
 from komorebi.dsl.compile.casts import batches
 from komorebi.dsl.compile.cxx import camel, pattern_uses, range_uses
 from komorebi.dsl.compile.dst import dst_tiles
-from komorebi.dsl.compile.dst.dst_code import DST_FULL, DST_HALF, pack, sums_room
+from komorebi.dsl.compile.dst.dst_code import (
+    DST_FULL,
+    DST_HALF,
+    on_chip,
+    pack,
+    sums_room,
+)
 from komorebi.dsl.compile.pages import field_fills, page_streams, page_words, ranges
 from komorebi.dsl.compile.source import (
     WAIT_DATA,
@@ -440,7 +446,7 @@ def write_field(frame, node, call, field_, first=0, columns=None):
     if tile_lookup.tile_function_of(frame, written) is not None and dst_sums_of(
         frame, written
     ):
-        return write_function_of_dst(frame, node, call, written)
+        return write_function_of_dst(frame, node, call, written, field_)
     if tile_lookup.tile_function_of(frame, written) is not None and steps.step_of_dst(
         frame, written
     ):
@@ -517,7 +523,8 @@ def write_field(frame, node, call, field_, first=0, columns=None):
         f"    cb_pop_front({buffer}, {buffer}Pages);\n"
         "}\n"
     )
-    text = f"{'' if first else freed}{pack(value.dst, buffer, value.width)}"
+    packed = pack(value.dst, buffer, value.width, value.clamped)
+    text = f"{'' if first else freed}{packed}"
     if field_ not in frame.windows:  # the field's last tiles
         text += f"\n{held} = km_ok;"
     compute = [Line(text, {"km_ok"})]
@@ -529,10 +536,11 @@ def write_field(frame, node, call, field_, first=0, columns=None):
     return [], compute
 
 
-def write_function_of_dst(frame, node, write_call, call):
+def write_function_of_dst(frame, node, write_call, call, field_=None):
     """`pages.write(f(acc))`, acc DST sums (a product's over K, added in the
     loop): f's body run on each of acc's DST tiles in place on the math CPU, then
-    acc written as `pages.write(acc)` writes it."""
+    acc written as `pages.write(acc)` writes it. A relu written to a field is the
+    packer's on Blackhole: the same bits, and DST is free sooner."""
     function = tile_lookup.tile_function_of(frame, call)
     name = dst_sums_of(frame, call)
     value = frame.scope[name]
@@ -550,6 +558,10 @@ def write_function_of_dst(frame, node, write_call, call):
         f"MATH((km_tile::{cxx}({value.dst + k})));" for k in range(value.width)
     )
     body = f"MATH((km_tile::{cxx}_init()));  // {function.name}'s setup\n{calls}"
+    if field_ is not None and functions.only_relu(unit):
+        value.clamped = True
+        frame.compiled.packed_relus[len(frame.compiled.tile_calls)] = field_
+        body = on_chip(True, body)
     frame.compiled.tile_calls.append(
         (frame.method.name, node.lineno, line_text(frame.where, node), function, cxx)
     )

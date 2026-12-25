@@ -34,6 +34,7 @@ from komorebi.dsl.threads.owner import Owner
 from komorebi.dsl.threads.report import report
 from komorebi.errors import L1BudgetError, MessagesGaveUp, ProgramError
 from komorebi.program import description
+from komorebi.program.several import IF_PRESENT, RVV
 
 # A program's own names, which no state takes.
 TAKEN = {"report", "run", "on_host", "busy", "batch", *dir(description.Program)}
@@ -42,6 +43,8 @@ TAKEN |= {
     for step in dis.get_instructions(description.Program.__init__)
     if step.opname == "STORE_ATTR"
 }
+# pack's CPU, which runs the threads, works out floats by its own instructions.
+FLOATS = {RVV: IF_PRESENT}
 COUNTERS = 2  # tiles that count messages, after the ranks
 
 
@@ -238,6 +241,7 @@ def threads_program(self, folder, given):
         kernels={"reader": reader, "compute": folder / "compute.cpp", "writer": writer},
         args=lambda core: ([], [], addresses),
         handlers=folder / "handlers.h",
+        compute=FLOATS,
     )
     program.starts = next(iter(self.methods))
     return program
@@ -248,7 +252,7 @@ def batch_program(self, folder, given):
     class whose handler runs the threads and answers their questions."""
     names = [f"given_{n}" for n in range(len(given))]
     cls = self.lowered.batch_class(description.Program, folder, names)
-    made.prepare(cls)
+    made.prepare(cls, FLOATS)
     _, batch = self.lowered.batch
     weights = {name: self.states[name].tensor for name in batch.weights}
     program = cls(

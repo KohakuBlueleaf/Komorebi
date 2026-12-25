@@ -1,9 +1,10 @@
 # A thread's lines in lanes
 
 What the two segments of [path.py](../../../examples/35_threads/path.py)'s thread cost on
-one core, run five ways: as threads are compiled today, with float arithmetic in
-software; with the float instructions the core has; in the vector registers of pack's
-CPU; and for 32 rays at once in the lanes of the vector unit.
+one core, run six ways: with float arithmetic in software, as threads were compiled when
+this was measured; with the float instructions the core has, and three makes of the
+divide and the root; in the vector registers of pack's CPU; and for 32 rays at once in
+the lanes of the vector unit.
 
 ```
 python experiments/core/thread_lanes/lanes.py
@@ -25,9 +26,10 @@ One card, 2026-12-25, 1,350 MHz, cycles for 32 rays, the median of 32 packets:
 
 | Way | Cell step | a ray | Scattering | a ray |
 |---|---:|---:|---:|---:|
-| software float (threads today) | 54,241 | 1,695 | 249,196 | 7,787 |
+| software float | 54,241 | 1,695 | 249,196 | 7,787 |
 | float instructions, the library's divide and root | 25,168 | 787 | 80,364 | 2,511 |
 | float instructions, Newton divide and root | 6,496 | 203 | 13,976 | 437 |
+| **float instructions, a thread's divide and root now: exact** | 10,048 | 314 | 24,966 | 780 |
 | pack's vector registers | 3,107 | 97 | | |
 | the vector unit's 32 lanes | 1,827 | 57 | 5,702 | 178 |
 
@@ -37,12 +39,16 @@ One card, 2026-12-25, 1,350 MHz, cycles for 32 rays, the median of 32 packets:
 | scattering: 22 in, 13 out; 5.6 tries a packet | 2,304 | 634 | 2,754 |
 
 No way gives another ball or another cell than numpy's fp32 or fp64 for any of the 1,024
-rays; the new ways are off by 2e-5 at most from both, and every random word is equal.
+rays. The distances are off by 7.9e-5 at most (1.6e-5 rms), the new ways by 1.9e-5, and
+every random word is equal.
 
 - **The core has float instructions**: add, subtract, multiply, compare and convert, but
-  no division and no square root. `enable_trisc2_rvv` makes the compiler use them.
-- **Its conversion to an integer rounds to nearest** whatever the instruction asks, so
-  `int(2.75)` in C++ is 3: code compiled so must correct it.
+  no division and no square root. `enable_trisc2_rvv` makes the compiler use them, and
+  threads are compiled so since ([pack_floats](../pack_floats/README.md) has what each
+  instruction gives, and the exact divide and root).
+- **Exact costs 111 cycles a cell step** over Newton's estimate, for three divisions and
+  a root. The scattering here divides each random word by 2^24; a thread's line does that
+  by a product.
 - **The lanes' cost is the copying**, about 100 cycles for a word of 32 rays into `Dst`
   and 214 back. Dividing by the way again costs less there than bringing in the distances
   to the walls: three words more in and out are 900 cycles, all of the step's work 206.

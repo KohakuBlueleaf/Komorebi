@@ -14,10 +14,18 @@ from komorebi.dsl.threads.front import (
     WORDS,
     Array,
     Object,
+    Several,
     Tiles,
+    parts_of,
     type_of,
 )
-from komorebi.dsl.threads.owner import Typing, element, km_name, self_name
+from komorebi.dsl.threads.owner import (
+    Typing,
+    element,
+    km_name,
+    returned,
+    self_name,
+)
 
 SIMPLE = (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.Expr)
 ASSIGNS = (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.For)
@@ -121,6 +129,12 @@ def changed(statement):
     return found
 
 
+def made(value):
+    """Whether an array expression makes a new one: a call, a call's value, a sum."""
+    called = isinstance(value, ast.Subscript) and isinstance(value.value, ast.Call)
+    return called or isinstance(value, ast.Call | ast.BinOp | ast.UnaryOp)
+
+
 def said_method(definition):
     """Whether the function takes self."""
     arguments = definition.args.args
@@ -160,6 +174,13 @@ def given(s):
                 for each, value in zip(target.elts, s.value.elts)
                 if isinstance(each, ast.Name)
             ]
+        elif isinstance(target, ast.Tuple):  # a call's values, one by one
+            for place, each in enumerate(target.elts):
+                part = ast.Subscript(s.value, ast.Constant(place), ast.Load())
+                if isinstance(each, ast.Name):
+                    found.append(
+                        (each.id, ast.fix_missing_locations(ast.copy_location(part, s)))
+                    )
     return found
 
 
@@ -358,16 +379,19 @@ class Function:
                     "write a loop, or a method of the class and call it",
                 )
         for target in s.targets if isinstance(s, ast.Assign) else []:
-            pairs = isinstance(target, ast.Tuple) and isinstance(value, ast.Tuple)
-            if isinstance(target, ast.Tuple | ast.List | ast.Starred) and not (
-                pairs
-                and len(target.elts) == len(value.elts)
-                and not any(isinstance(e, ast.Starred | ast.Tuple) for e in target.elts)
+            if not isinstance(target, ast.Tuple | ast.List | ast.Starred):
+                continue
+            elts = target.elts if isinstance(target, ast.Tuple) else [target]
+            pairs = isinstance(value, ast.Tuple) and len(value.elts) == len(elts)
+            called = isinstance(value, ast.Call) and word_of(value) is None
+            if not (pairs or (called and len(s.targets) == 1)) or any(
+                isinstance(each, ast.Starred | ast.Tuple | ast.List) for each in elts
             ):
                 self.refuse(
                     s,
                     "names on the left without a value each on the right",
-                    "write a, b = x, y, or a line a name",
+                    "write a, b = x, y, or a, b = f(x) of a function that returns "
+                    "both, or a line a name",
                 )
         word = word_of(value)
         if word is None:
@@ -494,6 +518,7 @@ class Function:
     def agreed(self, s, types, typing):
         """Refuses a name of two types, of two states' views, or a view in one line and
         a value in another."""
+        self.taken_apart(s, typing)
         for name, value in given(s):
             local = self.locals[name]
             if local.annotated:
@@ -530,6 +555,38 @@ class Function:
                     f"{name} is {local.type.name} at line {local.line} and "
                     f"{kind.name} here",
                     f"write {name}: km.{spelling('fp32')} = ... at line {local.line}",
+                )
+
+    def taken_apart(self, s, typing):
+        """Refuses a call's values under one name, or under more or fewer names."""
+        value = getattr(s, "value", None)
+        if not isinstance(value, ast.Call) or word_of(value) is not None:
+            return
+        kind, said = typing.of(value), ast.unparse(value)
+        for target in s.targets if isinstance(s, ast.Assign) else [s.target]:
+            if isinstance(target, ast.Tuple):
+                have, names_ = len(parts_of(kind)), len(target.elts)
+                if kind is None:
+                    self.refuse(
+                        s,
+                        f"{ast.unparse(value.func)} does not say what it returns",
+                        "write its type at its def: -> "
+                        f"tuple[{', '.join(['T'] * names_)}], a T for each value",
+                    )
+                if have != names_:
+                    self.refuse(
+                        s,
+                        f"{said} gives {have or 'one'} value{'s' * (have > 1)}, and "
+                        f"{names_} names take them",
+                        "give each value a name",
+                    )
+            elif isinstance(kind, Several):
+                names_ = ", ".join("abcdefgh"[: len(kind.parts)])
+                self.refuse(
+                    s,
+                    f"{ast.unparse(target)} would be the {len(kind.parts)} values of "
+                    f"{said} in one name",
+                    f"write {names_} = {said}",
                 )
 
     # one array, one object under two names
@@ -579,7 +636,7 @@ class Function:
             shared.update(dict.fromkeys(both, both))
             for each in both:
                 self.locals[each].copied |= local.copied | source.copied
-        elif many or not isinstance(value, ast.Call | ast.BinOp | ast.UnaryOp):
+        elif many or not made(value):
             self.refuse(
                 s,
                 f"{name} and {ast.unparse(value)} are one array in Python",
@@ -604,10 +661,13 @@ class Function:
                 self.read_only(s, local.home)
             return
         if name in self.taken() and isinstance(local.type, Array):
+            gives = returned(self.function)
+            parts = [getattr(gives, "name", "T"), local.type.name]
             self.refuse(
                 s,
                 f"{line} changes the caller's {name}",
-                "work on a copy, " + self.copy_of("mine", local.type, name)[6:],
+                f"work on a copy, mine = {local.type.name}({name}), and return it "
+                f"beside the value: -> tuple[{', '.join(parts)}], return value, mine",
             )
         others = sorted(shared.get(name, {name}) - {name})
         if local.copied:

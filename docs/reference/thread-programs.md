@@ -84,6 +84,21 @@ until i changes or the thread goes on. A read anywhere else is refused.
 
 A name takes the type its first line gives it, or the one written: `row: km.fp32 = ...`.
 
+A function returns one of these, or several together, a tuple of words, floats and
+arrays. It may not change an array it was given: it returns the changed copy beside its
+value.
+
+```python
+def draw(random: km.u32) -> tuple[km.u32, km.fp32]:
+    random ^= random << 13
+    random ^= random >> 17
+    random ^= random << 5
+    return random, (random >> 9) / 8388608.0
+
+
+random, x = draw(random)  # in a thread
+```
+
 **A thread's lines mean what they mean in Python, or are refused.** An element that is a
 word or a float is a value: `old = self.left[i]` reads it there, and `old` keeps it
 whatever happens to the place. An element that is an array or tiles is, taken by a name, a
@@ -272,6 +287,20 @@ the same word where Python runs the lines: the elements of `km.Words[n](...)`, t
 fields of an object made by `km.Held[T](...)` and `km.u32(x)` wrap, and so does what they
 are combined with, so no line needs a mask. An int Python makes itself, a literal or
 `range`'s, is Python's until it meets a word: `km.u32(0 - 1)` makes it one.
+
+**A float is fp32, and each operation gives what numpy's `np.float32` gives, bit for
+bit**: `+`, `-`, `*`, `/`, `//`, `%`, the comparisons, `min`, `max`, `abs`, `int`,
+`float`, `math.sqrt` and `math.floor`. `a * b + c` is rounded twice and `x / 3.0` is a
+quotient. Three things differ
+([measured](../../experiments/core/pack_floats/README.md)):
+
+- **Denormals, on Blackhole alone.** Its CPUs' `+`, `-` and `*` take a number under
+  2^-126 as a zero and give a zero for one. A Wormhole chip and the host keep them.
+- **`math.exp`, `log`, `sin` and `cos`** are the C library's fp32 functions: within one
+  unit of the last place for `exp` and `log`, 1.3 for `sin` and `cos`, 2.5 where the
+  angle is over 128. The host's library may give another last bit than the card's.
+- **`int(x)` of an infinity or a NaN** is 0, where Python raises. Of a number past
+  2^32, `int(x)` is its word mod 2^32.
 
 ## Pinned threads of tiles
 
