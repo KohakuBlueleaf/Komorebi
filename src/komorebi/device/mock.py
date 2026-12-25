@@ -18,6 +18,7 @@ from komorebi.errors import KomorebiError
 from komorebi.islands import local as island_local
 from komorebi.program import thread as thread_module
 from komorebi.program.addon import code as added_code
+from komorebi.program.description import Program
 from komorebi.session import state
 
 COMMAND = "prebuild"  # the command's and the call's one spelling: kmr prebuild
@@ -264,9 +265,13 @@ class Run:
     def addon(self, name, parts=None, *args, **kwargs):
         """run.addon: code's parts built against each island's loaded kernels and
         checked as the card's run builds them (refused alike), nothing written, so a
-        prebuild has them; a class builds nothing here. The host run no longer holds
-        what the card's would: its checks of later commands stop (Nothing)."""
+        prebuild has them; the host run no longer holds what the card's would: its
+        checks of later commands stop (Nothing). A class is added to the host run."""
         hosts = [part.host for part in self.parts] if self.parts else [self.host]
+        if isinstance(name, Program) and None not in hosts and not self.diverged:
+            for host, run in zip(hosts, self.parts or [self]):
+                host.stands_in = run  # answers the commands the add itself sends
+            return self.host.addon(name)
         for host in hosts if parts is not None else ():
             if getattr(getattr(host, "backend", None), "room", None) is not None:
                 added_code.prepared(host, name, parts, *_addon_options(args, kwargs))
@@ -466,6 +471,10 @@ class Run:
         if self.host is None:
             return NOTHING
         return self.host.chain(*args, **kwargs)
+
+    def command(self, *args, **kwargs):
+        """The host run's: a command's numbers and words, checked; none is sent."""
+        return NOTHING if self.host is None else self.host.command(*args, **kwargs)
 
     def submit_many(self, handler, firsts, *args, **kwargs):
         self._many_checked(handler, firsts, *args, **kwargs)

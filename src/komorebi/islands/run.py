@@ -635,6 +635,18 @@ class IslandRun(TreeCalls, RunCalls):
         self._next += 1
         return ticket
 
+    def command(self, what, group=None, args=()):
+        """Run.command over flat ranks: a tuple of each island's part (its flags say
+        so), in the order of the islands the group touches; nothing is sent."""
+        group = (0, self.graph.ranks) if group is None else tuple(group)
+        parts = []
+        for island, _first, _count in self.graph.split(group):
+            try:
+                parts.append(self.runs[island].command(what, group, args, part=True))
+            except KomorebiError as error:
+                raise self._error(error, island) from None
+        return tuple(parts)
+
     def addon(
         self,
         name,

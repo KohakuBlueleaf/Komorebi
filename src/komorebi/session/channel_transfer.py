@@ -64,7 +64,7 @@ class ChannelTransfer:
         size = -(-tensor.pages * page // 16) * 16
         offset = _first_fit([m.span for m in live], size, 0, region.data)
         words = _first_fit(
-            [m.word_span for m in live], count * stride, region.words, region.bytes
+            [m.word_span for m in live], count * stride, region.words, region.end
         )
         if offset is None or words is None:
             raise ChannelError(

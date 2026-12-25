@@ -728,7 +728,11 @@ For a tensor in L1 each core that holds a page moves it between its own L1 and t
 region in one write or read: no DRAM, no chunks. Every move uses tt-metal's PCIe-aware
 calls (set, the writes or reads, the flush, clear); then the core writes its sequence
 word (a fresh nonce, its bytes, its rank). The host copies out only after every word
-arrived. A transfer larger than the region's data goes in rounds, one transfer at a
+arrived. A caller that sends such commands itself keeps its own words and data apart from
+the session's with `session.keep_channel(own)`: the session's transfers then use the
+region's first `own` bytes alone, sequence words included, and `session.channel[own:]` is
+the caller's; the commands' region word stays the whole region. On islands it is each
+island's, of `session.island(i).channel`. A transfer larger than the region's data goes in rounds, one transfer at a
 time.
 
 | The session | A read (`read`, `read_chunks`) or a write (`write`, `tensor`) goes |
@@ -1304,7 +1308,9 @@ another built.
   part's island), so later commands are checked against them; a load's `depth`,
   `host_depth` and `event_depth` are refused as the card's dispatcher refuses them. Not
   checked on the mock: a command to an X280 thread (`cluster=`), a chain's submit (the
-  chain was checked when built), and every command after a mocked `run.addon`.
+  chain was checked when built), and every command after a mocked `run.addon` of code.
+  `run.addon(program)`, a class, is the session's own: its parts are built and checked, it
+  takes its program field and its record, and later commands are checked against it.
   `run.addon(name, parts)` builds its parts against each island's loaded kernels and
   checks them as the card's does (refused alike), writing nothing, so a prebuilt
   script's addons compile nothing on the card; each add has its own `built:` line (the

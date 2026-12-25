@@ -72,9 +72,11 @@ over the whole depth. The kernel keeps B over the busy slots:
   two steps under it and B has held for `KMD_BOUND_HOLD_TICKS` (20 us, `bound_lower`).
   Only free slots leave the cores' passes.
 - Both writes go to every core, through the panel windows that carry the lines
-  (`grid_store_bound`). Each window is posted and aims at one rectangle of cores, and a
-  fence follows the store. So at any one core, a line written after a B lands after
-  that B, the same order the lines keep among themselves.
+  (`grid_store_bound`). The windows take the broadcast channel that no kernel's multicast
+  takes (class 2, buddy 1; `NOC_MULTICAST_WRITE_VC` is buddy 0), so a line never holds the
+  channel a kernel's path reservation asks for. Each window is posted and aims at one
+  rectangle of cores, and a fence follows the store. So at any one core, a line written
+  after a B lands after that B, the same order the lines keep among themselves.
 - The reader reads B at the start of a pass. When the pass found a command to take, it
   reads B again (`Reader::bound_kept`) and takes nothing if B changed. A B raised during
   the pass may cover a line written before the pick's.

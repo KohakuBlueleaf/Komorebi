@@ -27,18 +27,24 @@ MAPS_LINE = re.compile(r"^([0-9a-f]+)-([0-9a-f]+) (\S+) \S+ \S+ \S+ *(.*)$")
 
 
 class Region(NamedTuple):
-    """A session's region: `bytes` from channel offset 0; data below `words`, the
-    sequence words from `words` on."""
+    """A session's region: `bytes` from channel offset 0, of which the session's own
+    transfers use the first `own` (0: all): data below `words`, the sequence words from
+    `words` to `end`."""
 
     bytes: int
+    own: int = 0
+
+    @property
+    def end(self):
+        return self.own or self.bytes
 
     @property
     def words(self):
-        return self.bytes - WORDS_BYTES
+        return self.end - WORDS_BYTES
 
     @property
     def data(self):
-        return self.bytes - WORDS_BYTES
+        return self.words
 
 
 def check_region(region):

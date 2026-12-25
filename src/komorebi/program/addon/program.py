@@ -813,19 +813,20 @@ def _own_entries(run, own):
         return 0.0
     backend, started = run.backend, time.perf_counter()
     entry = abi.headers()["KM_HANDLER_ENTRY"]
+    sender = getattr(run, "stands_in", run)  # a prebuild's: the mock run
     for number, name, images in own:
         made = SimpleNamespace(name=name, number=number)
         placed = added._place(run, made, [images])[0]
         words = added.entry_words(number, False, placed)
         part = run._flag_part if run.island_ranks != run._workers else 0
         handles = [  # the groups in flat ranks; an island's run sends its part only
-            run._queue_command(
+            sender._queue_command(
                 entry, (each.first + run.island_first, each.count), words, False, part
             )
             for each in backend.room.groups
         ]
         for handle in handles:
-            event = run.wait(handle, 30.0)
+            event = sender.wait(handle, 30.0)
             if event.kind != "done":
                 raise added.AddError(
                     f"{name}: the entry command of its own overlay {number} ended "

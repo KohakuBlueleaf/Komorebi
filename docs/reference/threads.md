@@ -445,6 +445,14 @@ kmx_load(job->a0 & 0xFF, first, count, kmx_time() + KMX_TICKS_PER_SECOND, &event
 kmx_command(&command, job->a0 & 0xFF, (job->a0 >> 8) & 0xFF, first, count);
 ```
 
+`run.command(what, group, args)` gives the whole of it: the command that
+`run.submit(handler, group, args)` would send, or with a program for `what`
+`run.load(program, group)`, checked as theirs, with nothing sent (`handler`, `program`,
+`group`, `flags`, `words`). A thread that is given the words of a load sends it with
+`kmx_submit` as any command, without `kmx_load`'s wait for a busy dispatcher: while a core
+of its group is busy it comes back rejected with reason 11. On islands `run.command` is a
+tuple, a command for each island the group touches.
+
 The dispatcher is unchanged: it takes any field below 64. On the card (the gate on
 cores 0 to 59, the added class on 60 to 119, 16 calls each waited for): the thread's
 `kmx_load` of the added class took 10.5 µs, a call 10.4 to 11.3 µs from submit to its
