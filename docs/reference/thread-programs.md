@@ -293,7 +293,10 @@ bit**: `+`, `-`, `*`, `/`, `//`, `%`, the comparisons, `min`, `max`, `abs`, `int
 `float`, `math.sqrt` and `math.floor`. The compiler rearranges no line: `a * b + c` is
 rounded twice and `x / 3.0` is a quotient. That has its price on Blackhole: a divide
 takes about 62 cycles, a square root 59 and a product 2, so where the last bit does not
-matter, write one reciprocal and products by it. Three things differ
+matter, write one reciprocal and products by it.
+[Path tracing](../../examples/35_threads/README.md#path-tracing) with the scene on every
+core takes 20.8 ms so, and took 14.6 ms with estimates that miss the last bit; exact, its
+film is the host's word for word. Three things differ
 ([measured](../../experiments/core/pack_floats/README.md)):
 
 - **Denormals, on Blackhole alone.** Its CPUs' `+`, `-` and `*` take a number under
