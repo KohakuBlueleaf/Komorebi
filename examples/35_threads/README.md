@@ -48,38 +48,38 @@ than the ranks).
 
 | Ranks | handlers.py | example 14 | lookup.py |
 |---:|---:|---:|---:|
-| 1 | 16.52 ms | 235.62 ms | 21.81 ms |
-| 12 | 26.89 ms | 23.36 ms | 23.56 ms |
-| 118 | 11.11 ms | 11.12 ms | 6.23 ms |
+| 1 | 16.53 ms | 206.19 ms | 21.81 ms |
+| 12 | 27.54 ms | 23.60 ms | 24.08 ms |
+| 118 | 3.60 ms | 3.07 ms | 3.17 ms |
 
 The row of one rank is no merit of the form: example 14 sends each of its 860,000 steps
-as a message to its own core, about 0.27 us each, and a thread that goes to an index of
+as a message to its own core, about 0.24 us each, and a thread that goes to an index of
 its own core sends none. At 12 ranks the cores' work is the limit, and the thread takes
-15 % longer because it also keeps its counts in L1 and checks its indices.
+17 % longer because it also keeps its counts in L1 and checks its indices.
 
 `selfplay.py`: 8 games a core in all, 32 simulations a move, a position's worth four
 random playouts at the core the game asks. The games end the same however many a core
-holds at once, and the first 64 as Python plays them.
+holds at once, and the first ones (`--check 4`) as Python plays them.
 
 | Games a core at once | 12 ranks, 96 games | cores busy | 118 ranks, 944 games | cores busy |
 |---:|---:|---:|---:|---:|
-| 1 | 63.3 ms | 47 % | 70.5 ms | 42 % |
-| 4 | 34.2 ms | 86 % | 36.5 ms | 80 % |
-| 8 | 30.9 ms | 94 % | 34.2 ms | 84 % |
+| 1 | 52.6 ms | 57 % | 64.2 ms | 46 % |
+| 4 | 33.2 ms | 89 % | 34.3 ms | 85 % |
+| 8 | 30.9 ms | 94 % | 32.6 ms | 88 % |
 
 With `--network`, a position's worth is a network's of two hidden layers of 128 (random
 weights) on the last cores, which take the questions that have arrived, up to 32, as one
-matrix. The games' answers are summed in their results, and the first 64 games equal
+matrix. The games' answers are summed in their results, and the first 4 games equal
 Python's with numpy for the network.
 
 | Games a core at once | 110 cores play 880 games, 8 hold the network | questions together | 102 play 816, 16 hold it | questions together |
 |---:|---:|---:|---:|---:|
-| 1 | 202.1 ms | 2.9 | 164.4 ms | 1.5 |
-| 4 | 99.3 ms | 10.7 | 66.3 ms | 5.0 |
-| 8 | 86.9 ms | 16.6 | 48.2 ms | 9.6 |
+| 1 | 101.9 ms | 4.7 | 87.6 ms | 2.3 |
+| 4 | 49.7 ms | 21.5 | 34.0 ms | 8.2 |
+| 8 | 42.8 ms | 30.6 | 25.7 ms | 16.2 |
 
-The network's cores are the limit, busy 92 to 98 % of the run; the players are busy 10 to
-45 %.
+The network's cores are busy 76 to 94 % of the run, the players 21 to 49 % beside 8 of
+them and 24 to 81 % beside 16.
 
 `ask.py` against [example 37](../37_message_batch), whose handlers are written by hand
 (`network.py --servers 1 4 16 --window 32`), on 118 cores: a network of 128 inputs, one
@@ -89,16 +89,16 @@ where the network is; example 37 sends its 128 inputs as bfloat16.
 
 | Cores with the network | ask.py, million questions a second | example 37 |
 |---:|---:|---:|
-| 1 | 0.71 | 0.78 |
-| 4 | 2.78 | 2.99 |
-| 16 | 10.26 | 10.14 |
+| 1 | 1.48 | 1.09 |
+| 4 | 5.77 | 4.17 |
+| 16 | 20.65 | 13.42 |
 
 `wide.py`: 128 inputs, three hidden layers of 512 with biases, 61 answers, weights in
-bfp8_b at HiFi2 (0.76 MB of matrices on a core), on 12 cores, asked by 106: 4.19 million
-questions a second, 30.6 together. With weights whose sums need no rounding all 620,736
+bfp8_b at HiFi2 (0.76 MB of matrices on a core), on 12 cores, asked by 106: 7.46 million
+questions a second, 31.3 together (the median of 3 runs). With weights whose sums need no rounding all 620,736
 answers are exact; with random ones the error against float64 is 1.3 % of the answers'
 root mean square, most of it bfp8_b's own rounding of the weights (at HiFi4 it is 1.1 %,
-and 3.56 million a second).
+and 5.83 million a second).
 
 ### Path tracing
 

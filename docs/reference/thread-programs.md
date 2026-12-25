@@ -251,8 +251,8 @@ A thread at a `wait` or an `ask` keeps its state in a **frame** of its core's L1
 held objects, which are never copied; its core goes on with other threads. A thread that
 waits, asks or holds an object starts when a frame is free; one that comes to a core by a
 `go` and waits there must find one, or the run ends saying so. More frames fill a core's
-time ([self-play](../../examples/35_threads/README.md#measured): 42 % busy with one game
-a core, 84 % with eight) and cost L1: every core sets aside `frames` times the largest
+time ([self-play](../../examples/35_threads/README.md#measured): 46 % busy with one game
+a core, 88 % with eight) and cost L1: every core sets aside `frames` times the largest
 frame, a held object's fields included, whether it runs such a thread or not. A held
 object may be as large as the L1 allows, about 1.2 MB with one frame and no other state
 (1,240 KiB runs, 1,300 KiB is refused).
