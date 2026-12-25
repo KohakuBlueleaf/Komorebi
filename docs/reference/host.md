@@ -497,7 +497,8 @@ whose session and tensors take the calls below with the same names and keywords
   on SIGTERM (a handler is installed if the process has none; it closes the runtime,
   then exits with status 143 through the `with` blocks). A clean-up that raises leaves
   the run loaded and the device open, so the next of these paths tries again; each try
-  has a timeout (5 s in the runtime). SIGKILL cannot be caught: after one, reset the card.
+  has a timeout (5 s in the runtime). SIGKILL cannot be caught: the next open ends what it left
+  running ([recovery](../guides/recovery.md#when-a-card-reset-is-still-the-only-way)).
   With `device=`, close the session before the device.
 - What an abort (an exception inside `with`, `session.close()` of a loaded run, the
   exit hooks) does: it writes the stop flag into every core and waits up to 2 s for

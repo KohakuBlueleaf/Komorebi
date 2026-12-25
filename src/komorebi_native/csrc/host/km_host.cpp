@@ -3,6 +3,7 @@
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/array.h>
+#include <nanobind/stl/map.h>
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/pair.h>
 #include <nanobind/stl/shared_ptr.h>
@@ -40,6 +41,7 @@
 #include <tt-metalium/buffer.hpp>
 #include <tt-metalium/buffer_distribution_spec.hpp>
 #include <tt-metalium/distributed.hpp>
+#include <tt-metalium/experimental/fabric/control_plane.hpp>
 #include <tt-metalium/experimental/fabric/fabric.hpp>
 #include <tt-metalium/experimental/fabric/fabric_edm_types.hpp>
 
@@ -52,6 +54,8 @@
 #include <tt-metalium/tensor_accessor_args.hpp>
 #include <tt-metalium/tt_metal.hpp>
 
+#include "fabric/fabric_builder_context.hpp"
+#include "fabric/fabric_context.hpp"
 #include "impl/allocator/allocator.hpp"
 #include "impl/buffers/circular_buffer.hpp"
 #include "impl/context/context_types.hpp"
@@ -72,6 +76,7 @@
 #include "x280/device/x280_runtime.hpp"
 #include "x280/device/x280_state.hpp"
 #include "x280_address_map.h"
+#include "x280_hart_protocol.h"
 #endif
 
 #include "komorebi/abi/km_abi.h"
@@ -878,6 +883,50 @@ namespace {
                 found == mmio.end() ? -1 : static_cast<int>(found->second),
                 static_cast<uint32_t>(cluster.get_bus_id(id))
             };
+        }
+
+        // What ends the link routers on the chip's Ethernet cores, as the runtime's
+        // own close does: (x, y, address, word) for each; none without a fabric.
+        std::vector<std::tuple<uint32_t, uint32_t, uint64_t, uint32_t>>
+        router_ends() const {
+            auto& context = tt::tt_metal::MetalContext::instance();
+            std::vector<std::tuple<uint32_t, uint32_t, uint64_t, uint32_t>> ends;
+            const auto off = tt::tt_fabric::FabricConfig::DISABLED;
+            if (context.get_fabric_config() == off) {
+                return ends;
+            }
+            const auto id = chip(mesh())->id();
+            const auto& cluster = context.get_cluster();
+            const auto& control = context.get_control_plane();
+            const auto
+                [
+                    address, signal
+                ] = (
+                    control.get_fabric_context()
+                                   .get_builder_context()
+                    .get_fabric_router_termination_address_and_signal()
+                );
+            const auto node = control.get_fabric_node_id_from_physical_chip_id(id);
+            for (
+                const auto& [channel, _] : control.get_active_fabric_eth_channels(node)
+            ) {
+                const auto logical = (
+                    cluster.get_soc_desc(id).get_eth_core_for_channel(
+                        channel, tt::CoordSystem::LOGICAL
+                    )
+                );
+                const auto core = cluster
+                                      .get_virtual_coordinate_from_logical_coordinates(
+                                          id, {logical.x, logical.y}, tt::CoreType::ETH
+                                      );
+                ends.emplace_back(
+                    static_cast<uint32_t>(core.x),
+                    static_cast<uint32_t>(core.y),
+                    address,
+                    static_cast<uint32_t>(signal)
+                );
+            }
+            return ends;
         }
 
         std::tuple<uint32_t, uint32_t> grid() const {
@@ -3459,6 +3508,24 @@ namespace {
         std::vector<Work> work_;  // every cluster in tile_ids() order; 0 unused here
     };
 
+    // The words by which a program left on an X280 is ended (komorebi.session.left):
+    // the addresses of core 0's records, then the hart protocol's values.
+    std::map<std::string, uint64_t> hart_words() {
+        const uint64_t control = X280_HART_CONTROL_ADDR(0);
+        const uint64_t state = X280_HART_STATE_ADDR(0);
+        return {
+            {"RUN", control + X280_HART_CONTROL_RUN_VALUE_OFFSET},
+            {"COMMAND", control + X280_HART_CONTROL_COMMAND_OFFSET},
+            {"RAN", state + X280_HART_STATE_RUN_VALUE_OFFSET},
+            {"PHASE", state + X280_HART_STATE_PHASE_OFFSET},
+            {"STOP", X280_HART_COMMAND_STOP},
+            {"RETURN_ACK", X280_HART_COMMAND_RETURN_ACK},
+            {"RUNNING", X280_HART_PHASE_RUNNING_ACTIVE_FW},
+            {"RETURNED", X280_HART_PHASE_RETURNED_TO_IDLE},
+            {"IDLE", X280_HART_PHASE_IDLE}
+        };
+    }
+
 #endif  // KM_HOST_X280
 }  // namespace
 
@@ -3480,6 +3547,7 @@ NB_MODULE(_km_host, m) {
         .def("arch", &Device::arch)
         .def("buffer_indices", &Device::buffer_indices)
         .def("driver_device", &Device::driver_device)
+        .def("router_ends", &Device::router_ends)
         .def("grid", &Device::grid)
         .def("worker_core", &Device::worker_core, nb::arg("x"), nb::arg("y"))
         .def("dram_core", &Device::dram_core, nb::arg("bank"))
@@ -3839,6 +3907,7 @@ NB_MODULE(_km_host, m) {
         .def("words", &TensixPort::words, nb::arg("offset"), nb::arg("count"));
 
 #if KM_HOST_X280
+    m.def("hart_words", &hart_words);
     nb::class_<Dispatch, km::HostRing>(m, "Dispatch")
         .def(
             "__init__",

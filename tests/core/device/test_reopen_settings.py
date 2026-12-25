@@ -63,6 +63,8 @@ def test_an_island_reopen_opens_the_same_cards_as_the_first(monkeypatch):
     opened.log, opened.kernel_bytes, opened.cards = (lambda line: None), 70656, [0, 1]
     opened.tree, opened.packet, opened.sessions, opened.links = None, 4096, (), ()
     opened.mesh, opened._open_fabric = Mesh(), fabric
+    opened._close_fabric = lambda: opened.mesh.close()
+    opened._arm_routers = lambda ids: None
     opened._visible, opened._columns = [3, 0, 1], (1, 2)
     opened.arch = "blackhole"
     resize = type("Resize", (), {"size": 93248, "why": "the kernels take 92,224 B"})

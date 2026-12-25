@@ -33,7 +33,7 @@ from komorebi.program.description import (
 )
 from komorebi.session import dispatch as dispatch_module
 from komorebi.session import kernels as kernel_module
-from komorebi.session import process, sizes, tensor_bytes
+from komorebi.session import left, process, sizes, tensor_bytes
 from komorebi.session import x280 as x280_module
 from komorebi.session.backend.backend import _Backend
 from komorebi.session.backend.card import Card
@@ -178,11 +178,7 @@ class LoadMixin:
                 f"({process._command(holder)}), whose dispatcher runs there: wait "
                 "until that process exits"
             )
-        return (
-            f"no live process holds card {card}: an earlier process left the "
-            "dispatcher running (killed, or ended with the X280 runtime open): "
-            + process.reset(card)
-        )
+        return left.left_running(card)
 
     def _dispatch_kind(self, module):
         """The session's dispatcher (dispatch.choose), fixed at its first load."""
@@ -193,6 +189,16 @@ class LoadMixin:
         return self._dispatcher
 
     def _open_dispatch(self, module):
+        """_dispatch_at_clock; an X280 that found the card reset-required is refused
+        with why and the reset (_not_idle)."""
+        try:
+            return self._dispatch_at_clock(module)
+        except RuntimeError as error:
+            if left.RESET_REQUIRED not in str(error):
+                raise
+            raise StartError(f"{self._not_idle()} (the runtime: {error})") from error
+
+    def _dispatch_at_clock(self, module):
         """The runtime's dispatch at the session's clock. A runtime that does not offer
         the default clock gets 1000, logged once; an asked-for clock is an error."""
         if self._dispatch_kind(module) == dispatch_module.TENSIX:
