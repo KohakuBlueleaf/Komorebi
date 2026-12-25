@@ -833,8 +833,8 @@ Fixed sizes of the runtime and limits of the card; a program is written to fit t
 - **Dynamic handlers**: one dynamic run at a time, and not the dynamic handlers of two
   programs in one run.
 - **What costs a card reset**: a core stuck inside a compute unit, a dispatcher whose
-  first core stopped, an X280 thread that never returns and polls nothing, a process
-  killed with SIGKILL ([recovery](docs/guides/recovery.md)).
+  first core stopped, an X280 thread that never returns and polls nothing
+  ([recovery](docs/guides/recovery.md)).
 - **One clock for the four X280 clusters**: 1,350 MHz by default; 1,000, 1,250, 1,350
   or 1,500 by `pll_mhz`.
 - **One card's grid**: up to 128 cores in at most two multicast panels; two cards run

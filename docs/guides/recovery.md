@@ -214,14 +214,13 @@ these are the wait's one-second slices running out, not an error (with tt-metal'
   past the core table, or an entry with no core, is stopped before it forms a NoC
   address from it under `KM_GUARD` (the default); its live where word reads
   `coreindex`.
-- **A process killed with SIGKILL.** Nothing can close the X280 runtime; the next load
-  on the card is refused with `km.StartError` ("X280 cluster 0 is not idle: no image can
-  start; no live process holds card N: an earlier process left the dispatcher running"),
-  with this reset. On two or more
-  cards the Ethernet routers are left running too: the next open of either card fails
-  after tt-metal's 20 s wait (`timed out waiting for active ethernet core`), and both
-  cards need `tt-smi -r`. A watcher's kill is a SIGKILL: end a two-card job with SIGINT
-  or its own deadline.
+- **A dispatcher left running that the next open cannot end.** A process killed with
+  SIGKILL, or ended with its session open, leaves its programs on the X280. On a
+  Blackhole the next open of the card ends them, when no live process holds it, and says
+  so in one line (`ended the X280 programs that a process gone without closing left
+  running`). If they do not stop, or on another architecture, the open is refused
+  ("no live process holds card N: an earlier process left the dispatcher running"), with
+  this reset. A mesh's link routers are ended by the driver as such a process dies.
 - **A dynamic run's waits.** The dispatcher gives no command of a dynamic run up; a
   core that gives up there ends the run with its reason (no card reset is needed, the
   next run starts on the loaded program).

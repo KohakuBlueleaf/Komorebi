@@ -2012,20 +2012,21 @@ count a give-up's time as the card's.
 ### A process that leaves the card half closed
 
 **The hazard.** The X280 runtime must be closed while the device is open. A process that
-ends with it open, or closes the device first, can leave the card needing a reset, and a
-process killed with SIGKILL cannot close anything.
+ends with it open leaves its programs running on the X280, and a process killed with
+SIGKILL cannot close anything; one that closes the device first can leave the card
+needing a reset.
 
-**The rule.** Close the session, never kill it with SIGKILL; with `device=`, close the
-session before the device. One process holds a card from its first open until it exits.
+**The rule.** Close the session; with `device=`, close the session before the device.
+One process holds a card from its first open until it exits.
 
 **The guard.** The session closes itself at the process's exit and on SIGTERM (it exits
 with status 143), and the exit paths try again if a clean-up raises. A second process that
 opens a card another holds gets `km.CardBusy` naming the holder, in place of an unbounded
 wait. A card whose driver heartbeat stands still, or whose sysfs entry or device node is
-missing, is refused at the open with `km.CardNotReady`, before tt-metal's open. After a
-SIGKILL the next load is refused with `km.StartError` saying that no live process holds
-the card and an earlier one left the dispatcher running, with the reset (it names the
-holder when a live process has the card); the card is reset.
+missing, is refused at the open with `km.CardNotReady`, before tt-metal's open. An open
+of a Blackhole that no live process holds first ends the X280 programs a process left
+running, and the driver ends a mesh's link routers as their process dies; where the
+programs cannot be ended, the refusal says so with the reset.
 
 Described in [Host API, `Session`](host.md#session) and
 [recovery](../guides/recovery.md#when-a-card-reset-is-still-the-only-way).
