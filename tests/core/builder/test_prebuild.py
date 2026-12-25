@@ -66,6 +66,20 @@ def test_the_command_takes_the_cards_and_the_script_s_own_arguments(monkeypatch)
     assert called[1][2:] == ([0], None, "wormhole_b0")
 
 
+def test_komorebi_installed_in_site_packages_writes_under_its_own_names(
+    monkeypatch, tmp_path
+):
+    package = tmp_path / "site-packages" / "komorebi"
+    monkeypatch.setattr(prebuild, "__file__", str(package / "builder" / "prebuild.py"))
+    monkeypatch.setattr(prebuild, "SESSIONS", [1])
+    write = "from pathlib import Path; Path(path).write_text('x')"
+    ours = compile(write, str(package / "program" / "overlay.py"), "exec")
+    with prebuild.writes_beside():
+        exec(ours, {"path": tmp_path / "listing"})
+        (tmp_path / "result").write_text("y")  # the script's own
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["listing", "result.prebuild"]
+
+
 def test_the_built_line_counts_elves_written_since_the_build(tmp_path):
     old, new = tmp_path / "old.elf", tmp_path / "new.elf"
     old.write_bytes(b"")
