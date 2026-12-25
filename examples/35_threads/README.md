@@ -87,9 +87,9 @@ them and 12 to 41 % beside 16.
 `ask.py` against [example 37](../37_message_batch), whose handlers are written by hand
 (`network.py --servers 1 4 16 --window 32`), on 118 cores: a network of 128 inputs, one
 hidden layer of 128 and 8 outputs, 32 questions out a core; example 37's the median of 3
-runs. Every
-answer of `ask.py` is exact. Its question is 4 words, a bit an input, spread into a row
-where the network is; example 37 sends its 128 inputs as bfloat16, a body of 256 bytes.
+runs. Every answer of `ask.py` is exact. Its question is 4 words, a bit an input, spread
+into a row where the network is; example 37 sends its 128 inputs as bfloat16, a body of
+256 bytes.
 
 | Cores with the network | ask.py, million questions a second | example 37 |
 |---:|---:|---:|
