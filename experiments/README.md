@@ -398,6 +398,8 @@ references and the runtime harness.
 - [stream_checks](checks/stream_checks/README.md): the reference streams of the micro-op
   simulator and a mutation run over its source. Every one of 104 mutants changes some
   saved answer.
+- [drawn_tiles](checks/drawn_tiles/README.md): drawn tile expressions, the card against
+  numpy, before a release.
 - [graph_checks](checks/graph_checks/README.md): the reference graphs of the graph executor
   and a comparison of its two implementations (Python and the plain-C engine built for
   the host) on random graphs and mutated uploads. No difference found.
