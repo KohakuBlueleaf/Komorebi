@@ -100,8 +100,7 @@ class HostProgram:
             rows.append(state.rows)
             if state.placement.cxx == "km::Table":
                 rows.append(np.tile(state.placement.table(), (self.ranks, 1)))
-        message = self.lowered.message_bytes() // 4
-        head = [self.ranks, self.live // self.ranks, message, self.seed]
+        head = [self.ranks, self.live // self.ranks, self.seed]
         parts = [np.array([*head, len(words), *words, len(rows)], np.uint32)]
         for each in rows:
             parts += [np.array([each.size], np.uint32), each.ravel()]

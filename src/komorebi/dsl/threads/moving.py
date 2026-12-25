@@ -481,8 +481,16 @@ class ThreadLines(Lines):
                 at += local.bytes // 4
         return places, at
 
-    def put_state(self, node, state):
-        """The lines that put a state in the message to send."""
+    def message(self, to, places):
+        """The lines that write a message to rank `to`: [(its word, C++ value)]."""
+        if places:
+            self.put(f"if (uint32_t* km_out = km_t.out({to})) {{")
+            for at, value in places:
+                self.put(f"    km::Threads::set(km_out, {at}, {value});")
+            self.put("}")
+
+    def put_state(self, node, state, to):
+        """The lines that put a state in the message to send to rank `to`."""
         places, words = self.places(state, HEADER_WORDS)
         self.program.carries(
             self,
@@ -491,8 +499,7 @@ class ThreadLines(Lines):
             "what is in use here",
             f"keep the large value in a km.{spelling('home')}",
         )
-        for at, name in places:
-            self.put(f"km_t.put({at}, {name});")
+        self.message(to, places)
 
     def enter(self, number, state):
         """The label a message's thread goes on at: its state taken back."""
@@ -561,7 +568,7 @@ class ThreadLines(Lines):
             f"if ({to} != km_t.rank()) {{",
         )
         self.depth += 1
-        self.put_state(node, state)
+        self.put_state(node, state, to)
         self.put(f"km_t.go({to}, {number});")
         self.put("return;")
         self.closed()
@@ -596,9 +603,10 @@ class ThreadLines(Lines):
         if last:
             self.put("    km_t.end();")
         self.put("} else {")
-        for number, name in enumerate(words, HEADER_WORDS):
-            self.put(f"    km_t.put({number}, {name});")
-        self.put(f"    km_t.{'last' if last else 'emit'}({to}, {entry});")
+        self.depth += 1
+        self.message(to, list(enumerate(words, HEADER_WORDS)))
+        self.put(f"km_t.{'last' if last else 'emit'}({to}, {entry});")
+        self.depth -= 1
         self.put("}")
         if last:
             self.put("return;")
@@ -621,7 +629,7 @@ class ThreadLines(Lines):
             self.keep_state(node, state)
             self.put(f"km_t.later({number}, {self.own_index()});")
         else:
-            self.put_state(node, state)
+            self.put_state(node, state, "km_t.rank()")
             self.put(f"km_t.again({number});")
         self.put("return;")
         self.closed()
@@ -677,10 +685,11 @@ class ThreadLines(Lines):
             self.put("{")
         self.depth += 1
         self.keep_state(node, state)
-        at = QUESTION_WORDS
+        places, at = [], QUESTION_WORDS
         for name, kind in given:
-            self.put(f"km_t.put({at}, {name});")
+            places.append((at, name))
             at += kind.bytes // 4
+        self.message(to, places)
         self.put(f"km_t.ask({to}, {question}, {number}, {self.own_index()});")
         self.put("return;")
         self.closed()
