@@ -514,7 +514,7 @@ def test_a_class_built_for_a_session_leaves_the_loads_rows():
         assert row in table
     most = f"{overlay.SERVICE_SLOT_MOST:,}"
     assert f"slots: service (reader), 1 x {most} B (at most)" in table
-    left = 950000 - overlay.SERVICE_SLOT_MOST  # the L1 left less the service's reserve
+    left = 949488 - overlay.SERVICE_SLOT_MOST  # the L1 left less the service's reserve
     with pytest.raises(ProgramError, match=f"its buffers take 999424 B, {left} B"):
         Unsolved(
             log=lambda line: None,

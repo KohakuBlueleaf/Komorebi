@@ -527,8 +527,9 @@ def refused(run, program, island=False):
     high = [b for b in program.buffers if b.index >= programs.SWITCH_BUFFERS]
     if clash or high:
         named = ", ".join(map(programs.buffer_named, high))
+        which = clash or f"from {programs.SWITCH_BUFFERS}"
         return (
-            f"{program.name}: buffer indices {clash or f'from {programs.SWITCH_BUFFERS}'}: the "
+            f"{program.name}: buffer indices {which}: the "
             f"runtime's own (a switch run's programs take 0 to "
             f"{programs.SWITCH_BUFFERS - 1}, not {sorted(runtime)})"
             + (f"; above them: {named}" if high else "")
