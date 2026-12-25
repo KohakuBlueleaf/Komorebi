@@ -1076,9 +1076,10 @@ Before tt-metal's open, `Session.open` and the open over several cards read each
 driver files (`/sys/class/tenstorrent/tenstorrent!N/` and `/dev/tenstorrent/N`, the
 same as `kmr doctor`): a card whose sysfs entry or device node is missing, or whose
 heartbeat (`tt_heartbeat`, about 10 counts a second on a live card) did not advance
-over 0.3 s, is refused with `km.CardNotReady` naming the card, what was read and the
-reset to take. A process checks a card once (0.3 s at its first open, one wait for all
-the cards of an open); a later open of it in that process does not wait again. The
+within 0.3 s, is refused with `km.CardNotReady` naming the card, what was read and the
+reset to take. A process checks a card once, at its first open, waiting until every
+card's heartbeat of that open has advanced (at most 0.1 s on live cards); a later open
+of it in that process does not wait again. The
 stand-in card of `kmr prebuild` (and a script's own mock cluster) is not checked: no
 card is opened there. The heartbeat is the card's management processor's; the check
 does not see the Tensix or Ethernet cores, nor link training, so a card it passes can

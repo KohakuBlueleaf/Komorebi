@@ -218,6 +218,7 @@ def index_of(tmp_path, included_text="int a;"):
     preprocessed = tmp_path / "src" / "part.ii"
     preprocessed.write_text('# 1 "part.h"\n# 1 "<built-in>"\nint a;\n')
     index = tmp_path / "built" / "key-reader.json"
+    (tmp_path / "part.elf").write_bytes(b"\x7fELF")
     overlay.keep(index, linked(), preprocessed, tmp_path / "part.elf")
     return index, header
 

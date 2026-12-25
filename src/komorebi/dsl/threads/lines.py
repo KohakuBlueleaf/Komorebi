@@ -13,7 +13,15 @@ import numpy as np
 from komorebi.dsl.compile.expressions import COMPARISONS, OPERATORS
 from komorebi.dsl.compile.source import line_text
 from komorebi.dsl.front.names import spelling
-from komorebi.dsl.threads.front import F32, U32, Array, Object, Tiles, fields_of
+from komorebi.dsl.threads.front import (
+    F32,
+    HALF,
+    U32,
+    Array,
+    Object,
+    Tiles,
+    fields_of,
+)
 from komorebi.dsl.threads.graph import Function
 from komorebi.dsl.threads.owner import (
     BITS,
@@ -98,10 +106,27 @@ class Unit:
         if me or function in self.owner.helpers.values():
             said = (me or self.owner).cls.__name__
         lines = FunctionLines(Function(self.owner, function, said, me), self)
+        self.lowered(function, lines, said, me)
+        self.under.remove(function)
+        return lines
+
+    def lowered(self, key, lines, said, me=None):
         lines.name = self.free_name(lines, said, me)
         lines.lower()
-        self.under.remove(function)
-        self.functions[function] = lines
+        self.functions[key] = lines
+
+    def row(self, function, caller, node):
+        """The Lines of a function that works out a matrix's row: its floats kept as
+        bfloat16 from the start where it only sets them (RowLines)."""
+        said = function.__module__.rpartition(".")[2]
+        graph = Function(self.owner, function, said, None)
+        made = row_made(graph)
+        if made is None:
+            return self.function(function, caller, node)
+        graph.locals[made].type = Array(HALF, graph.locals[made].type.count)
+        lines = RowLines(graph, self)
+        lines.made = made
+        self.lowered((function, HALF), lines, f"{said}_row")
         return lines
 
     def free_name(self, lines, said, me):
@@ -848,7 +873,7 @@ class FunctionLines(Lines):
 
     def lower(self):
         function = self.f.function
-        self.returns = returned(function)
+        self.returns = self.result()
         annotated = inspect.get_annotations(function).get("return")
         if annotated is not None and self.returns is None:
             self.refuse(
@@ -879,6 +904,9 @@ class FunctionLines(Lines):
                     "write a return after it",
                 )
         self.block(self.f.definition.body)
+
+    def result(self):
+        return returned(self.f.function)
 
     def return_(self, s):
         if s.value is None:
@@ -934,6 +962,47 @@ class FunctionLines(Lines):
             *self.body,
             "}",
         ]
+
+
+class RowLines(FunctionLines):
+    """A function whose floats, the array `made`, are a row of a bfloat16 matrix."""
+
+    def result(self):
+        return self.f.locals[self.made].type
+
+    def given(self, s, target, value, kind):
+        if isinstance(target, ast.Name) and target.id == self.made:
+            return f"{kind.cxx}{{}}"
+        if kind != HALF:
+            return super().given(s, target, value, kind)
+        found = self.value(value)
+        word = found.kind == U32 and found.number is None
+        return (
+            f"km::half({self.fit(found, U32 if word else F32, s, ast.unparse(target))})"
+        )
+
+
+def row_made(f):
+    """The name of the zeros `f` makes, sets one by one and returns, if it does no more
+    with them; else None."""
+    ends = [n.value for n in ast.walk(f.definition) if isinstance(n, ast.Return)]
+    names = {end.id if isinstance(end, ast.Name) else None for end in ends}
+    name = names.pop() if len(names) == 1 else None
+    kind = f.locals[name].type if name in f.locals else None
+    given = [argument.arg for argument in f.arguments()]
+    if not isinstance(kind, Array) or kind.element != F32 or name in given:
+        return None
+    plain = {id(end) for end in ends}
+    for s in ast.walk(f.definition):
+        if not isinstance(s, ast.Assign) or len(s.targets) != 1:
+            continue
+        target = s.targets[0]
+        if isinstance(target, ast.Subscript):
+            plain.add(id(target.value))
+        elif isinstance(s.value, ast.Call) and not s.value.args:  # km.Floats[n]()
+            plain.add(id(target))
+    uses = [n for n in ast.walk(f.definition) if isinstance(n, ast.Name)]
+    return name if all(id(n) in plain for n in uses if n.id == name) else None
 
 
 def float_text(number):

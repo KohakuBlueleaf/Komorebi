@@ -55,6 +55,8 @@ SERVICE_SLOT_MOST = 10240
 ISLAND_SERVICE_SLOT_MOST = 45056
 LINK_BASE = 0x100000  # the first of the two links; the second is one line above
 LINK_LENGTH = 1 << 20
+# the programs a part's build runs, beside its compiler (toolchain)
+TOOLS = ("g++", "as", "ld", "ar", "nm", "gcc-nm", "objcopy", "objdump", "readelf")
 # How a part's link binds a function its object and the persistent kernel both define
 # (link_symbols); part of its folder's key, so that a link made before is made again.
 OWN_FUNCTIONS = "the part's functions its own, the kernel's of those names made local"
@@ -181,7 +183,29 @@ def writer_cold(recipes):
     """Whether the writer of `recipes` ({target: Recipe}) runs its after-the-work paths
     from the service overlay's writer part (KM_WRITER_COLD: it holds COLD_ENTRY)."""
     recipe = recipes.get("ncrisc")
-    return recipe is not None and COLD_ENTRY in elf_symbols(recipe, recipe.elf)
+    return recipe is not None and defines_symbol(recipe.elf, COLD_ENTRY)
+
+
+def defines_symbol(elf, name):
+    """Whether a 32-bit ELF's symbol table defines `name`."""
+    return any(found == name for found, _, _ in symbol_table(elf))
+
+
+def symbol_table(elf):
+    """(name, value, whether local) of each symbol a 32-bit ELF's symbol table
+    defines, read here: what every load asks of its kernels takes no program."""
+    data = Path(elf).read_bytes()
+    (table,) = np.frombuffer(data, "<u4", 1, 0x20)
+    count = int(np.frombuffer(data, "<u2", 1, 0x30)[0])
+    sections = np.frombuffer(data, "<u4", 10 * count, int(table)).reshape(count, 10)
+    for section in sections[sections[:, 1] == 2]:  # SHT_SYMTAB
+        offset, size, link = (int(section[i]) for i in (4, 5, 6))
+        symbols = np.frombuffer(data, "<u4", size // 4, offset).reshape(-1, 4)
+        names = int(sections[link][4])
+        for name, value, _, info in symbols[symbols[:, 3] >> 16 != 0].tolist():
+            start = names + name
+            found = data[start : data.index(0, start)].decode()
+            yield found, value, info >> 4 & 15 == 0
 
 
 def overlays_from_header(path):
@@ -646,6 +670,14 @@ def memory_words(memory):
     return tuple(f"-Wl,--wrap={name}" for name in names), (str(library),)
 
 
+def memory_source():
+    """part_memory.cpp, the source of a part's own memcpy and memset."""
+    include = _env.include_directory()
+    if include is None:
+        raise FileNotFoundError("the native kernels are not beside the package")
+    return include.parent / "kernels" / "program" / "part_memory.cpp"
+
+
 def part_memory(recipe, cache):
     """(names, archive) of the part's own copies of the MEMORY functions the
     persistent kernel defines (a member each, linked only when called), built once
@@ -654,11 +686,8 @@ def part_memory(recipe, cache):
     names = tuple(name for name in MEMORY if name in defined)
     if not names:
         return None
-    include = _env.include_directory()
-    if include is None:
-        raise FileNotFoundError("the native kernels are not beside the package")
-    source = include.parent / "kernels" / "program" / "part_memory.cpp"
-    digest = hashlib.sha256(repr(recipe).encode() + source.read_bytes())
+    source = memory_source()
+    digest = hashlib.sha256(repr((recipe, builder_key(recipe))).encode())
     work = Path(cache) / f"memory-{digest.hexdigest()[:16]}"
     library = work / "libkm_part_memory.a"
     if library.is_file():
@@ -792,13 +821,19 @@ def check_ring(name, part, recipe, defines):
         )
 
 
-def build_part(
-    recipe, overlay, kernel, part, cache, slot_bytes=None, index=None, more=None
-):
+def build_part(recipe, overlay, kernel, part, cache, slot_bytes=None):
+    """One part of `overlay`, found built or built and checked: its first link's
+    Linked."""
+    linked, _, hit = build_part_cached(recipe, overlay, kernel, part, cache, slot_bytes)
+    PARTS_BUILT["found"] += hit
+    return linked
+
+
+def compile_part(recipe, overlay, kernel, part, cache, slot_bytes, index, more=None):
     """Builds and checks one part: compiled with the runtime's commands, position-
-    independent, linked at two bases; kept under `cache` by a hash of its preprocessed
-    source, the recipe and the persistent ELF. Returns the first link's Linked;
-    `index`: a file where its Linked and the files it includes are kept (built())."""
+    independent, linked at two bases, its files under `cache` by a hash of its
+    preprocessed source, the recipe, the builder and the persistent ELF. Returns the
+    first link's Linked, kept with the files it includes in `index` (built())."""
     stem = f"{re.sub(r'[^\w.-]', '_', overlay.name)}-{part}"
     scratch = Path(cache) / "sources"
     scratch.mkdir(parents=True, exist_ok=True)
@@ -806,7 +841,7 @@ def build_part(
     defines = {**defines, **(more or {})}
     check_ring(overlay.name, part, recipe, defines)
     recipe_key = hashlib.sha256(
-        repr((recipe, defines, compile_args)).encode()
+        repr((recipe, defines, compile_args, builder_key(recipe))).encode()
     ).hexdigest()[:16]
     wrapper = scratch / f"{stem}-{recipe_key}.cpp"
     source = Path(overlay.sources[kernel]).resolve()
@@ -864,15 +899,14 @@ def build_part(
     persistent = persistent_facts(recipe, links[0].constants)
     again = mop_defines(part, links[0], persistent)
     if again and more is None:
-        return build_part(
+        return compile_part(
             recipe, overlay, kernel, part, cache, slot_bytes, index, again
         )
     resets = (MOP_STATUS,) if more else ()
     check(overlay.name, part, *links, persistent, slot_bytes, resets)
     elf = work / f"part-{LINK_BASE:x}.elf"
     first = replace(links[0], elf=str(elf), kernel=str(recipe.elf))
-    if index is not None:
-        keep(index, first, preprocessed, elf)
+    keep(index, first, preprocessed, elf)
     return first
 
 
@@ -885,12 +919,45 @@ def included(preprocessed):
 
 
 def file_digest(path):
+    """The sha256 of a file, hashed once a process while its size and time stay (the
+    parts of a load include the same headers)."""
+    found = os.stat(path)
+    return _digest(str(path), found.st_size, found.st_mtime_ns, found.st_ctime_ns)
+
+
+@functools.cache
+def _digest(path, *stamp):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+@functools.cache
+def toolchain(compiler):
+    """(path, size, time) of each program a part's build runs: `compiler` (a g++), the
+    binutils beside it and the compiler's own passes (libexec/gcc)."""
+    path = Path(compiler)
+    prefix = path.name[: -len("g++")]
+    found = []
+    for one in [
+        *(path.parent / f"{prefix}{name}" for name in TOOLS),
+        *sorted((path.parent.parent / "libexec" / "gcc").rglob("*")),
+    ]:
+        if one.is_file():
+            stat = one.stat()
+            found.append((str(one), stat.st_size, stat.st_mtime_ns))
+    return tuple(found)
+
+
+def builder_key(recipe):
+    """What a part is built by, besides its own sources and its kernel: the builder's
+    and the checks' code, part_memory.cpp and the programs run."""
+    return checks_key(), file_digest(memory_source()), toolchain(recipe.compiler[0])
 
 
 def built_key(recipe, overlay, kernel):
     """The key of a part in the cache of built parts: its source file, its defines and
-    compile arguments, the recipe, the persistent kernel's ELF and the link script."""
+    compile arguments, the recipe, the persistent kernel's ELF, the link script and
+    the builder (builder_key)."""
+    # not seen: a new header earlier on the include path than one a part includes
     defines, compile_args = part_defines(overlay, kernel)
     digest = hashlib.sha256(
         repr(
@@ -900,7 +967,7 @@ def built_key(recipe, overlay, kernel):
                 defines,
                 compile_args,
                 SCRIPT + recipe.provided(),
-                checks_key(),
+                builder_key(recipe),
             )
         ).encode()
     )
@@ -915,9 +982,10 @@ def checks_key():
     return _env.code_key("program/overlay.py", "program/checks/instructions.py")
 
 
-def keep(index, linked, preprocessed, elf):
-    """Writes a built part's index: its Linked, its ELF, every file it includes with
-    its digest."""
+def keep(index, linked, preprocessed, elf, *more):
+    """Writes a built part's index: its Linked, its ELF, every file its preprocessed
+    sources (`preprocessed`, and `more` of a part of several units) include, with its
+    digest."""
     record = {
         "linked": {
             "base": linked.base,
@@ -931,7 +999,11 @@ def keep(index, linked, preprocessed, elf):
             "kernel": linked.kernel,
         },
         "elf": str(elf),
-        "files": {path: file_digest(path) for path in included(preprocessed)},
+        "files": {
+            path: file_digest(path)
+            for one in (preprocessed, *more)
+            for path in included(one)
+        },
     }
     index.parent.mkdir(parents=True, exist_ok=True)
     temporary = index.with_name(f".{index.name}-{os.getpid()}")
@@ -940,11 +1012,13 @@ def keep(index, linked, preprocessed, elf):
 
 
 def built(index):
-    """(Linked, ELF) of a part's index whose included files are unchanged, else None:
-    nothing is compiled, linked or read with the toolchain."""
+    """(Linked, ELF) of a part's index whose ELF is there and whose included files are
+    unchanged, else None: nothing is compiled, linked or read with the toolchain."""
     if not index.is_file():
         return None
     record = json.loads(index.read_text())
+    if not Path(record["elf"]).is_file():
+        return None
     for path, digest in record["files"].items():
         if not Path(path).is_file() or file_digest(path) != digest:
             return None
@@ -965,22 +1039,38 @@ def built(index):
 
 
 def build_part_cached(recipe, overlay, kernel, part, cache, slot_bytes=None):
-    """build_part behind the cache of built parts (`cache`/built): a part whose key
-    and included files are unchanged is not built again. (Linked, ELF, whether it was
-    in the cache); a part larger than `slot_bytes` is refused either way."""
+    """compile_part behind the cache of built parts: (Linked, ELF, whether it was in
+    the cache)."""
     check_ring(overlay.name, part, recipe, part_defines(overlay, kernel)[0])
-    index = Path(cache) / "built" / f"{built_key(recipe, overlay, kernel)}-{part}.json"
+    return kept_part(
+        cache,
+        built_key(recipe, overlay, kernel),
+        overlay.name,
+        part,
+        slot_bytes,
+        lambda index: compile_part(
+            recipe, overlay, kernel, part, cache, slot_bytes, index
+        ),
+    )
+
+
+def kept_part(cache, key, name, part, slot_bytes, make):
+    """(Linked, ELF, whether it was found) of the part kept under `key` (`cache`/built):
+    one whose key and included files are unchanged is not built again, else
+    make(its index) builds and keeps it. A part larger than `slot_bytes` is refused
+    either way."""
+    index = Path(cache) / "built" / f"{key}-{part}.json"
     found = built(index)
-    if found is not None:
-        linked, elf = found
-        if slot_bytes is not None and linked.extent > slot_bytes:
-            raise OverlayError(
-                f"overlay {overlay.name}, {part} part: {linked.extent} bytes (code, "
-                f"data and .bss) do not fit its slot of {slot_bytes} bytes"
-            )
-        return linked, elf, True
-    linked = build_part(recipe, overlay, kernel, part, cache, slot_bytes, index)
-    return linked, built(index)[1], False
+    if found is None:
+        linked = make(index)
+        return linked, Path(linked.elf), False
+    linked, elf = found
+    if slot_bytes is not None and linked.extent > slot_bytes:
+        raise OverlayError(
+            f"overlay {name}, {part} part: {linked.extent} bytes (code, data and "
+            f".bss) do not fit its slot of {slot_bytes} bytes"
+        )
+    return linked, elf, True
 
 
 @dataclass(frozen=True)

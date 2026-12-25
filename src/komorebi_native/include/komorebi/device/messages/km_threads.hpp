@@ -21,7 +21,7 @@ namespace km {
     // km.Words[N], km.Floats[N].
     template <typename T, uint32_t N>
     struct Values {
-        T at[N];
+        alignas(4) T at[N];
 
         T& operator[](uint32_t index) {
             return at[index];
@@ -203,12 +203,16 @@ namespace km {
         T* base;
         Place rule;
 
-        // The rank with index `index`, of the copy rank `me` is among (or the last).
+        // The rank with index `index`, of the copy rank `me` is among; the ranks after
+        // the last copy take one each.
         uint32_t owner(uint32_t index, uint32_t me) const {
             if (Copies == 1) {
                 return rule.owner(index);
             }
-            return least(me / Group, Copies - 1) * Group + rule.owner(index);
+            const uint32_t copy = (
+                me < Copies * Group ? me / Group : me - Copies * Group
+            );
+            return copy * Group + rule.owner(index);
         }
 
         T& operator()(uint32_t index) const {
@@ -264,11 +268,12 @@ namespace km {
     constexpr uint32_t kThreadsEnded = 0;    // threads that ended on this rank
     constexpr uint32_t kThreadsLeft = 1;     // threads of this rank that never started
     constexpr uint32_t kThreadsUnread = 2;   // values sent to threads that never waited
-    constexpr uint32_t kThreadsBusy = 3;     // cycles pack's CPU worked on threads
-    constexpr uint32_t kThreadsCycles = 4;   // cycles of its run, begin to end
-    constexpr uint32_t kThreadsBatches = 5;  // batches of questions this rank answered
-    constexpr uint32_t kThreadsQuestions = 6;  // the questions in them
-    constexpr uint32_t kThreadsStatusWords = 8;
+    constexpr uint32_t kThreadsBatches = 3;  // batches of questions this rank answered
+    constexpr uint32_t kThreadsQuestions = 4;  // the questions in them
+    // Two words each, the low one first: a run may last longer than 2^32 cycles, 3 s.
+    constexpr uint32_t kThreadsBusy = 6;    // cycles pack's CPU worked on threads
+    constexpr uint32_t kThreadsCycles = 8;  // cycles of its run, begin to end
+    constexpr uint32_t kThreadsStatusWords = 12;
 
     // A frame: a thread that waits on a core. Its head, the value it waited for, its
     // state, its held objects.
@@ -341,6 +346,7 @@ namespace km {
             for (uint32_t word = 0; word < kThreadsStatusWords; word++) {
                 memory_.status[word] = 0;
             }
+            count(kThreadsCycles, 0 - wall64());
             for (uint32_t number = 0; number < layout_.frames; number++) {
                 frame(number)[kFrameState] = kFrameFree;
             }
@@ -665,18 +671,30 @@ namespace km {
             messages_.forward(units != 0 ? owner : after(), out_, layout_.token);
         }
 
-        void close(uint32_t busy, uint32_t cycles) {
+        // Pack's CPU has worked since `started`.
+        void worked(uint32_t started) {
+            count(kThreadsBusy, wall() - started);
+        }
+
+        void close() {
+            count(kThreadsCycles, wall64());
             for (const Starts& starts : starts_) {
                 memory_.status[kThreadsLeft] += starts.next < starts.count;
             }
             for (uint32_t n = 0; n < boxed_; n++) {
                 memory_.status[kThreadsUnread] += slot_at(n)[kBoxKind] == kBoxValue;
             }
-            memory_.status[kThreadsBusy] = busy;
-            memory_.status[kThreadsCycles] = cycles;
         }
 
     private:
+        // `cycles` more in the two status words from `word` on.
+        void count(uint32_t word, uint64_t cycles) {
+            uint32_t* at = memory_.status + word;
+            cycles += static_cast<uint64_t>(at[1]) << 32 | at[0];
+            at[0] = static_cast<uint32_t>(cycles);
+            at[1] = static_cast<uint32_t>(cycles >> 32);
+        }
+
         struct Starts {
             uint32_t next = 0, count = 0;
             bool framed = false;
@@ -905,11 +923,11 @@ namespace km {
         }
 
         void batch_end() {
-            busy_ += wall() - batch_began_;
+            threads_.worked(batch_began_);
         }
 
         void close() {
-            threads_.close(busy_, wall() - began_);
+            threads_.close();
         }
 
     private:
@@ -933,13 +951,13 @@ namespace km {
                     kWhereMessagesFault, thread_fault.site, thread_fault.seen
                 );
             }
-            busy_ += wall() - started;
+            threads_.worked(started);
         }
 
         Messages& messages_;
         Threads threads_;
         const uint32_t* args_;
-        uint32_t busy_ = 0, began_ = wall(), batch_began_ = 0;
+        uint32_t batch_began_ = 0;
         bool failed_ = false;
     };
 

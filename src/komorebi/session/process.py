@@ -140,7 +140,8 @@ def aiclk_mhz(card=None, driver=None):
 
 
 DEV = Path("/dev/tenstorrent")  # the driver's device nodes, N for card N
-HEARTBEAT_S = 0.3  # the wait between two heartbeat reads (a live card: about 3 counts)
+HEARTBEAT_S = 0.3  # the longest wait for a heartbeat to move (a live card: 0.1 s)
+HEARTBEAT_POLL_S = 0.01  # between two reads of the wait
 # The driver's files a card state reads, below its sysfs entry, by the state's key.
 CARD_FILES = {
     "type": "tt_card_type",
@@ -193,19 +194,21 @@ def card_entries(root=None, dev=None):
 
 
 def card_states(cards, root=None, dev=None, lock=None, wait=HEARTBEAT_S):
-    """Each card's state from the driver's files, a dict by card: `entry` and `node`
-    (whether they exist), CARD_FILES' values, the two heartbeat reads `wait` apart
-    (one wait for all), `holder` (chip_holder; `lock` a CHIP_LOCK-like pattern). A
+    """Each card's state from the driver's files, by card: `entry` and `node` (they
+    exist), CARD_FILES' values, two heartbeat reads (the second once every one moved,
+    at most `wait` later), `holder` (chip_holder; `lock` a CHIP_LOCK-like pattern). A
     file that cannot be read is None and named in `missing`. Opens no device."""
     base = Path(SYS if root is None else root) / "class" / "tenstorrent"
     dev = Path(DEV if dev is None else dev)
     number = {card: driver_number(card, root) for card in cards}  # the driver's
-    beats = {
-        card: _driver_file(base / f"tenstorrent!{number[card]}/tt_heartbeat")
-        for card in cards
-    }
-    if any(beat is not None for beat in beats.values()):
-        time.sleep(wait)
+    paths = {card: base / f"tenstorrent!{number[card]}/tt_heartbeat" for card in cards}
+    beats = {card: _driver_file(path) for card, path in paths.items()}
+    still = [card for card, beat in beats.items() if beat is not None]
+    for _ in range(round(wait / HEARTBEAT_POLL_S)):
+        if not still:
+            break
+        time.sleep(HEARTBEAT_POLL_S)
+        still = [card for card in still if _driver_file(paths[card]) == beats[card]]
     states = {}
     for card in cards:
         entry = base / f"tenstorrent!{number[card]}"
@@ -215,7 +218,7 @@ def card_states(cards, root=None, dev=None, lock=None, wait=HEARTBEAT_S):
         state.update(
             {key: _driver_file(entry / name) for key, name in CARD_FILES.items()}
         )
-        state["heartbeat"] = (beats[card], _driver_file(entry / "tt_heartbeat"))
+        state["heartbeat"] = (beats[card], _driver_file(paths[card]))
         state["wait"] = wait
         names = {**CARD_FILES, "heartbeat": "tt_heartbeat"}
         state["missing"] = [

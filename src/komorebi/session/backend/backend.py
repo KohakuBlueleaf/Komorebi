@@ -1195,10 +1195,8 @@ class _Backend:
                     {
                         target: {
                             name: value
-                            for name, (value, _, binding) in overlay.elf_symbols(
-                                recipe, recipe.elf
-                            ).items()
-                            if binding != "LOCAL" and not UNIT_SYMBOL.search(name)
+                            for name, value, local in overlay.symbol_table(recipe.elf)
+                            if not local and not UNIT_SYMBOL.search(name)
                         }
                         for target, recipe in recipes.items()
                     }

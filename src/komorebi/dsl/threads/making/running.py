@@ -16,8 +16,9 @@ from komorebi.dsl.threads.owner import Owner
 from komorebi.errors import ProgramError
 
 # km_threads.hpp kThreads*
-ENDED, LEFT, UNREAD, BUSY, CYCLES, BATCHES, QUESTIONS = range(7)
-STATUS_WORDS = 8
+ENDED, LEFT, UNREAD, BATCHES, QUESTIONS = range(5)
+BUSY, CYCLES = 6, 8  # two words each, the low one first
+STATUS_WORDS = 12
 WAITS, FRAME_ENTRY, FRAME_THREAD = 2, 1, 2  # km_threads.hpp kFrame*
 UNITS = 8  # messages a core may have alive, at least: at 4 a value waits for a token
 
