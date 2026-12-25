@@ -361,8 +361,9 @@ class Moving:
             out += self.cases(lines, lines.cuts, "entry")
         out += [
             "            default:  // an answer: word 1 its thread's frame",
-            "                km_t.resume(in[1]);",
-            "                resume(km_t, entry, in + 2, km_args);",
+            "                if (km_t.answered(in)) {",
+            "                    resume(km_t, entry, in + 2, km_args);",
+            "                }",
         ]
         return [*out, "        }", "    }", "};"]
 
@@ -496,8 +497,9 @@ class ThreadLines(Lines):
     def enter(self, number, state):
         """The label a message's thread goes on at: its state taken back."""
         self.put("if (false) {")
-        self.put(f"    case {number}:")
-        for at, name in self.places(state, HEADER_WORDS)[0]:
+        places = self.places(state, HEADER_WORDS)[0]
+        self.put(f"    case {number}:" + (";" if not places else ""))
+        for at, name in places:
             self.put(f"    km::Threads::get(km_in, {at}, {name});")
         self.put("}")
 

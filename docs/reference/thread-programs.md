@@ -236,7 +236,7 @@ totals = program.totals.read()
 | `ranks` | how many cores the threads run on (default: every one but the two that count messages) |
 | `place` | `{"totals": km.cyclic}`: where each index lives; `{"worth": range(110, 118)}`: the ranks a method's threads run on, or its questions go to (default: every one that no batch method was given) |
 | `copies` | `{"table": 4}`: how many groups of cores each hold a `km.Copies` whole; the cores left over ask one group each |
-| `live` | the messages alive at once over all cores (default 16384, at least 8 a core) |
+| `live` | the messages alive at once over all cores (default 16384, at least 8 a core); any number of threads may be started: the others wait for theirs to end. Where a thread goes on after an `emit` or a `send`, a quarter of `live` moves threads and the rest is for their values |
 | `frames` | the threads that may stand at a `wait` or an `ask` on one core at once (default 8) |
 | `slots` | the values sent that may wait on one core for their threads, and threads for theirs (default 64) |
 | `deadline` | seconds a run may take |

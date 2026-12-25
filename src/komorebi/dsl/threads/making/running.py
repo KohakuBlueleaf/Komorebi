@@ -19,7 +19,7 @@ from komorebi.errors import ProgramError
 ENDED, LEFT, UNREAD, BATCHES, QUESTIONS = range(5)
 BUSY, CYCLES = 6, 8  # two words each, the low one first
 STATUS_WORDS = 12
-WAITS, FRAME_ENTRY, FRAME_THREAD = 2, 1, 2  # km_threads.hpp kFrame*
+WAITS, FRAME_ENTRY, FRAME_THREAD = (2, 4), 1, 2  # km_threads.hpp kFrame*
 UNITS = 8  # messages a core may have alive, at least: at 4 a value waits for a token
 
 
@@ -129,7 +129,7 @@ def ended(self, names, count, status, frames):
     if self.frames:
         words = self.lowered.frame_words
         heads = frames()[: self.ranks, : self.frames * words].reshape(-1, words)
-        parked = heads[heads[:, 0] == WAITS]
+        parked = heads[np.isin(heads[:, 0], WAITS)]
     waits = [
         f"thread {int(head[FRAME_THREAD])} of "
         + self.lowered.entries[int(head[FRAME_ENTRY]) - 1].said
