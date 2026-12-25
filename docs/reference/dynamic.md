@@ -305,7 +305,7 @@ with `shard_grid`, as the example's area) or a body that arrived, 64-byte aligne
 since the call waits until every thread has reached it.
 A handler that is an [overlay part](#handlers-as-overlays) takes bodies the same way:
 `packet.body(index)` follows the part's own order of the packet's messages (example 23's
-`--parts`: 7.14 µs a hop on 12 cores against 6.12 with the body in the compute kernel).
+`--parts`: 6.28 µs a hop on 12 cores against 5.34 with the body in the compute kernel).
 
 **How a body travels.** From L1 to L1, as its message does. A core has four **stages**, L1
 pages of `body_bytes`. The writer copies the body into a free stage of its own core and
@@ -334,9 +334,9 @@ written a body within the wait limit.
 
 | | 64-byte message | with a 4 KiB body | with a 4 KiB body changed at every hop |
 |---|---|---|---|
-| 12 cores, 1200 hops | 1.75 µs a hop | 2.29 µs | 5.34 µs |
+| 12 cores, 1200 hops | 1.74 µs a hop | 2.28 µs | 5.34 µs |
 
-Carrying the body adds 0.53 µs to the hop; through DRAM, as it went before, 1.28 µs.
+Carrying the body adds 0.54 µs to the hop; through DRAM, as it went before, 1.28 µs.
 Changing the 1024 words on the three compute threads takes the rest.
 
 The NoC moves a body, no core's loads and stores: from where it lies in L1 (the program's
