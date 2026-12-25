@@ -24,7 +24,7 @@ class Card(NamedTuple):
     page_bounds: int  # the most a load's list of page bounds holds (0: none)
     slow_code: bool  # slots may end above L1_FAST_CODE
     grid_timeout: float  # the wait for the grid after a stop
-    transfer_chunk: Any  # a larger transfer chunk asked for, where it fits
+    transfer_chunk: Any  # a chunk asked for: less, or more where it fits
     channel: bool  # the host channel is mapped (a prebuild's: the card would map it)
     tensor: Callable  # Session.tensor
     empty: Callable  # Session.empty

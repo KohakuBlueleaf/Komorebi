@@ -555,6 +555,7 @@ class _Backend:
                 self._link_chunk(program, cores), kernel_module.link_chunk_least(packet)
             )
             chunk = chunk if self.link_ring else 0
+            self._check_link_buffer(program, chunk)
             defines += self._link_queue(launch, program, grid, chunk)
             if chunk:
                 defines.append(("KM_LINK_CHUNK", str(chunk)))
@@ -603,6 +604,7 @@ class _Backend:
                 if name in kernel_module.LINK_DEFINES
             ] + [("KM_LINK_SERVICES", "1"), ring]
             chunk = self._link_chunk(program, cores, apart)
+            self._check_link_buffer(program, chunk)
             # the link cores' own L1, on them alone: the put queue, the chunks
             link_defines += self._link_queue(launch, program, grid, chunk)
             self.link_kernels = links
@@ -772,6 +774,17 @@ class _Backend:
         least = kernel_module.link_chunk_least(self.card.packet or 0)
         return chunk if chunk >= least else 0  # else no ring: the transfer chunk's
 
+    def _check_link_buffer(self, program, own):
+        """Refuses link cores without chunks of their `own` whose pages would go through
+        a transfer buffer asked smaller than a packet needs."""
+        small = self.transfer is not None and self.transfer.chunk
+        if not own and small and small < channel_module.CHUNK_DEFAULT:
+            raise ProgramError(
+                f"{program.name}: transfer_chunk={small}, and the link cores have no "
+                "L1 left for chunks of their own: they pass pages between the cards "
+                f"through that buffer; ask {channel_module.CHUNK_DEFAULT} or leave it"
+            )
+
     def _transfer_buffer(self, cores, grid, chunk):
         """The L1 every core moves a transfer's chunks through (a sharded tensor)."""
         size = 2 * chunk + abi.headers()["KM_TRANSFER_WORD_BYTES"]
@@ -861,9 +874,12 @@ class _Backend:
         apart = self._apart_links(links)
         if apart:  # the link cores' link area first, at their buffers' base
             self._link_area(launch, ranks, links, grid, apart)
-        queue = []  # the link cores' put queue, when a program puts across
+        queue, own = [], 0  # the link cores' put queue and chunks, when one puts across
         if any("KM_PAGE_LINKS" in program.defines for program in placed.programs):
-            queue = self._link_queue(launch, placed.programs[0], grid, 0)
+            first, count = placed.programs[0], grid[0] * grid[1]
+            own = self._link_chunk(first, count, apart) if links else 0
+            self._check_link_buffer(first, own)
+            queue = self._link_queue(launch, first, grid, own)
         align = programs.CB_ALIGN
         if placed.switch:  # the runtime's buffers first, then room for the largest
             reserve = -(-self._switch_layouts(placed) // align) * align
@@ -949,12 +965,16 @@ class _Backend:
                     **config,
                 )
         if links:  # the island's link cores: the runtime's link kernels, its services
+            chunks = [("KM_LINK_CHUNK", str(own))] if own else []
+            if own:
+                self.card.log(f"link cores: their own chunks, {own:,} B a CPU")
             self._link_cores(
-                launch, placed.programs, args, ranks, links, grid, [*queue, ring]
-            )
+                launch, placed.programs, args, ranks, links, grid,
+                [*queue, *chunks, ring],
+            )  # fmt: skip
             self.link_kernels = links
             below = kernel_module._cbs_end([(0, "uint32", apart, 1)]) if apart else 0
-            self.link_queue_at = (below, 0) if queue else None  # after the area
+            self.link_queue_at = (below, own) if queue else None  # after the area
 
     def _placed_links(self, placed, grid):
         """A plan's island defines (those the island load gave its programs), and its

@@ -89,10 +89,14 @@ def split_pages(first, rows, pieces, banks):
 
 
 def _transfer_chunk_of(largest_page, l1, asked, held, switch, trace_cap, control_bytes):
-    """The chunk of a run's transfer buffer: CHUNK_DEFAULT, `asked` where it fits, or
-    the largest DRAM page (the session's tensors' and the state area's) when two take
-    at most half of what a core has left after its buffers (`l1`: the session's). A run
-    with overlays, or whose groups switch program, keeps the default: slots to place."""
+    """The chunk of a run's transfer buffer: CHUNK_DEFAULT; `asked` when less, or where
+    it fits; or the largest DRAM page (the session's tensors' and the state area's) when
+    two take at most half of what a core has left after its buffers (`l1`). A run with
+    overlays, or whose groups switch program, takes no more than the default."""
+    if asked and asked < channel_module.CHUNK_DEFAULT:
+        if asked % channel_module.DRAM_LINE:
+            raise ValueError(f"transfer_chunk={asked}: a multiple of 64 bytes")
+        return asked
     page = max(largest_page, _state_page())
     # and so does a class before its buffers are made (dsl.program.Unbuilt): the least
     # row, raised only when they leave room, so the make refuses no class the load takes

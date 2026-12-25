@@ -8,8 +8,24 @@
 #include "komorebi/device/tensors/km_transfer.hpp"
 #include "komorebi/device/km_worker.hpp"
 
+// Joined islands build it once a piece: KM_SERVICE_PIECE, a kService* of the core's.
+#if defined(KM_SERVICE_PIECE)
+#define KM_SERVES(piece) (KM_SERVICE_PIECE == (piece))
+#else
+#define KM_SERVES(piece) 1
+#endif
+#define KM_SERVES_HOST KM_SERVES(0)
+#define KM_SERVES_COPY KM_SERVES(1)
+#define KM_SERVES_GATHER KM_SERVES(2)
+#define KM_SERVES_REDUCE KM_SERVES(3)
+static_assert(
+    km::kServiceHost == 0 && km::kServiceCopy == 1 && km::kServiceGather == 2 &&
+        km::kServiceReduce == 3,
+    "KM_SERVES_* name the pieces"
+);
+
 // with KM_ADDED_ENTRY alone: an added class's own overlays (komorebi.program.addon)
-#if defined(KM_ADDED_HANDLERS) || defined(KM_ADDED_ENTRY)
+#if KM_SERVES_HOST && (defined(KM_ADDED_HANDLERS) || defined(KM_ADDED_ENTRY))
 // ENTRY: the table entry of an overlay added to the live run, written by this core in
 // its own overlay area; with KM_ENTRY_HANDLER, its handler's bit too.
 static void write_entry(km::Reader& reader, const km_command_t& command) {
@@ -57,6 +73,7 @@ static void write_entry(km::Reader& reader, const km_command_t& command) {
 
 #endif
 
+#if KM_SERVES_GATHER || KM_SERVES_REDUCE
 // Argument word i (KM_COLL_*, a constant) read in place: the words are not contiguous.
 static inline uint32_t word(const km_command_t& command, uint32_t i) {
     switch (i) {
@@ -97,11 +114,18 @@ static __attribute__((noinline)) void collective(
     const uint32_t tensor = word(command, KM_COLL_TENSOR);
     const uint32_t first = word(command, KM_COLL_FIRST);
     const uint32_t pages = word(command, KM_COLL_PAGES);
-    if (handler == KM_HANDLER_GATHER && root != 0) {
-        km::broadcast_from(reader, command, tensor, first, pages, root - 1, tree);
-    } else if (handler == KM_HANDLER_GATHER) {
-        km::all_gather(reader, command, tensor, first, pages);
-    } else if (root != 0) {
+#if KM_SERVES_GATHER
+    if (handler == KM_HANDLER_GATHER) {
+        if (root != 0) {
+            km::broadcast_from(reader, command, tensor, first, pages, root - 1, tree);
+        } else {
+            km::all_gather(reader, command, tensor, first, pages);
+        }
+        return;
+    }
+#endif
+#if KM_SERVES_REDUCE
+    if (root != 0) {
         km::reduce_to(
             reader,
             command,
@@ -129,8 +153,11 @@ static __attribute__((noinline)) void collective(
             tree
         );
     }
+#endif
 }
+#endif
 
+#if KM_SERVES_COPY
 // COPY's steps, a frame of its own, off PUSH's and PULL's path: its status, done after
 // copy_across (a tensor placed over islands), which names its own give-up.
 template <typename Wait>
@@ -160,7 +187,9 @@ static __attribute__((noinline)) uint32_t copy_status(
     }
     return km::copy_pages(c, rank, count, wait);
 }
+#endif
 
+#if KM_SERVES_HOST || KM_SERVES_COPY
 // PUSH, PULL or COPY: a frame of its own, off the collectives' path.
 static __attribute__((noinline)) void transfer(
     km::Reader& reader, const km_command_t& command, uint32_t handler
@@ -185,9 +214,13 @@ static __attribute__((noinline)) void transfer(
     const uint32_t rank = reader.me() - km::first(command);
     const uint32_t count = km::count(command);
     uint32_t status = km::kTransferDone;
+#if KM_SERVES_COPY
     if (copy) {
         status = copy_status(reader, command, rank, count, wait);
-    } else {
+    }
+#endif
+#if KM_SERVES_HOST
+    if (!copy) {
         const km::Transfer t = km::transfer_of(command);
         status = (
             push
@@ -195,6 +228,7 @@ static __attribute__((noinline)) void transfer(
                 : km::pull_from_host(t, rank, count, wait)
         );
     }
+#endif
     if (status != km::kTransferDone) {
         reader.gave_up(
             km::kStReader,
@@ -209,10 +243,11 @@ static __attribute__((noinline)) void transfer(
         );
     }
 }
+#endif
 
 void km_overlay(km::Reader& reader, const km_command_t& command) {
     const uint32_t handler = km::handler(command);
-#if defined(KM_COLL_QUIET)  // a load whose movers call a collective
+#if KM_SERVES_HOST && defined(KM_COLL_QUIET)  // a load whose movers call a collective
     if (handler == KM_HANDLER_ENTRY && (command.a0 & KM_ENTRY_QUIET) != 0) {
         const uint32_t code = km::quiet_rank(reader, command);  // READ or SETTLE
         if (code != km::kGaveNone) {
@@ -227,20 +262,25 @@ void km_overlay(km::Reader& reader, const km_command_t& command) {
         return;
     }
 #endif
-#if defined(KM_TENSOR_TABLE)  // a tensor made after an island load (km_table.hpp)
+#if KM_SERVES_HOST && defined(KM_TENSOR_TABLE)
+    // a tensor made after an island load (km_table.hpp)
     if (handler == KM_HANDLER_ENTRY && (command.a0 & KM_ENTRY_TABLE) != 0) {
         return km::write_table_row(reader, command);
     }
 #endif
-#if defined(KM_ADDED_HANDLERS) || defined(KM_ADDED_ENTRY)
+#if KM_SERVES_HOST && (defined(KM_ADDED_HANDLERS) || defined(KM_ADDED_ENTRY))
     if (handler == KM_HANDLER_ENTRY) {
         write_entry(reader, command);
         return;
     }
 #endif
+#if KM_SERVES_GATHER || KM_SERVES_REDUCE
     if (handler == KM_HANDLER_GATHER || handler == KM_HANDLER_REDUCE) {
         collective(reader, command, handler);
         return;
     }
+#endif
+#if KM_SERVES_HOST || KM_SERVES_COPY
     transfer(reader, command, handler);
+#endif
 }

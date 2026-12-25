@@ -38,7 +38,7 @@ class MemoryMixin:
         self._kept = kernel_buffer.Kept()  # the tensors made before the first load
         self._dram = extents.Registry()  # its DRAM tensors: KM_GUARD's page bounds
         self.page_bounds = extents.MOST  # the most a load's list holds (0: none)
-        self.transfer_chunk = None  # a larger transfer chunk asked for, where it fits
+        self.transfer_chunk = None  # a chunk asked for: less, or more where it fits
         # the owner's L1 on every core of this session's card, kept at the top (an
         # island session's link areas, tensor table): () -> [(name, bytes)]
         self.l1_held = lambda: []

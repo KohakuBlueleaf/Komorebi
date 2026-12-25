@@ -54,9 +54,9 @@ ALIGN = 64  # slots, images and DRAM copies are whole 64-byte lines
 # The service overlay's slot a class's build reserves on a one-island session: its
 # largest reader part built, in whole KiB (host_checks/session/service_slot.py).
 SERVICE_SLOT_MOST = 10240
-# On an island session (KM_PAGE_LINKS): the largest island load logged, 43,584 B (a
-# card split in four with far puts; two cards 41,856 B), and 1,472 B of margin: 44 KiB.
-ISLAND_SERVICE_SLOT_MOST = 45056
+# On an island session (KM_PAGE_LINKS): its largest piece, the reduces (22,336 B on two
+# cards), and what a load of more islands adds to them: 24 KiB.
+ISLAND_SERVICE_SLOT_MOST = 24576
 LINK_BASE = 0x100000  # the first of the two links; the second is one line above
 LINK_LENGTH = 1 << 20
 # the programs a part's build runs, beside its compiler (toolchain)
@@ -195,6 +195,41 @@ def service(recipes=None):
     if recipes is not None and writer_cold(recipes):
         sources["writer"] = kernels / "service_writer.cpp"
     return Overlay("service", constants()["kOverlayService"], sources)
+
+
+# The service overlay's pieces on joined islands, by their kService* number: one for
+# what the host's transfers ask, and the rare ones, built for size.
+SERVICE_PIECES = ("host", "copy", "gather", "reduce")
+PIECES = 0  # the number whose row of the table they take: it names no overlay
+
+
+@dataclass(frozen=True)
+class Piece:
+    """A piece of the service overlay: `number` of SERVICE_PIECES."""
+
+    number: int
+
+    @property
+    def key(self):
+        """Its place among a Built's images: the table's row PIECES, its number on."""
+        return PIECES, PARTS[self.number]
+
+    def build(self, whole, recipe, cache):
+        """Its Linked, of the service overlay `whole`."""
+        name = f"service-{SERVICE_PIECES[self.number]}"
+        defines = {**whole.defines, "KM_SERVICE_PIECE": str(self.number)}
+        made = replace(whole, name=name, defines=defines)
+        recipe = recipe.at("Os") if self.number else recipe
+        return build_part(recipe, made, "reader", "reader", cache)
+
+
+def joined(recipes):
+    """Whether the kernels of `recipes` are of islands with links (KM_PAGE_LINKS)."""
+    return any(
+        "KM_PAGE_LINKS" in define
+        for recipe in recipes.values()
+        for define in recipe.defines
+    )
 
 
 def writer_cold(recipes):
@@ -1177,11 +1212,7 @@ def build_overlays(
     most_slots -= declared_slots.home
     at_home = home_number() if declared_slots.home else None
     by_part = {TARGETS[target]: recipe for target, recipe in recipes.items()}
-    island = any(
-        "KM_PAGE_LINKS" in define
-        for recipe in recipes.values()
-        for define in recipe.defines
-    )
+    island = joined(recipes)
     most, named = (
         (ISLAND_SERVICE_SLOT_MOST, "ISLAND_SERVICE_SLOT_MOST")
         if island
@@ -1215,16 +1246,39 @@ def build_overlays(
             wanted_parts.append((overlay, kernel, part, size, cold))
 
     def made(job):
+        if isinstance(job, Piece):
+            return job.build(whole, by_part["reader"], cache)
         overlay, kernel, part, size, _ = job
         builder = getattr(overlay, "build_part", None)  # a part of several units
         if builder is not None:
             return builder(by_part[part], kernel, part, cache, size)
         return build_part(by_part[part], overlay, kernel, part, cache, size)
 
+    whole = next((each for each in overlays if each.number == number), None)
+    pieces = []
+    if island and whole is not None:  # its reader part is piece 0
+        wanted_parts = [
+            job for job in wanted_parts if job[0] is not whole or job[2] != "reader"
+        ]
+        pieces = [Piece(index) for index in range(len(SERVICE_PIECES))]
+    linked_parts = built_side_by_side(made, [*wanted_parts, *pieces])
+    for piece, linked in zip(pieces, linked_parts[len(wanted_parts) :]):
+        images[piece.key] = linked.image
+        if piece.number == 0:  # what the table names until another piece is asked
+            images[number, "reader"] = linked.image
+        service = max(service, -(-linked.extent // ALIGN) * ALIGN)
+        if linked.elf and linked.kernel:
+            parts.setdefault(linked.kernel, []).append(linked.elf)
+        name = SERVICE_PIECES[piece.number]
+        log(f"overlay service, {name}: reader part {len(linked.image)} B")
+    if pieces and service > most:
+        log(
+            f"the service overlay's largest piece takes {service:,} B, over {named} "
+            f"({most:,} B): a class built with session= reserved less than this load "
+            "takes"
+        )
     home = None if at_home is None else {}
-    for (overlay, _, part, _, cold), linked in zip(
-        wanted_parts, built_side_by_side(made, wanted_parts)
-    ):
+    for (overlay, _, part, _, cold), linked in zip(wanted_parts, linked_parts):
         images[overlay.number, part] = linked.image
         if linked.elf and linked.kernel:
             parts.setdefault(linked.kernel, []).append(linked.elf)
