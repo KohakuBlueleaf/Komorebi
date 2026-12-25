@@ -4,8 +4,6 @@
 
 #include <stdint.h>
 
-#include <tuple>
-
 #include "komorebi/device/core/km_bits.hpp"
 
 // One copy in the kernel, wherever it is called: a core's kernel buffer is small.
@@ -197,6 +195,28 @@ namespace km {
             return index;
         }
     };
+
+    // The values a function returns together.
+    template <typename T, typename... Rest>
+    struct Several {
+        T first;
+        Several<Rest...> rest;
+    };
+
+    template <typename T>
+    struct Several<T> {
+        T first;
+    };
+
+    // Value `K` of them.
+    template <uint32_t K, typename... T>
+    inline const auto& value_of(const Several<T...>& values) {
+        if constexpr (K == 0) {
+            return values.first;
+        } else {
+            return value_of<K - 1>(values.rest);
+        }
+    }
 
     // A state of the program: this core's part at `base`. `Group` ranks hold one copy
     // of it, `Copies` such groups one after another (one: a home).

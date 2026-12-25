@@ -350,7 +350,7 @@ class Lines:
                     f"write a number, 0 to {count - 1}, or a, b = "
                     f"{ast.unparse(node.value)}",
                 )
-            return Value(f"std::get<{place}>({base.text})", base.kind.parts[place])
+            return Value(f"km::value_of<{place}>({base.text})", base.kind.parts[place])
         if not isinstance(base.kind, Array):
             self.refuse(node, f"{ast.unparse(node.value)} has no elements", "name it")
         at = self.index(node, node.slice, base.kind.count)
@@ -822,7 +822,9 @@ class Lines:
         for k, (target, part) in enumerate(
             zip(targets, parts_of(value.kind), strict=True)
         ):
-            given = Value(f"std::get<{k}>({name})" if several else f"{name}[{k}]", part)
+            given = Value(
+                f"km::value_of<{k}>({name})" if several else f"{name}[{k}]", part
+            )
             text, kind = self.place(target)
             self.put(f"{text} = {self.fit(given, kind, s, ast.unparse(target))};")
         self.depth -= 1
