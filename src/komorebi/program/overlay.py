@@ -527,6 +527,12 @@ def run_into(out, command_of, cwd=None):
         temporary.unlink(missing_ok=True)
 
 
+def text_key(text):
+    """What a wrapper's name says of its text: a build of another tree beside this one
+    writes a file of its own, and never replaces this one's before it is compiled."""
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
 def write_into(out, text):
     """Writes `text` to `out` as run_into writes a step's output: under a temporary
     name, then moved, so that a build beside this one never reads it half written."""
@@ -851,9 +857,9 @@ def compile_part(recipe, overlay, kernel, part, cache, slot_bytes, index, more=N
     recipe_key = hashlib.sha256(
         repr((recipe, defines, compile_args, builder_key(recipe))).encode()
     ).hexdigest()[:16]
-    wrapper = scratch / f"{stem}-{recipe_key}.cpp"
     source = Path(overlay.sources[kernel]).resolve()
     text = wrapper_text(overlay, part, source)
+    wrapper = scratch / f"{stem}-{recipe_key}-{text_key(text)}.cpp"
     write_into(wrapper, text)
     preprocessed = wrapper.with_suffix(".ii")
     run_into(

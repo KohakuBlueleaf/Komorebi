@@ -17,8 +17,9 @@ dev = [
     "pytest-xdist",
     "pyyaml",
     "ruff",
-    "black",
-    "blacken-docs",
+    # Exact: CI checks the format, and another version writes another one.
+    "black==26.10.1",
+    "blacken-docs==1.20.0",
     "clang-format>=22",
     "mkdocs-material>=9.5,<10",
 ]
