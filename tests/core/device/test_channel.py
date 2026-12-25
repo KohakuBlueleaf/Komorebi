@@ -42,6 +42,13 @@ def test_the_cards_channel_is_the_drivers_mapping_under_either_name():
         assert ch.find(maps, 0)[0] is None  # the driver mapped none
         assert ch.find(maps, 0x7F0000100000)[0] is None
         assert ch.find(maps.replace("rw-s", "r--s"), 0x7F0000000000)[0] is None
+    # with an IOMMU: the process's own memory, which may lie inside a larger mapping
+    large = "7f0000000000-7f0080000000 rw-p 00000000 00:00 0 "
+    huge = "7f0000000000-7f0040000000 rw-p 00000000 00:10 9    /anon_hugepage (deleted)"
+    assert ch.find(large, 0x7F0010000000) == (0x7F0010000000, "pinned memory")
+    assert ch.find(huge, 0x7F0000000000) == (0x7F0000000000, "pinned memory")
+    assert ch.find(large, 0x7F0050000000)[0] is None  # it ends before 1 GiB
+    assert ch.find(huge.replace("/anon_hugepage", "/a/file"), 0x7F0000000000)[0] is None
     assert ch.find(line.format(0, 2, ""), 0x7F0000000000)[0] is None  # 512 MiB
     assert ch.warning_in(
         "NOC address of a hugepage does not match the expected address"
