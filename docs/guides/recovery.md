@@ -222,8 +222,8 @@ these are the wait's one-second slices running out, not an error (with tt-metal'
   ("no live process holds card N: an earlier process left the dispatcher running"), with
   this reset. A mesh's link routers are ended by the driver as such a process dies.
 - **A dynamic run's waits.** The dispatcher gives no command of a dynamic run up; a
-  core that gives up there ends the run with its reason (no card reset is needed, the
-  next run starts on the loaded program).
+  core that gives up there ends the run with its reason. The load takes no command after
+  that; load the program again (no card reset is needed).
 
 The reset itself is `tt-smi -r N` ([install](../install.md)); Komorebi does not call it.
 A card the driver reports as not ready (its heartbeat stands still, or its sysfs entry or

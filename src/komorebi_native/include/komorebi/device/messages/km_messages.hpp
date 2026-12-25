@@ -224,7 +224,10 @@ namespace km {
     constexpr uint32_t kFetchIds = 13;
     constexpr uint32_t kFetchNowId = 14;
     constexpr uint32_t kFetchOwnId = 15;
-    constexpr uint32_t kFetchPagesMost = 64;     // pages of one request
+    constexpr uint32_t kFetchPagesMost = 64;  // pages of one request
+    // Requests a core has open at once. With more, on a full grid, some cores' reads
+    // wait far longer than others' and the run waits for those cores.
+    constexpr uint32_t kFetchOpen = 4;
     constexpr uint32_t kFetchSlotsMost = 32;     // KM_MESSAGES_FETCH
     constexpr uint32_t kFetchBytesMost = 16384;  // KM_MESSAGES_FETCH_BYTES
     // Header word: slot 0's address, 0: no pages.
