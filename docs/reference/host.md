@@ -1196,7 +1196,8 @@ the firmware enables no interrupt, so nothing else lands there).
   calling a handler part) goes on into the deepest part the same way; a part met
   again on its own chain is counted once, and the need is then "at least".
 - A function met again on its own path (a cycle) is counted twice (the waits' shared
-  poll nests once more at run time), and a warning names the two functions.
+  poll nests once more at run time), and a warning names the two functions; where the
+  count is an upper bound with parts that keeps 256 B, the load's log does.
 - A call the count cannot follow at all (sp moved by a register, a call outside the
   ELF) is refused as a `ProgramError` naming the function.
 

@@ -693,7 +693,8 @@ def smallest(found):
 def judge(program, found, arch, log=lambda line: None, bound=False):
     """Refuses `program` (StackError) when one of `found` (Margins) keeps less than
     FLOOR: exact, a lower bound or, with `bound` (a kernel with its parts), an upper
-    bound; warns by name under WARN and for each cycle."""
+    bound; warns by name under WARN and for each cycle. A cycle through parts with room
+    to spare is counted in an upper bound already: it is only logged."""
     over = min(found, key=lambda each: each.margin, default=None)
     if over is not None and over.margin < FLOOR:
         raise StackError(program, over, arch, found, FLOOR, bound=bound)
@@ -711,11 +712,14 @@ def judge(program, found, arch, log=lambda line: None, bound=False):
                 stacklevel=3,
             )
         for caller, callee in each.cycles:
-            warnings.warn(
+            said = (
                 f"{program}: {each.role} ({each.thread}): {caller} calls {callee} "
-                "again on its own path; the cycle is counted twice",
-                stacklevel=3,
+                "again on its own path; the cycle is counted twice"
             )
+            if bound and each.margin >= WARN:
+                log(said)
+            else:
+                warnings.warn(said, stacklevel=3)
     if found:
         log(f"stack (room / need / margin, the smallest a RISC): {smallest(found)}")
     return found

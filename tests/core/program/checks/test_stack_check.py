@@ -513,6 +513,11 @@ def test_a_kernel_under_the_floor_is_refused_by_name_and_under_256_b_warned():
     )
     with pytest.warns(UserWarning, match="a calls b again on its own path"):
         stack.judge("p", [cycle], "Wormhole")
+    said = []
+    with warnings.catch_warnings():  # an upper bound that has room: only logged
+        warnings.simplefilter("error")
+        stack.judge("p", [cycle], "Wormhole", said.append, bound=True)
+    assert "a calls b again on its own path" in said[0]
     near_parts = _margin("reader with its overlay parts", "BRISC", 2112, 96, [1936])
     with pytest.warns(UserWarning, match="the need an upper bound"):  # with its parts
         assert stack.judge("p", [near_parts], "Wormhole", bound=True) == [near_parts]
