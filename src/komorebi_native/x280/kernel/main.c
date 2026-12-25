@@ -90,10 +90,17 @@ KMD_COLD int args_valid(const volatile kmd_args_t* arguments, uint64_t run) {
         pow2(arguments->host_depth) && arguments->host_depth <= KMD_HOST_DEPTH_MAX &&
         pow2(arguments->event_depth) && arguments->columns >= 1 &&
         arguments->columns <= KMD_READY_MAX && arguments->cores >= 1 &&
-        arguments->cores <= KM_CORES_MAX && arguments->panels >= 1 &&
-        arguments->panels <= 2 && arguments->t_start != 0 &&
-        arguments->t_command != 0 && arguments->state_ddr != 0 &&
-        (arguments->upload_bytes & 63u) == 0 &&
+        arguments->cores <= KM_CORES_MAX && arguments->panels <= 2 &&
+        (
+            arguments->panels != 0 ||
+            (
+                arguments->rect[0][1] >= 1 &&
+                arguments->rect[0][0] < arguments->cores &&
+                arguments->rect[0][1] <= arguments->cores - arguments->rect[0][0]
+            )
+        ) &&
+        arguments->t_start != 0 && arguments->t_command != 0 &&
+        arguments->state_ddr != 0 && (arguments->upload_bytes & 63u) == 0 &&
         arguments->upload_bytes <= X280_LIM_SIZE &&
         (uintptr_t)arguments + KMD_LIM_UPLOAD + arguments->upload_bytes <=
             X280_LIM_END &&
@@ -806,7 +813,7 @@ KMD_COLD void finish(kmd_t* dispatcher) {
     }
     abandoned += work_abandoned(dispatcher);
     dispatcher->x280_cores[KMD_H_ABANDONED] = abandoned;
-    if (dispatcher->control[0] != 0 && (dispatcher->busy || !dispatcher->exited)) {
+    if (dispatcher->windows != 0 && (dispatcher->busy || !dispatcher->exited)) {
         grid_stop(dispatcher);
     }
     engine_stop(dispatcher);
@@ -882,7 +889,6 @@ __attribute__((used, noinline)) void kmd_trapped(
     dispatcher->lim = lim;
     dispatcher->result = (volatile uint32_t*)(lim + KMD_LIM_RESULT);
     dispatcher->x280_cores = x280_cores;
-    dispatcher->panels = (uint32_t)arguments->panels;
     const uint32_t where = dispatcher->result[KMD_R_WHERE];
     result_error(
         dispatcher, KMD_ERROR_TRAP, (uint32_t)cause, (uint32_t)epc, 0, (uint32_t)tval
@@ -991,7 +997,6 @@ static __attribute__((noinline)) void run(uint64_t core) {
     dispatcher->x280_cores = (volatile uint32_t*)(dispatcher->lim + KMD_LIM_CORES);
     dispatcher->upload = dispatcher->lim + KMD_LIM_UPLOAD;
     dispatcher->upload_bytes = (uint32_t)arguments->upload_bytes;
-    dispatcher->panels = (uint32_t)arguments->panels;
     dispatcher->depth = (uint32_t)arguments->depth;
     dispatcher->bound = dispatcher->depth; /* each reader sets it at its start */
     dispatcher->full = ~0ull >> (64u - dispatcher->depth);

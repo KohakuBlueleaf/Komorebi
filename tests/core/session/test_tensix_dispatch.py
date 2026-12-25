@@ -97,7 +97,7 @@ def test_a_class_s_default_rectangle_holds_its_ranks_only():
     assert (group, rect) == ((0, 79), None)
     assert args(78)[2] == [6, 9, 1, 8, 10]  # x, y, inside, columns, rows
     buffer = SimpleNamespace(index_a=3, block=2)
-    rows = SimpleNamespace(broadcasts=[("row", buffer, 2, "A", None, 0)])
+    rows = SimpleNamespace(broadcasts=[("row", buffer, 2, "A", None, 0)], turned=set())
     _, group, rect = ranks_rectangle(rows, nocs, 79)
     assert (group, rect) == ((0, 72), (0, 0, 8, 9))
     _, group, rect = ranks_rectangle(rows, blackhole_port().nocs, 119)
@@ -380,10 +380,8 @@ def test_each_split_islands_dispatcher_sends_to_its_own_rows():
     assert [w["dispatcher_coordinates"] for w in words] == [14 | 6 << 16, 14 | 11 << 16]
     assert words[0]["ack_base"] == words[1]["ack_base"]  # its own core's block
     for port, (first, count) in zip(ports, ROWS):
-        rects = tensix.rectangles(port.nocs, False, port.rows)
-        assert sum(receivers for _, _, receivers in rects) == 12 * count - 1
-        assert {a >> 16 for a, _, _ in rects} == {first + 2}  # NoC rows from 2
-        assert {b >> 16 for _, b, _ in rects} == {first + count + 1}
+        # a write a core, no broadcast: the islands' would meet on their columns
+        assert port.row_cores() == (12 * first, 12 * count - 1)
 
 
 def split_backend(ports):

@@ -260,6 +260,7 @@ class HostFacts:
     reduce_local: dict = field(default_factory=dict)
     port_handlers: set = field(default_factory=set)  # handlers whose cores use ports
     broadcasts: list = field(default_factory=list)  # (along, buffer, window)
+    turned: set = field(default_factory=set)  # the numbers of those cast in turns
     rect_sized: bool = False  # a handler's rectangle given at each submit
     rect_plain: bool = False  # a handler reads the make's rectangle
     rect_broadcasts: set = field(default_factory=set)  # (mover, index) computed so

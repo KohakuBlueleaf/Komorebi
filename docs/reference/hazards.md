@@ -160,26 +160,51 @@ Described in [Islands](islands.md).
 NoC documentation (`BlackholeA0/NoC/MemoryMap.md`, `NOC_CMD_PATH_RESERVE`): when a router
 two or more hops on refuses the reservation, because another broadcast from any initiator
 holds the channel there, the multicast "can lose a flit and hang the NoC". It is not
-enough that two broadcasts write different cores: their ways may not share a router. A
-broadcast goes along its caster's row to the rectangle's columns, then along each column.
+enough that two broadcasts write different cores: their ways may not share a router.
+
+A NoC runs one way round: NoC 0 right and down, NoC 1 left and up, each row and column a
+ring (`RoutingPaths.md`). A broadcast goes along its caster's row to the rectangle's first
+column in that sense, down (up) it, and along each row. So a caster that stands inside its
+line first goes round the whole row or column to the line's first core, through every
+other line there. Only a caster at the line's first core stays on its line.
 
 **The rule.** On one NoC, broadcasts in flight together go all along rows or all down
-columns, each caster inside its own line, one cast at a time on a line. A caster waits for
-the acknowledgements of a cast before its next, or links the two. So: a broadcast's
-sender alone casts its blocks; two handlers that broadcast different ways are on
-different movers, or the commands of one are submitted when the other's have ended; and a
-kernel that calls `noc_async_write_multicast` itself keeps the same rule, on the channel
-that call takes by default.
+columns, one cast at a time on a line, and each line is one of two kinds:
 
-**The guard.** The runtime's own broadcasts keep it: the dispatcher's lines go on a
-channel of their own (`NOC_DISPATCH_MULTICAST_WRITE_VC`), `km::Broadcast` and `km::Turns`
-wait or link, and so do the casts of the collectives. A class with two handlers that
-broadcast on one mover, one along rows and one down columns, warns at its make
-(`km.CastsMeetWarning`), naming both lines. Nothing sees two programs' broadcasts, or a
-kernel's own multicasts. The hang was not seen here: 800,000 casts by several casters into
-one column, 1,000 million casts along rows and down columns that crossed on NoC 0, and
-8,200 million beside 268 million commands sent on whichever channel was free all ended
-right. Those are counts and not the documentation's guarantee.
+- its caster is the core where the NoC enters it: the left or top one on NoC 0, the right
+  or bottom one on NoC 1. Such lines may stand beside each other on a row or column;
+- its caster is any of its cores, and no other broadcast of that NoC is on its row or
+  column, on any of the grid's cores.
+
+A broadcast to a rectangle of several rows and columns goes both ways and has the NoC to
+itself, but for one whose caster is the rectangle's first corner in the NoC's sense, which
+stays inside it. A caster waits for the acknowledgements of a cast before its next, or
+links the two. Commands that may not be in flight together are submitted when the other's
+have ended: a core goes on to its next command while others are still in the last one.
+
+**What the runtime does.**
+
+- `km::Broadcast` is sent by its line's first core, always.
+- A broadcast in turns (`turns=`, the threads of a regular program) is cast by every core
+  of its line. A row of it is one line across the grid's panels, so the class keeps the
+  rule by itself. **Not guarded:** another program's broadcast on the same NoC and the
+  same rows or columns, while a command in turns runs on a part of the grid. A card split
+  into islands refuses such a class, whose columns pass through the other islands.
+- An all-reduce in a kernel casts its sum only to all ranks of a whole card. A smaller
+  group, and any group on a split card, gets a write a rank: two groups' casts would meet.
+- The dispatcher's lines go on a channel of their own
+  (`NOC_DISPATCH_MULTICAST_WRITE_VC`). On a split card every island has a dispatcher, and
+  their ways to the cores go round the same columns: there each line is a write a core. A
+  reservation would not do, since a refused one is the hazard itself.
+- A class with two handlers that broadcast on one mover, one along rows and one down
+  columns, warns at its make (`km.CastsMeetWarning`), naming both lines.
+
+Nothing sees two programs' broadcasts, or a kernel's own `noc_async_write_multicast`: that
+one keeps the same rule, on the channel the call takes by default. The hang was not seen
+here: 800,000 casts by several casters into one column, 1,000 million casts along rows and
+down columns that crossed on NoC 0, and 8,200 million beside 268 million commands sent on
+whichever channel was free all ended right. Those are counts and not the documentation's
+guarantee.
 
 Described in [Broadcast, rules for a program](broadcast.md#rules-for-a-program).
 
@@ -215,6 +240,15 @@ answer still ends the run with reason 32, never with a wrong result. The cost is
 counter tiles take no message, and 2,112 bytes of L1 on every core for every program: 10^6
 forwards take 2.85 ms with 2 counter tiles and 2.81 ms with one. For a program's own
 atomics, nothing.
+
+A returned value can also be spoiled: the right number with the bits of a constant set in
+it. With 120 cores at one counter it was seen 54 times in about 1.3 million draws where
+the counter was the second or fourth word of its 16 bytes, and never in about 650,000
+draws where it was the first, nor in as many where it was the third. So a counter whose
+returned value is used stands at the first word of its 16 bytes, as all of the runtime's
+do; and the number is compared with the count already served, or masked to its queue,
+before anything is written by it, so a wrong one ends in a wait's limit and not in a write
+outside.
 
 A returned value can also be overwritten. A NoC atomic sends its old value to the
 address its command buffer last named, and only an atomic that names an address sets

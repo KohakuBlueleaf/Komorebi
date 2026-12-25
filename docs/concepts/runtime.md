@@ -59,7 +59,8 @@ landed and its compute body has returned, so a command with no output is not com
 while compute still runs it. Because completion is per group, several groups can be busy
 at once, and a group's size is not tied to a column of the grid. Where a group is
 addressed by multicast, each rectangle must be a physically contiguous, Tensix-only
-span in NoC0 coordinates, so a group is cut at panel boundaries. The layout module of
+span in NoC0 coordinates, so a group is cut at panel boundaries (a row cast in turns
+alone runs across them: the columns between take no broadcast). The layout module of
 the Python package computes these rectangles.
 
 A command with `KM_FLAG_RESULT` carries one 32-bit result word back with its

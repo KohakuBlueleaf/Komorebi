@@ -274,12 +274,12 @@ void kernel_main() {
             c < td::kClusters && group == KM_GROUP_CLUSTER(c + 1) ? &lines[c] : nullptr
         );
     };
-    // `bytes` at `address` of this core into the same address of every worker. No
-    // kernel multicasts on this channel, so no path is reserved and none waited for
-    // (hazards.md).
+    // `bytes` at `address` of this core into the same address of every worker, on a
+    // channel no kernel multicasts on: no path is reserved (hazards.md).
     auto to_workers = [&](uint32_t address, uint32_t bytes) {
         if (rects == 0) {
-            for (uint32_t worker = 0; worker < ranks; worker++) {
+            const uint32_t first = arg(kTdRect), count = arg(kTdRect + 1);
+            for (uint32_t worker = first; worker < first + count; worker++) {
                 noc_async_write(address, core(worker, address), bytes);
             }
         }

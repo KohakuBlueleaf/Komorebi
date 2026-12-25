@@ -76,6 +76,9 @@ def test_the_blocks_are_the_operands(case, cores):
             own = core_x if each.along == "column" else core_y
             line = [n for n in words[4:20]]
             rank = line.index(core)
+            # one line a row, over both panels: no other on the ring its casters use
+            across = shape_of(plan, each)
+            assert each.ranks == across and words[0] != words[1] or across == 1
             assert len(each.turns[core]) == len(range(rank, plan.blocks, each.ranks))
             for turn in range(len(each.turns[core])):
                 block = rank + turn * each.ranks
@@ -93,6 +96,11 @@ def test_the_blocks_are_the_operands(case, cores):
     got = sums[: y.shape[0], : y.shape[1]]
     assert np.abs(got - y).max() < 1e-6 * np.abs(y).max()
     assert not sums[y.shape[0] :].any()
+
+
+def shape_of(plan, side):
+    """The cores along the way `side` is cast."""
+    return plan.shape.cores[side.along == "column"]
 
 
 def whole(tiles, rows, columns):

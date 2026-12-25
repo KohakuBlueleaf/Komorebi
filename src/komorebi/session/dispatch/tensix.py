@@ -144,17 +144,15 @@ def check_stack(program, kernels, tree, cache, arch):
     return found
 
 
-def rectangles(nocs, loopback=False, rows=None):
+def rectangles(nocs, loopback=False):
     """[(NoC 0 start, end, receivers)] of the command line's multicast: one rectangle a
-    panel over every row (a split card's island: its `rows`, (first row, rows)), the
-    dispatcher's panel counting it out (the sender) unless sent with `loopback`
-    (chips.multicast_loopback)."""
+    panel over every row, the dispatcher's panel counting it out (the sender) unless
+    sent with `loopback` (chips.multicast_loopback)."""
     grid_x, grid_y = nocs.grid
-    first, count = rows or (0, grid_y)
     out = []
     for x0, x1 in nocs.panels:
-        a, b = nocs.noc_xy[(x0, first)], nocs.noc_xy[(x1, first + count - 1)]
-        cores = (x1 - x0 + 1) * count
+        a, b = nocs.noc_xy[(x0, 0)], nocs.noc_xy[(x1, grid_y - 1)]
+        cores = (x1 - x0 + 1) * grid_y
         holds = x0 <= grid_x - 1 <= x1
         out.append(
             (a[0] | a[1] << 16, b[0] | b[1] << 16, cores - int(holds and not loopback))
@@ -493,6 +491,11 @@ class TensixDispatch:
         """Where a dynamic run's status lines land: in its block (kTbLines)."""
         return block_buffer(card)[0] + constants()["kTbLines"]
 
+    def row_cores(self):
+        """(first core, cores) of a split card's island's rows but its own, the last."""
+        first = self.rows[0] * self.grid_x
+        return first, self.core - first
+
     def add_kernels(self, backend, launch, ranks, groups):
         """Its kernel on its core in `launch`, its block in L1, and on a card its port
         with its area of the host channel zeroed (before the launch)."""
@@ -521,7 +524,9 @@ class TensixDispatch:
         mhz = backend.mhz  # the wall clock's ticks a microsecond (chips.tick_mhz)
         self.tick_mhz = mhz  # its events' ticks a microsecond
         loopback = chips.chip(self.session.arch).multicast_loopback
-        rects = rectangles(self.nocs, loopback, self.rows)
+        # a split card: a write a core, its dispatchers' broadcasts would meet
+        # (hazards.md, Two broadcasts on one way)
+        rects = [] if self.rows else rectangles(self.nocs, loopback)
         values = {
             "kTdControl": self.control,
             "kTdRanks": ranks,
@@ -581,6 +586,8 @@ class TensixDispatch:
             args[after + c[name]] = int(value) & abi.M32
         for r, rect in enumerate(rects):
             args[c["kTdRect"] + 3 * r : c["kTdRect"] + 3 * r + 3] = rect
+        if self.rows:
+            args[c["kTdRect"] : c["kTdRect"] + 2] = self.row_cores()
         words = held_words(options["programs"])
         args[c["kTdHeld"] : c["kTdHeld"] + len(words)] = words
         if link is not None:

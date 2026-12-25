@@ -41,6 +41,12 @@ class Nocs:
     words: tuple
     panels: list
 
+    @property
+    def whole(self):
+        """The grid as one panel: a rectangle over the gaps between the panels, whose
+        tiles take no broadcast (BlackholeA0/NoC/MemoryMap.md, ROUTER_CFG_1)."""
+        return [(0, self.grid[0] - 1)]
+
 
 def nocs(grid, table, noc0, whole=False):
     """Nocs from the x | y << 16 words of every core in core order: `table` translated,

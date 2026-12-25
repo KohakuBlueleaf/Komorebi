@@ -210,6 +210,10 @@ there, so one multicast at a time is on the line and no rank collects for the ot
 caster waits for the word of every rank, casts the block's packets linked, waits for
 their acknowledgements and casts VALID.
 
+A caster inside its line goes round the whole row or column, so the line must be alone
+there on its NoC ([two broadcasts on one way](hazards.md#two-broadcasts-on-one-way)): a
+row is one line across the grid's panels, and a card split into islands refuses the class.
+
 What a rank reads and copies is a list of words the host writes to its L1
 (`komorebi.dsl.threads.regular.plan`): the line's corners and ranks, then for each of its
 blocks the pages to read and the runs of rows to copy from them. A class takes it with

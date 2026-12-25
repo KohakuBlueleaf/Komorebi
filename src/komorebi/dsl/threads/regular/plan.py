@@ -266,7 +266,7 @@ class Plan:
             return
         dram = self.threads[0] * self.threads[1] * self.left.tile_bytes
         for side, block, left in ((self.left, i, True), (self.right, j, False)):
-            ranks = self.line_ranks(shape, left)
+            ranks = shape.cores[0 if shape.lines(left) == "row" else 1]
             lines = math.ceil(len(side.whole) / block)
             size = block * shape.step * side.tile_bytes
             cast = blocks * (size / CAST_BYTES + CAST_START)
@@ -274,21 +274,10 @@ class Plan:
             reads = side.reads(block, shape.step)
             making = side.copies.sum() * COPY + reads * READ
             terms[f"making {side.name}"] = making / lines / ranks
-            wide = self.line_ranks(shape, left, whole=True)
-            dram += reads * side.tile_bytes * math.ceil(wide / ranks)
+            dram += reads * side.tile_bytes
         terms["DRAM"] = dram / DRAM_BYTES
         terms["write"] = i * j * WRITE + 3000
         shape.terms = terms
-
-    def line_ranks(self, shape, left, whole=False):
-        """The cores that take turns in a cast's line: a row's in one panel."""
-        columns, rows = shape.cores
-        if shape.lines(left) == "column":
-            return rows
-        if whole:
-            return columns
-        first = self.nocs.panels[0]
-        return min(columns, first[1] - first[0] + 1)
 
     def side(self, operand, left):
         """The operand's part of the program: `made` tiles a block, `staged` tiles of
@@ -298,7 +287,9 @@ class Plan:
         block = shape.block[0 if left else 1]
         rect = (0, 0, *shape.cores)
         noc = 0 if left else 1  # the left is cast by mover A, the right by mover B
-        lines = layout.broadcasts(self.nocs.grid, self.nocs.panels, rect, along, noc)
+        # a row is one line over the grid's panels: a caster inside a line goes round
+        # the whole row, and would meet another line on it (hazards.md)
+        lines = layout.broadcasts(self.nocs.grid, self.nocs.whole, rect, along, noc)
         blocks = {}  # own block: the (reads, copies) of each block of the loop
         staged, plane = 0, 0
         for number in range(math.ceil(len(operand.whole) / block)):

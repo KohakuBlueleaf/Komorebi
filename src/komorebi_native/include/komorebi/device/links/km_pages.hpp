@@ -3133,12 +3133,13 @@ namespace km {
                     if (!ncrisc_noc_reads_flushed(noc_index)) {
                         return false;
                     }
-                    const uint32_t ahead = (
-                        slot + packets - words[KM_PUT_RING_SENT / 4] - rings.slots
-                    );
-                    if (static_cast<int32_t>(ahead) <= 0) {
+                    // the slots from the first unsent to our last: a number the chip
+                    // spoiled is past the ring too, and waits here to the limit
+                    const uint32_t end = slot - words[KM_PUT_RING_SENT / 4] + packets;
+                    if (end <= rings.slots) {
                         return true;
                     }
+                    const uint32_t ahead = end - rings.slots;
                     // reread after the slots ahead could be sent (kRingPollCycles
                     // each): every core reading at once would hold the link core's NoC
                     const uint32_t wait = ahead < kRingPollMost ? ahead : kRingPollMost;

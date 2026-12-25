@@ -324,6 +324,7 @@ def turn(frame, node, value, call):
     buffer.block = pages
     broadcast.buffer, broadcast.loop = buffer, loops[0]
     loops[0]["casts"].append(name)
+    frame.compiled.turned.add(len(frame.compiled.broadcasts))
     frame.compiled.broadcasts.append(
         (
             broadcast.pattern,

@@ -152,9 +152,10 @@ typedef struct {
     uint32_t error, where; /* KMD_ERROR_*, KMD_WHERE_* */
     uint64_t start_mtime;  /* mtime at the start */
     /* grid port */
-    /* windows programmed: bits 0, 1 panels, 2 host, 3 to 5 work, 6 inspect */
-    uint32_t panels, opened;
-    volatile uint8_t* control[2]; /* every core's control block, through each panel */
+    /* windows programmed: bit 0 the grid's, 2 host, 3 to 5 work, 6 inspect, 7 link */
+    uint32_t opened;
+    uint32_t windows; /* the grid's open: one a panel, or one a core (a split card) */
+    volatile uint8_t* control; /* the control blocks through the first (grid_control) */
     /* sources and the host buffer */
     volatile uint32_t* host; /* the host buffer, through the host window */
     kmd_ring_t ring[KMD_SOURCES];

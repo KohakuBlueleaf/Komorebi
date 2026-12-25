@@ -375,7 +375,8 @@ enum {
 /* a reset's core: its L1, then its soft-reset register (cleared after each reset) */
 #define KMD_WIN_RESET 23u
 #define KMD_WIN_RESET_REGISTER 24u
-#define KMD_WIN_LINK 25u /* the link core's link area */
+#define KMD_WIN_LINK 25u  /* the link core's link area */
+#define KMD_WIN_CORES 32u /* a split card: core k of the island's KMD_WIN_CORES + k */
 
 /* The X280 ranks of a dynamic program in messages_handler's bits 32 to 39: work cluster
  * c's X280 cores 0 to count - 1 (count 1 to KM_X280_RANKS_MAX; 0: none). */
@@ -401,8 +402,9 @@ typedef struct {
     uint64_t event_depth;   /* event ring slots in the host buffer: a power of two */
     uint64_t columns;       /* column leaders that report READY, 1 to KMD_READY_MAX */
     uint64_t cores;         /* cores in core order; a group must lie inside */
-    uint64_t panels;        /* multicast rectangles, 1 or 2 */
-    uint32_t rect[2][4];    /* x_start, y_start, x_end, y_end of each */
+    uint64_t panels;        /* multicast rectangles, 1 or 2; 0: a window a core */
+    uint32_t rect[2][4];    /* x_start, y_start, x_end, y_end of each; 0 panels: the
+                             * first core and the cores in rect[0][0], rect[0][1] */
     uint64_t host_noc_addr; /* NoC address of the host buffer, 64-byte aligned */
     uint64_t pcie_x;        /* the PCIe tile that reaches it */
     uint64_t pcie_y;

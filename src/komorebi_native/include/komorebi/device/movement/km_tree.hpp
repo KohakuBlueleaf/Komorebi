@@ -95,9 +95,8 @@ namespace km {
         );
     }
 
-    // `bytes` from `source` to `target` on flat ranks first + k * stride, k < ranks, of
-    // this island: a multicast a NoC rectangle of whole runs (a NoC row, x one apart),
-    // each acknowledged before the next (hazards.md), the last one too. False: gave up.
+    // `bytes` from `source` to `target` on flat ranks first + k * stride, k < ranks: a
+    // multicast a rectangle of whole NoC rows, each acknowledged. False: gave up.
     inline bool cast_ranks(
         const Writer& writer,
         const km_command_t& command,
@@ -174,6 +173,56 @@ namespace km {
         return send(open[0]) && send(open[1]);
     }
 
+    // Whether `part` may be cast to: every rank of a whole card. A caster inside its
+    // rectangle goes round the grid, through what other cores cast (hazards.md).
+    inline bool casts_alone(const Writer& writer, const Group& part) {
+        const Islands view = islands_at(writer.args().control);
+        if (part.stride != 1 || part.size != view.ranks()) {
+            return false;
+        }
+#if defined(KM_ONE_ISLAND)
+        return true;
+#else
+        return (view.go() & KM_ISLAND_GO_ON) != 0;  // 0 on a split card
+#endif
+    }
+
+    // `bytes` from `source` to `target` on every rank of `part` but its first, all
+    // acknowledged: by cast_ranks when `alone`, else a write a rank. False: gave up.
+    inline bool give_ranks(
+        const Writer& writer,
+        const km_command_t& command,
+        const Group& part,
+        bool alone,
+        uint32_t source,
+        uint32_t target,
+        uint32_t bytes
+    ) {
+        const uint32_t first = core_of(part, 1);
+        if (alone) {
+            return (
+                cast_ranks(
+                    writer,
+                    command,
+                    first,
+                    part.stride,
+                    part.size - 1,
+                    source,
+                    target,
+                    bytes
+                )
+            );
+        }
+        for (uint32_t k = 0; k + 1 < part.size; k++) {
+            noc_async_write(
+                source,
+                writer.core_noc(writer.core_of(first + k * part.stride), target),
+                bytes
+            );
+        }
+        return cast_flushed(writer, command);
+    }
+
     // Writer: rank 0 (and each other island's leader) casts the sum (front of `cb`,
     // kept) into its island's ranks' slot 0, 1 at port KM_PORT_ALL_REDUCE; others emit.
     inline bool all_reduce_emit(
@@ -232,20 +281,19 @@ namespace km {
         if (part.size < 2) {
             return true;
         }
-        const uint32_t first = core_of(part, 1);
-        if (!cast_ranks(
+        const bool alone = casts_alone(writer, part);
+        if (!give_ranks(
             writer,
             command,
-            first,
-            part.stride,
-            part.size - 1,
+            part,
+            alone,
             get_read_ptr(cb),
             slot_addr(arrival, 0),
             bytes
         )) {
             return false;
         }
-        // the count after the pages, multicast as they were: 1 from a word at the same
+        // the count after the pages, sent as they were: 1 from a word at the same
         // 16-byte offset (KM_PORT_RIGHT's count, free); each port was cleared before
         const uint32_t count = (
             writer.args().control + KM_CONTROL_PORT +
@@ -256,11 +304,7 @@ namespace km {
             4 * KM_PORT_COUNT
         );
         *l1(one) = 1;
-        return (
-            cast_ranks(
-                writer, command, first, part.stride, part.size - 1, one, count, 4
-            )
-        );
+        return give_ranks(writer, command, part, alone, one, count, 4);
     }
 
 }  // namespace km
