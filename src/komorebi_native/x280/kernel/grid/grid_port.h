@@ -4,6 +4,11 @@
 
 #include "../kernel.h"
 
+/* The broadcast channel a kernel's multicast does not take (NOC_MULTICAST_WRITE_VC is
+ * class 2, buddy 0), so no line holds what a kernel's path reservation asks for. */
+#define GRID_VC_CLASS 2u
+#define GRID_VC_BUDDY 1u
+
 /* Programs one posted window per panel aimed at the control block `control` of every
  * core in the panel's rectangle. Returns KMD_ERROR_NONE or KMD_ERROR_WINDOW. */
 static inline uint32_t grid_open(kmd_t* dispatcher, uint32_t control) {
@@ -33,6 +38,12 @@ static inline uint32_t grid_open(kmd_t* dispatcher, uint32_t control) {
             return KMD_ERROR_WINDOW;
         }
         dispatcher->opened |= 1u << panel;
+        if (multicast) {
+            programmed.static_vc = 1u;
+            programmed.static_vc_class = GRID_VC_CLASS;
+            programmed.static_vc_buddy = GRID_VC_BUDDY;
+            (void)noc_configure_tlb_2m_ext(KMD_WIN_PANEL0 + panel, &programmed, 0);
+        }
         if (noc_verify_tlb_2m(KMD_WIN_PANEL0 + panel, &programmed) != 0) {
             return KMD_ERROR_WINDOW;
         }
