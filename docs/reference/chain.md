@@ -454,7 +454,7 @@ runs chains as one of the kernel form does: its parts call the same device calls
 `km_program`, and the walk of a chain command runs inside the one call of the part.
 The runtime's reader zeroes the chain's words once before its first command
 (`km::chain_start`) when a program of the run declares buffer 28 and has no dynamic
-handler (whose message bins take that index); a part does not call
+handler (whose fetched pages take that index); a part does not call
 it. The chain's stamps (`KM_CHAIN_STAMPS`) are not compiled into parts.
 
 A class made with `form="runtime"` and `chain=True` (or a `km.chain` method) walks a

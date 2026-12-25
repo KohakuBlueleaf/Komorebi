@@ -22,7 +22,9 @@ that takes them; its address is a command word (`results`).
 
 Measured on one Blackhole card (`--beside --messages 10000 --forwards 100 --repeat 3`):
 both exact in 3 of 3 runs (10,000 messages consumed, 10^6 forwards, no core gave up).
-The `RUN` command, min / median / max: 12,131 / 12,162 / 12,194 us against the hand
-program's 12,289 / 12,297 / 12,406 us. Kernel text 41,600 B against 43,040 B: the
+The `RUN` command, 2026-12-25, min / median / max: 3,779 / 3,782 / 3,786 us against the
+hand program's 2,850 / 2,857 / 2,882 us; why the class's compute loop takes longer is not
+looked into (they were equal while every message went through DRAM). Kernel text
+51,032 B against 52,224 B: the
 movers' are the same runtime kernels; the class's compute loop has no stall flag and
 no test of the probe's null messages.

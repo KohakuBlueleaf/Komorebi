@@ -64,17 +64,15 @@ python message_overlays.py --threads 10000 --steps 43 --repeat 3 --loads --addon
 
 ## Measured
 
-Card 0, 2026-11-14, AICLK 1,350 MHz before and after every run, host load 4.8 to 10.3,
-64-byte messages, queues of 16,384 messages, `max_live` 16,384. Times are the `RUN`
+2026-12-25, AICLK 1,350 MHz before and after every run, 64-byte messages, queues of 16,384 messages, `max_live` 16,384. Times are the `RUN`
 command's, from its submit by the dispatcher to its completion after the quiet end; a
 message is one handling (a lookup, a value or a report). Every run exact against the
-replay. The first row is example 14 in the same job; one core is a group of 3 cores (one
-rank and two counter tiles).
+replay. One core is a group of 3 cores (one rank and two counter tiles).
 
 | Case | Example 14 (bodies compiled in) | As parts, 3 slots | 2 slots | 1 slot |
 |---|---|---|---|---|
-| 120 cores, 10000 threads of 43 steps: 1,013,360 messages (7,292 to their own core), median of 10 (1 slot: of 3) | 10.83 ms, 93.6 M messages a second | 10.76 ms, 94.2 M a second, 354 loads | 10.77 ms, 94.1 M a second, 13,230 loads | 11.40 ms, 88.9 M a second, 97,394 loads |
-| 1 core, 138 threads of 300 steps: 82,938 messages, median of 3 (card 1, load 4 to 5) | 20.90 ms, 340 cycles a message | 21.69 ms, 353 cycles, 3 loads | 21.67 ms, 3 loads | 22.20 ms, 361 cycles, 601 loads |
+| 120 cores, 10000 threads of 43 steps: 1,013,360 messages (7,292 to their own core), median of 10 (1 slot: of 3) | 3.09 ms, 328 M messages a second | 4.13 ms, 245 M a second, 354 loads | 4.24 ms, 239 M a second, 6,700 loads | 4.94 ms, 205 M a second, 58,799 loads |
+| 1 core, 138 threads of 300 steps: 82,938 messages, median of 3 | 19.88 ms, 324 cycles a message | 24.84 ms, 404 cycles, 3 loads | 24.85 ms, 31 to 48 loads | 29.39 ms, 478 cycles, 2,623 loads |
 
 ```
 python ../14_message_handlers/message_handlers.py --threads 10000 --steps 43 --repeat 10
@@ -84,17 +82,15 @@ python message_overlays.py --count 3 --threads 138 --steps 300 --repeat 3 --load
 python ../14_message_handlers/message_handlers.py --count 3 --threads 138 --steps 300 --repeat 3
 ```
 
-- With a slot for each handler, the handlers as parts cost nothing measurable on the
-  grid, and 0.8 ms (3.8 %) on one core, where compute bounds the run: a core loads each
-  once, and a held handler costs one look at the slots' records per packet.
-- With two slots on the grid, a core loads 112 times in the run (one load per 77 messages
-  it handles) and the run takes the same time: it is bound by the queues in DRAM. On one
-  core with two slots the core loaded three times in the run, no more: no load replaced
-  a handler that a later packet needed.
-- With one slot, a load costs the run about 0.85 µs on one core (601 loads, +0.51 ms) and
-  0.8 µs a core on the grid.
-- A packet's handlers that the core holds go first. Without that order, the same runs
-  loaded 20,249 times (two slots, grid) and 5,137 times (one slot, one core, 28.70 ms).
+- With a slot for each handler, the handlers as parts cost 1.0 ms on the grid and 5.0 ms
+  (25 %) on one core, though a core loads each once: the reader groups every packet by
+  handler, and compute calls a part a group.
+- With two slots on the grid a core loads 57 times in the run, one load in about 150
+  messages, for 0.1 ms more.
+- With one slot the 2,623 loads on one core take 4.6 ms, 1.7 µs each.
+- A packet's handlers that the core holds go first. Without that order, when every message
+  went through DRAM, the runs with two slots loaded 20,249 times on the grid against
+  13,230.
 - `--addon` (card 0, 2026-11-16): report is not loaded. The program's handlers are
   lookup and value, and `run.addon("report", ..., message=True, number=3)` adds report
   to the live run before `RUN` as dynamic handler 3, overlay 3

@@ -591,7 +591,7 @@ the far link core's tile.
   each inside the 160 KiB buffer; one card's builds do not change (44,880 and 43,040).
 - By default (`hold_links=False`) a dynamic program runs over any group, on a split
   card, two cards or more islands: a message for a rank of another island is a delivery by the link service (`km_deliver.hpp`, `KM_DELIVER`):
-  the writer hands the bin to its link core (op 5, confirmed), the lead page CPU pushes
+  the writer hands it to its link core (op 5, confirmed), the lead page CPU pushes
   it into a staging slot of the far island's link core, which reserves on the rank's
   counter tile, writes the queue and commits by the mark; the links carry pages
   meanwhile, and the dispatchers' waves (`waves.h`) end the run. A direct pair

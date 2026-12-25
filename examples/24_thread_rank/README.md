@@ -76,17 +76,17 @@ python islands.py --first 106 --ranks 26                   # both islands, both 
 
 ## Numbers
 
-A Blackhole p150a at AICLK 1,350 MHz, 2026-11-14, host load 4 to 5, one run each:
+A Blackhole p150a at AICLK 1,350 MHz, 2026-12-25, one run each:
 
 | | `--x280 1 --seeds 4 --hops 2` | default |
 |---|---|---|
 | messages to the X280 ranks | 96 | 39,168 |
 | messages from the X280 ranks to the cores | 72 | 38,784 |
 | consumed at the cores / at the X280 ranks | 24 / 24 | 384 / 384 |
-| the `RUN`, host submit to done | 0.6 ms | 14.5 ms |
+| the `RUN`, host submit to done | 0.5 ms | 15 ms |
 
 Every consumer exact in both, no X280 rank gave up, no send rejected. The default run
-moves 77,952 messages across in 14.5 ms, about 0.19 µs a crossing over the four X280
+moves 77,952 messages across in 15 ms, about 0.19 µs a crossing over the four X280
 ranks and 12 cores together, the host's time around the wait included.
 
 On two cards, `islands.py --first 106 --ranks 26` (the group's 26 cores, 12 on island
