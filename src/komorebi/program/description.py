@@ -771,13 +771,13 @@ class Dynamic:
             *(fetched if self.fetch_pages else []),
         ]
 
-    def slots_bytes(self, cores):
-        """L1 bytes of the slots each of `cores` cores has for the others' messages, and
-        of their counts (km_slots.hpp)."""
+    def slots_bytes(self):
+        """L1 bytes of the slots a core has for the others' messages, and of their
+        counts (km_slots.hpp)."""
         h, _ = messages_header()
         long = self.message_bytes > h["kSlotsLong"]
-        deep = h["kSlotsDeepLong"] if long else h["kSlotsDeep"]
-        return h["kSlotsLines"] + cores * deep * self.message_bytes
+        slots = h["kSlotsAllLong"] if long else h["kSlotsAll"]
+        return h["kSlotsLines"] + slots * self.message_bytes
 
     def fetch_area(self):
         """L1 bytes of a core's fetches: their lines and records, then

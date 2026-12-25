@@ -193,7 +193,7 @@ class MemoryMixin:
         messages = getattr(program, "messages", None)
         if messages is not None:
             cores = self.grid[0] * self.grid[1]
-            rows.append(("messages between cores (slots)", messages.slots_bytes(cores)))
+            rows.append(("messages between cores (slots)", messages.slots_bytes()))
             if messages.direct:
                 rows.append(
                     ("direct messages (tables, slots)", messages.direct_bytes(cores))
