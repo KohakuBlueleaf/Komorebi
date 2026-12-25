@@ -44,16 +44,36 @@ namespace km {
     }
 
 #if KM_ORDERED
-    // An ordered run: whether this core says that all have left: each adds one, then
-    // reads the count. The add's own answer can be wrong (hazards.md); two may say it.
+    // Whether this core says that all have left. It adds one and is told how many came
+    // before; that can come too large or never (hazards.md), so the count decides.
     inline bool left_last(
         const Core& core, uint64_t counter, uint32_t count, bool& last
     ) {
-        volatile tt_l1_ptr uint32_t* got = out_slot(core.args().control, kOutHello);
-        noc_semaphore_inc(counter, 1);
+        volatile tt_l1_ptr uint32_t* before = out_slot(core.args().control, kOutHello);
+        volatile tt_l1_ptr uint32_t* got = out_slot(core.args().control, kOutAck);
+        before[0] = 0xFFFFFFFFu;  // as where no answer comes
+        invalidate_l1_cache();    // the store lands before the answer can
+        noc_fast_atomic_increment<noc_mode, true>(
+            noc_index,
+            write_at_cmd_buf,
+            counter,
+            NOC_UNICAST_WRITE_VC,
+            1,
+            31,
+            false,
+            false,
+            reinterpret_cast<uint32_t>(before)
+        );
+        atomic_return_reset(noc_index, write_at_cmd_buf);
         if (!core.flushed(kFlushAtomics, kStWriter)) {
             return false;
         }
+        invalidate_l1_cache();
+        last = false;
+        if (before[0] < count - 1) {
+            return true;
+        }
+        // not to a slot of wait_left, whose last read may still be under way
         noc_async_read(counter, reinterpret_cast<uint32_t>(got), 16);
         if (!core.flushed(kFlushReads, kStWriter)) {
             return false;

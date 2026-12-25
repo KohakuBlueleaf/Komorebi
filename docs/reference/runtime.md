@@ -238,8 +238,10 @@ acknowledged once the tile's stop flag is set.
 
 In an ordered program (`km.Program(ordered=True)`, `KM_ORDERED`) no core waits for the
 reports of others. Each adds one to the word at the group's first core with an atomic that
-returns the old value, and the core that finds all the others counted clears the word and
-acknowledges. A result word is that last core's. Command n lies in ring slot n modulo the
+returns the old value. A core told that others are still to come is done; one told that it
+is the last, or told nothing or nonsense ([hazards](hazards.md)), reads the word itself and
+acknowledges if all are counted. The dispatcher clears the word before the next command in
+that slot. A result word is that last core's. Command n lies in ring slot n modulo the
 depth, so that a core looks for its next command in one place (`km::look`): a slot is not
 used again before the command in it is done, and a busy core misses none.
 

@@ -200,11 +200,13 @@ drew numbers from one counter got, about once in 50,000 draws, the right old val
 with a constant such as `0xc0f84245`; the add itself was right. Every time it was the one
 missing number with that constant's bits added. The constant was the same for all cores,
 another one after a rebuild and for another place of the counter. It came with the counter
-in words 5, 7, 9, 11, 13, 15 and 21 to 31 (odd) of an array, and not in 6,392 commands with
-no use of the value. What the constant is, was not found; that it depends on the counter's
-place in L1 is measured. So no check of the value makes it safe: a program never acts on it.
-The completion of an ordered program adds one, waits until that has landed and reads the
-count itself (`km::left_last`).
+in words 5, 7, 9, 11, 13, 15 and 21 to 31 (odd) of an array; even words were not tried, so
+they are not known to be safe. What the constant is, was not found; that it depends on the
+counter's place in L1 is measured. So no check of the value makes it safe: a program does
+not take its work from it. Without its use the same 6,392 commands were all right.
+The completion of an ordered program (`km::left_last`) uses it in one direction alone: no
+value was seen below the right one, so a core told that others are still to come is not the
+last. Whether all are in it reads from the count itself.
 
 **The guard.** For a dynamic run, a switch: the tails live on counter tiles, the last
 cores of the run's group (`counters`, 2 by default, 1 to 4), which only answer. A lost
