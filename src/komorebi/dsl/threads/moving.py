@@ -293,7 +293,7 @@ class Moving:
             f"{self.batch[0] if self.batch else 0};",
             f"    static constexpr uint32_t kUnits[] = {{{units}}};",
             f"    static constexpr bool kFramed[] = {{{framed}}};",
-            "    static constexpr km::ThreadLayout kLayout = {"
+            "    static constexpr km::ThreadLayout kLayout KM_IN_L1(layout) = {"
             + ", ".join(map(str, layout))
             + "};",
             "",
