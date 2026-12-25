@@ -1,23 +1,20 @@
-// The floats of a thread's lines: each operation the fp32 numpy gives, bit for bit, on
-// a chip whose CPUs have float instructions (Blackhole's), on one without and on the
-// host. The instructions read and write a denormal as a zero; software keeps it.
+// The floats of a thread's lines, numpy's fp32 bit for bit on every chip and the host;
+// but the float instructions of Blackhole's CPUs read and write a denormal as a zero.
 #pragma once
 
 #include <stdint.h>
 
 #include "km_bits.hpp"
 
-// Around a thread's lines and what they call. The runtime compiles kernels with
-// -ffast-math, which makes x / 3 a product, a / c + b / c one quotient and a * b + c
-// one rounding. Not around code of the vector unit, which then does not compile.
-#define KM_FLOATS_BEGIN        \
+// Around a thread's lines: without the runtime's -ffast-math, x / 3 is no product and
+// a * b + c two roundings. Code of the vector unit does not compile inside.
+#define KM_FLOATS_BEGIN         \
     _Pragma("GCC push_options") \
         _Pragma("GCC optimize(\"no-fast-math\", \"fp-contract=off\")")
 #define KM_FLOATS_END _Pragma("GCC pop_options")
 
-// Whether this CPU's floats are its instructions: pack's of a Blackhole kernel built
-// with the compute option enable_trisc2_rvv. It has none for `/` and the root, which
-// the compiler does not know: there a line calls km::quotient and km::root.
+// Whether this CPU's floats are instructions: pack's with the compute option
+// enable_trisc2_rvv. It has none for `/` and the root, which the compiler emits still.
 #if defined(__riscv_flen)
 #define KM_FLOAT_INSTRUCTIONS 1
 #else
@@ -43,15 +40,19 @@ extern "C" {
 __attribute__((weak, used)) float __addsf3(float a, float b) {
     return a + b;
 }
+
 __attribute__((weak, used)) float __subsf3(float a, float b) {
     return a - b;
 }
+
 __attribute__((weak, used)) float __mulsf3(float a, float b) {
     return a * b;
 }
+
 __attribute__((weak, used)) float __floatsisf(int32_t x) {
     return static_cast<float>(x);
 }
+
 __attribute__((weak, used)) float __floatunsisf(uint32_t x) {
     return static_cast<float>(x);
 }
@@ -72,9 +73,8 @@ namespace km {
         return __builtin_bit_cast(uint32_t, x);
     }
 
-    // int(x): toward zero, its word mod 2^32; 0 of an infinity or NaN, where Python
-    // raises. From the bits: the CPU's own conversion rounds to nearest whatever is
-    // asked of it, and nothing else makes an integer of a float.
+    // int(x), mod 2^32; 0 of an infinity or NaN. From the bits, the one place a float
+    // becomes an integer: the CPU's conversion rounds to nearest whatever is asked.
     inline uint32_t whole(float x) {
         const uint32_t bits = bits_of(x);
         const int32_t up = static_cast<int32_t>(bits >> 23 & 0xFF) - 150;
@@ -120,9 +120,8 @@ namespace km {
         return (bits & 0x7FFFFF) | 0x800000;
     }
 
-    // a / b, rounded as IEEE's: an estimate in floats less than a unit off, and the
-    // remainder, whose low 32 bits are all of it, says whether the next number is
-    // nearer. No quotient lies halfway.
+    // a / b, rounded as IEEE's: an estimate less than a unit off, then the remainder,
+    // whose low 32 bits are all of it, tells the nearer. No quotient lies halfway.
     KM_ONCE inline float quotient(float a, float b) {
         const uint32_t from = bits_of(a), by = bits_of(b);
         const auto far = [](uint32_t bits) {  // not of 2^-48 to 2^48: nor 0, nor NaN
@@ -180,8 +179,16 @@ namespace km {
     KM_ONCE inline float turned(uint32_t bits, uint32_t& quarters) {
         // The binary digits of 2 / pi, after 32 zeros. Those before `at` make whole
         // turns, so the low 96 bits of the product with the 96 from there are all.
-        static const uint32_t kDigits[] = {0,          0xA2F9836E, 0x4E441529, 0xFC2757D1,
-                                           0xF534DDC0, 0xDB629599, 0x3C439041, 0xFE5163AB};
+        static const uint32_t kDigits[] = {
+            0,
+            0xA2F9836E,
+            0x4E441529,
+            0xFC2757D1,
+            0xF534DDC0,
+            0xDB629599,
+            0x3C439041,
+            0xFE5163AB
+        };
         const uint32_t digits = (bits & 0x7FFFFF) | 0x800000;
         const uint32_t at = (bits >> 23 & 0xFF) - 120, down = at % 32;
         const auto word = [&](uint32_t k) {

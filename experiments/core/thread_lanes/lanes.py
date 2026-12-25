@@ -1,6 +1,6 @@
-"""The two segments of examples/35_threads/path.py's thread run five ways on one core:
-as threads are compiled today, with the core's own float instructions, in pack's vector
-registers and in the lanes of the vector unit. See README.md."""
+"""The two segments of examples/35_threads/path.py's thread run six ways on one core:
+in software float, with the core's own float instructions, in pack's vector registers
+and in the lanes of the vector unit. See README.md."""
 
 import argparse
 import os
@@ -29,7 +29,7 @@ STEP_OUT = 2 * PACKETS * 4
 SCATTER_OUT = STEP_OUT + RAYS * STEP_WORDS
 WAY_WORDS = SCATTER_OUT + RAYS * SCATTER_WORDS
 WAYS = (
-    "software float (threads today)",
+    "software float",
     "float instructions, library divide and root",
     "float instructions, Newton divide and root",
     "pack's vector registers",

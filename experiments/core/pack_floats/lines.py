@@ -104,7 +104,9 @@ def pairs(rng, count, kind):
         x = floats((words & 0x7FFFFF) | 0x3F800000).astype(np.float64)
         between = x[:, 0] + 2.0**-24
         root = np.arange(count) % 2 == 1
-        a = np.where(root, between * between * 4.0 ** (words[:, 2] % 8), between * x[:, 1])
+        a = np.where(
+            root, between * between * 4.0 ** (words[:, 2] % 8), between * x[:, 1]
+        )
         words[:, 0] = a.astype(np.float32).view(np.uint32)
         words[:, 1] = (words[:, 1] & 0x7FFFFF) | 0x3F800000
     every = np.array([*EDGES, *(e | 1 << 31 for e in EDGES)], np.uint32)
@@ -135,7 +137,9 @@ def main():
             for name, one, wanted, small in zip(REAL, got, real, tiny, strict=True):
                 off = different(one, wanted, None, True)
                 note(found[name], off, off & ~small, words, one, wanted)
-            for name, one, wanted in zip(WORD, program.word.read().T, word, strict=True):
+            for name, one, wanted in zip(
+                WORD, program.word.read().T, word, strict=True
+            ):
                 off = one != wanted
                 note(found[name], off, off, words, one, wanted)
 

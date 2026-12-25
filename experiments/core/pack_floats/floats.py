@@ -123,7 +123,8 @@ def ran(session, words, own_float):
             [(x, y, [tensor.address, k]) for k, (x, y) in enumerate(places)],
         )  # fmt: skip
     launch.kernel(
-        str(KERNELS / "facts.cpp"), where, 2, [], [], [], [(x, y, [nonce]) for x, y in places],
+        str(KERNELS / "facts.cpp"), where, 2, [], [], [],
+        [(x, y, [nonce]) for x, y in places],
         math_fidelity="HiFi4",
         flags=[("fp32_dest_acc_en", True), ("enable_trisc2_rvv", own_float)],
     )  # fmt: skip
@@ -178,7 +179,9 @@ def main():
             for own, way in ((True, "instructions"), (False, "software")):
                 results.append(ran(session, words, own))
                 judged(way, kind, words, results[-1])
-            for name, one, other in zip(LIBRARY, *(r[16:] for r in results), strict=True):
+            for name, one, other in zip(
+                LIBRARY, *(r[16:] for r in results), strict=True
+            ):
                 off = different(one, other, None, True)
                 print(f"  {name}: {off.sum():,} differ between the two builds")
 

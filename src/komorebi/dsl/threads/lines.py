@@ -461,9 +461,9 @@ class Lines:
     @staticmethod
     def quotient(a, b, number):
         """a / b, by a power of two the product it is."""
-        if number and abs(math.frexp(number)[0]) == 0.5 and 2**-126 <= abs(number):
-            if abs(number) <= 2.0**126:
-                return Value(f"({a} * {float_text(1 / number)})", F32)
+        size, power = math.frexp(number or 0)
+        if abs(size) == 0.5 and abs(power) < 126:
+            return Value(f"({a} * {float_text(1 / number)})", F32)
         return Value(f"km::quotient({a}, {b})", F32)
 
     def truth(self, node):

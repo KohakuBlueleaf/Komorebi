@@ -1,8 +1,7 @@
-"""Rejects a kernel whose linked ELF holds an instruction its Tensix core lacks (each
-group documented as absent; the build allows them where the pack thread's vector flags
-imply F), a float's cast to an integer, a call of libgcc's 64-bit division, or a
-vector-unit word its chip computes otherwise than the Blackhole word it was written as
-(chips.Chip.insn_refusal)."""
+"""Rejects a kernel whose linked ELF holds an instruction its Tensix core lacks (the
+pack thread's vector flags let the compiler emit it) or computes otherwise: a float's
+cast to an integer, a vector-unit word of another chip (chips.Chip.insn_refusal);
+or a call of libgcc's 64-bit division."""
 
 import hashlib
 import os

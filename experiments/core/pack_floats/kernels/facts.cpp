@@ -22,11 +22,11 @@ namespace {
         return __builtin_bit_cast(uint32_t, x);
     }
 
-#define KM_FLOAT_CXX(name, expression)                                              \
-    __attribute__((noinline)) uint32_t name(uint32_t a, uint32_t b, uint32_t c) {   \
-        const float x = number(a), y = number(b), z = number(c);                    \
-        (void)y, (void)z;                                                           \
-        return expression;                                                          \
+#define KM_FLOAT_CXX(name, expression)                                            \
+    __attribute__((noinline)) uint32_t name(uint32_t a, uint32_t b, uint32_t c) { \
+        const float x = number(a), y = number(b), z = number(c);                  \
+        (void)y, (void)z;                                                         \
+        return expression;                                                        \
     }
 
     // The C library's, on the instructions or on the software of the build.
@@ -38,22 +38,22 @@ namespace {
 #if defined(__riscv_vector)
 
     // Of the operands' bits a and b in registers fa and fb; `out` an integer register.
-#define KM_TO_INT(name, text)                                                       \
-    inline uint32_t name(uint32_t a, uint32_t b, uint32_t c) {                      \
-        float x = number(a), y = number(b), z = number(c), t;                       \
-        uint32_t out;                                                               \
-        asm volatile(text                                                           \
-                     : [out] "=&r"(out), [t] "=&f"(t)                               \
-                     : [x] "f"(x), [y] "f"(y), [z] "f"(z), [a] "r"(a)               \
-                     : "v1", "v2");                                                 \
-        return out;                                                                 \
+#define KM_TO_INT(name, text)                                         \
+    inline uint32_t name(uint32_t a, uint32_t b, uint32_t c) {        \
+        float x = number(a), y = number(b), z = number(c), t;         \
+        uint32_t out;                                                 \
+        asm volatile(text                                             \
+                     : [out] "=&r"(out), [t] "=&f"(t)                 \
+                     : [x] "f"(x), [y] "f"(y), [z] "f"(z), [a] "r"(a) \
+                     : "v1", "v2");                                   \
+        return out;                                                   \
     }
 #define KM_TO_FLOAT(name, text) KM_TO_INT(name, text "; fmv.x.w %[out], %[t]")
-#define KM_VECTOR(name, text)                                                       \
-    KM_TO_INT(                                                                      \
-        name,                                                                       \
-        "vsetivli zero, 1, e32, m1, ta, ma; vfmv.s.f v1, %[x]; " text               \
-        "; vmv.x.s %[out], v2"                                                      \
+#define KM_VECTOR(name, text)                                         \
+    KM_TO_INT(                                                        \
+        name,                                                         \
+        "vsetivli zero, 1, e32, m1, ta, ma; vfmv.s.f v1, %[x]; " text \
+        "; vmv.x.s %[out], v2"                                        \
     )
 
     KM_TO_FLOAT(add, "fadd.s %[t], %[x], %[y]")
@@ -77,8 +77,8 @@ namespace {
 
     KM_FLOAT_CXX(add, bits(x + y))
     KM_FLOAT_CXX(subtract, bits(x - y))
-    KM_FLOAT_CXX(multiply, bits(x * y))
-    KM_FLOAT_CXX(fused, bits(x * y + z))
+    KM_FLOAT_CXX(multiply, bits(x* y))
+    KM_FLOAT_CXX(fused, bits(x* y + z))
     KM_FLOAT_CXX(equal, x == y)
     KM_FLOAT_CXX(less, x < y)
     KM_FLOAT_CXX(at_most, x <= y)
@@ -110,6 +110,7 @@ namespace {
     }
 
 }  // namespace
+
 KM_FLOATS_END
 #endif
 
@@ -122,11 +123,26 @@ void kernel_main() {
 #ifdef TRISC_PACK
     volatile uint32_t* out = reinterpret_cast<volatile uint32_t*>(out_address);
     operations<
-        add, subtract, multiply, fused, equal, less, at_most, least, most, from_signed,
-        from_unsigned, to_signed, to_unsigned, vector_signed, vector_unsigned,
-        vector_nearest, exponential, logarithm, sine, cosine>(
-        reinterpret_cast<const uint32_t*>(in_address), out + layout::kHead
-    );
+        add,
+        subtract,
+        multiply,
+        fused,
+        equal,
+        less,
+        at_most,
+        least,
+        most,
+        from_signed,
+        from_unsigned,
+        to_signed,
+        to_unsigned,
+        vector_signed,
+        vector_unsigned,
+        vector_nearest,
+        exponential,
+        logarithm,
+        sine,
+        cosine>(reinterpret_cast<const uint32_t*>(in_address), out + layout::kHead);
     asm volatile("fence" ::: "memory");
     out[0] = nonce;
     asm volatile("fence" ::: "memory");
