@@ -354,8 +354,15 @@ Nearest.point (nearest.py:25): moving (km.go at line 26); 2 stops, 3 segments
 With the 8 frames a core has by itself the run took 9.4 ms: a thread that finds no
 frame goes round its core until one is free.
 
-A batch method runs on a card only. To try the rest on the host, derive a class that
-writes `scores` as a plain method, one point to its 32 scores.
+The host runs it too, with the products in numpy; as before, without `busy` and `batch`:
+
+```python
+program = Nearest.on_host(
+    points=points, weights=centres.T, bias=-(centres**2).sum(1) / 2
+)
+program.run(Nearest.point, POINTS)
+assert (program.nearest.read() == in_numpy(points, centres)).all()
+```
 
 ## When a line is refused
 

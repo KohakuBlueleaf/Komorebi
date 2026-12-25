@@ -3,33 +3,12 @@
 #pragma once
 
 #include "km_batch.hpp"
+#include "km_half.hpp"
 #include "km_threads.hpp"
 
 KM_FLOATS_BEGIN
 
 namespace km {
-
-    // A float to bfloat16's bits, half to even.
-    inline uint32_t half_of(float value) {
-        uint32_t bits;
-        __builtin_memcpy(&bits, &value, 4);
-        return (bits + 0x7FFF + (bits >> 16 & 1)) >> 16;
-    }
-
-    // A value of a bfloat16 matrix, its 16 bits.
-    struct Half {
-        uint16_t bits;
-    };
-
-    inline Half half(float value) {
-        return {static_cast<uint16_t>(half_of(value))};
-    }
-
-    // A word's: 0 and 1 at once, for a CPU makes a float of a word slowly.
-    inline Half half(uint32_t word) {
-        return word < 2 ? Half{static_cast<uint16_t>(word * 0x3F80u)}
-                        : half(float(word));
-    }
 
     // Row `row` of the `columns` bfloat16 tiles at `tiles`: the floats, then zeros.
     template <uint32_t N>

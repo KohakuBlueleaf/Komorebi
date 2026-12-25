@@ -612,12 +612,25 @@ def test_a_functions_own_line_is_named(thread, function, cause, instead):
     assert cause in text and instead in text.split(cause, 1)[1]
 
 
-def test_a_state_named_as_the_programs_own_is_refused():
-    with pytest.raises(km.ProgramError, match="give the state another name"):
+@pytest.mark.parametrize(
+    "name, kind, cause",
+    [
+        ("report", "state", "program.report is the program's own"),
+        ("status", "state", "program.status is the program's own"),
+        ("ranks", "state", "ranks= is a keyword of the make"),
+        ("frames", "constant", "frames= is a keyword of the make"),
+    ],
+)
+def test_a_state_named_as_the_programs_own_is_refused(name, kind, cause):
+    @km.thread
+    def t(self, i: km.u32):
+        km.emit(self.keys[0], i)
 
-        class Named(km.Program):
-            report: km.Home[km.u32, 4]
-
-            @km.thread
-            def t(self, i: km.u32):
-                km.emit(self.report[0], i)
+    body = {"__annotations__": {"keys": km.Home[km.u32, 4]}, "t": t}
+    if kind == "state":
+        body["__annotations__"][name] = km.Home[km.u32, 4]
+    else:
+        body[name] = km.constant(4)
+    with pytest.raises(km.ProgramError) as refusal:
+        type("Named", (km.Program,), body)
+    assert f"Named.{name}: {cause}; give the {kind} another name" in str(refusal.value)

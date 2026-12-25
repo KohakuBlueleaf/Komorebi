@@ -155,7 +155,7 @@ Its types are one question's and one answer's. The thread that asks does not kno
 |---|---|
 | `x = km.rows(f(q) for q in questions)` | row i the floats f makes of question i, once a method |
 | `x = km.rows(questions)` | the same of questions that are `km.Floats[n]` |
-| `y = f(g(x, self.w))` | g a product (`return a @ w`), f any [tile functions](classes.md) of one matrix |
+| `y = f(g(x, self.w))` | g a product (`return a @ w`), f any [tile functions](classes.md) of one matrix that work on each value by itself |
 | `y = f(g(x, self.w, self.b))` | the same with g `return a @ w + b`, b a row |
 | `return y` | row i is question i's answer: as many columns as the answer has floats |
 
@@ -223,8 +223,12 @@ Threads run on one card.
 make's keywords without a session and gives a program with the same `run`, states and
 errors. It is the C++ a core would run, for `ranks` ranks (default 8) in one process,
 their messages in an order that `seed=` changes. It has no times of a card, no `busy` and
-no `batch`. A batch method's products need a core: derive a class that writes the method
-as a plain one, a question to its answer. Building it takes g++ or clang++.
+no `batch`. Building it takes g++ or clang++. A batch method's rows come from the same C++;
+its products and tile functions are worked out by numpy, and what a card's compiler
+refuses in them is refused here too. Matrices are kept in their formats, but numpy does not
+round as the matrix unit does: small whole numbers come out as on a card; other values
+differ, by 0.2 % of the answers' root mean square in two layers at HiFi4 and 0.9 % in four
+with `bfp8_b` weights at HiFi2.
 
 ```python
 program = Lookup.on_host(table=table, values=values)

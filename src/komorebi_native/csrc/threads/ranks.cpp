@@ -25,7 +25,6 @@ namespace km {
     };
 
     std::vector<std::vector<Message>> queues;
-    uint64_t sent = 0;
 
     struct Packet {
         uint32_t count;
@@ -84,7 +83,6 @@ namespace km {
             for (uint32_t& word : line_.words) {
                 word = 0xBAD0BAD0;  // a word nobody writes is one nobody may read
             }
-            sent++;
         }
 
         void give_up(uint32_t, uint32_t site, uint32_t seen) {
@@ -92,7 +90,7 @@ namespace km {
         }
 
         static void stop(const char* why, uint32_t a, uint32_t b) {
-            std::printf("%s %u %u\n", why, a, b);
+            std::fprintf(stderr, "%s %u %u\n", why, a, b);
             std::exit(3);
         }
 
@@ -112,6 +110,46 @@ static uint32_t next(FILE* file) {
         std::exit(4);
     }
     return word;
+}
+
+// Answers a packet's questions to the batch method: their rows go out on stdout, the
+// answers come in on stdin (making/host.py works them out).
+template <typename Program, typename Run>
+static void answer(Run& run, const km::Packet& packet) {
+    if constexpr (Program::kBatch != 0) {
+        std::vector<const volatile uint32_t*> asked;
+        for (uint32_t index = 0; index < packet.count; index++) {
+            const volatile uint32_t* in = packet[index];
+            if (*packet.handler == Program::kBatch) {
+                asked.push_back(in);
+            }
+        }
+        const uint32_t count = asked.size();
+        if (count == 0) {
+            return;
+        }
+        std::vector<uint32_t> rows(count * Program::kRow);
+        auto fill = [&] {
+            for (uint32_t row = 0; row < count; row++) {
+                Program::row(asked[row], &rows[row * Program::kRow]);
+            }
+        };
+        if (!km::faultless(fill)) {
+            km::Messages::stop("fault", km::thread_fault.site, km::thread_fault.seen);
+        }
+        std::fwrite(&count, 4, 1, stdout);
+        std::fwrite(rows.data(), 4, rows.size(), stdout);
+        std::fflush(stdout);
+        run.batch(count);
+        for (const volatile uint32_t* in : asked) {
+            volatile uint32_t* message = run.answering(in);
+            for (uint32_t word = 0; word < Program::kAnswer; word++) {
+                message[2 + word] = next(stdin);
+            }
+            run.answered();
+        }
+        run.batch_end();
+    }
 }
 
 // ranks IN OUT: the run's words, then the states' rows; the rows and the status after
@@ -181,11 +219,15 @@ int main(int, char** argv) {
         std::vector<km::Message>& queue = km::queues[rank];
         const uint32_t most = queue.size() < 32 ? queue.size() : 32;
         const uint32_t count = 1 + random() % most;
-        std::shuffle(queue.begin(), queue.end(), random);  // any may overtake any
+        for (uint32_t last = queue.size(); last > queue.size() - count; last--) {
+            std::swap(queue[last - 1], queue[random() % last]);  // any overtakes any
+        }
         const std::vector<km::Message> taken(queue.end() - count, queue.end());
         queue.erase(queue.end() - count, queue.end());
         bind(rank);
-        runs[rank].packet({count, taken.data(), &messages[rank].handler_});
+        const km::Packet packet = {count, taken.data(), &messages[rank].handler_};
+        runs[rank].packet(packet);
+        answer<Layout>(runs[rank], packet);
     }
     uint32_t units = 0;
     for (uint32_t rank = 0; rank < ranks; rank++) {
@@ -202,6 +244,5 @@ int main(int, char** argv) {
     }
     std::fwrite(frames.data(), 4, frames.size(), out);
     std::fclose(out);
-    std::printf("sent %llu\n", static_cast<unsigned long long>(km::sent));
     return 0;
 }

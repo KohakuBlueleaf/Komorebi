@@ -5,8 +5,10 @@ its answer a row a question. The threads run in that handler's message loop."""
 import ast
 import inspect
 import types
+from contextlib import contextmanager
 from dataclasses import dataclass
 
+from komorebi.dsl.compile.records import Refused
 from komorebi.dsl.compile.source import Where, file_of, refuse, source_of
 from komorebi.dsl.compile.tiles.products import is_product
 from komorebi.dsl.front import front
@@ -14,6 +16,7 @@ from komorebi.dsl.front.names import spelling
 from komorebi.dsl.threads.front import F32, HALF, Array, type_of
 from komorebi.dsl.threads.graph import said_method
 from komorebi.dsl.threads.owner import km_name, returned, self_name
+from komorebi.dsl.tile.ir import INLINE_WAY
 
 FIRST = 3  # a question's word of its first value
 QUESTIONS = 32  # a tile's rows
@@ -28,6 +31,19 @@ class Made:
     columns: int
     line: int
     read: bool = False  # by a product: kept in bfloat16
+
+
+@dataclass(frozen=True)
+class Product:
+    """A line's product: the fields it makes and reads, the weights' and the bias's
+    names, the tile function its sums go through (or None), the call."""
+
+    made: str
+    left: str
+    weights: str
+    bias: str | None
+    through: front.TileFunction | None
+    node: ast.AST
 
 
 class Rows(front.Array):
@@ -58,6 +74,16 @@ class Runtime:
         )
 
 
+@contextmanager
+def refused_here():
+    """A tile function the tile compiler refuses, with the way a batch method has."""
+    try:
+        yield
+    except Refused as error:
+        way = "work that part out in the thread, from the answer"
+        raise Refused(str(error).replace(INLINE_WAY, way)) from error
+
+
 def product_of(function):
     """The `a @ w` a tile function of `return a @ w` or `return a @ w + b` returns, its
     parameters in that order; None of another."""
@@ -73,6 +99,20 @@ def product_of(function):
 
 def biased(function):
     return len(inspect.signature(function.function).parameters) == 3
+
+
+def together(functions):
+    """One tile function that does each of `functions` in turn; None of none."""
+    if len(functions) < 2:
+        return functions[0] if functions else None
+
+    def each_in_turn(x):
+        for function in functions:
+            x = function.function(x)
+        return x
+
+    each_in_turn.__name__ = "_".join(function.name for function in functions)
+    return front.TileFunction(each_in_turn)
 
 
 def product_alone(function, name):
@@ -111,6 +151,7 @@ class Batch:
         self.names = self.function.__globals__
         self.fields, self.lines, self.weights = {}, [], []
         self.biases = []  # of the weights: one row, added to every row
+        self.products = []
         self.functions = {}  # the tile functions the handler's lines call
         self.scope, self.filled = {}, None
         said = f"km.{spelling('batch_questions')}({QUESTIONS})"
@@ -212,8 +253,7 @@ class Batch:
                     "line does after its product is worked out in place",
                     "give it one matrix",
                 )
-            around.append(f"tile_{function.name}")
-            self.functions[around[-1]] = function
+            around.insert(0, function)
             inner = inner.args[0]
         if function is None or len(inner.args) != (3 if biased(function) else 2):
             self.refuse(
@@ -236,6 +276,12 @@ class Batch:
         columns = self.owner.matrices[weights].type.columns
         bias = self.bias(inner, columns) if len(inner.args) == 3 else None
         made = self.field(name, columns, node.lineno)
+        through = together(around)
+        if through is not None:
+            self.functions[f"tile_{through.name}"] = through
+        self.products.append(
+            Product(made.field, left.field, weights, bias, through, node)
+        )
         product = f"product_{function.name}"
         self.functions[product] = product_alone(function, product)
         tiles = -(-columns // 32)
@@ -250,7 +296,7 @@ class Batch:
                 node,
                 f"{total} += {product}(self.{left.field}, self.{weights}{window})",
             )
-            value = "".join(f"{each}(" for each in around) + total + ")" * len(around)
+            value = f"tile_{through.name}({total})" if through else total
             self.add(node, f"self.{made.field}{window}.write({value})")
         return made
 
@@ -316,7 +362,8 @@ class Batch:
         made = self.field(name, kind.count, node.lineno)
         self.add(node, f"self.{made.field}.write(batch.rows)")
         self.filled = made.field
-        self.fill = call
+        self.fill, self.row_kind = call, kind
+        self.row_words = -(-kind.bytes // 4)
         return made
 
     def worked_out(self, node, given, said):
@@ -376,6 +423,21 @@ class Batch:
             f"        km::floats_to_row(tiles, row, columns, {self.fill});",
             "    });",
             "}",
+        ]
+
+    def host_row(self):
+        """The members of the host's Program: a question's row, as words."""
+        return [
+            f"    static constexpr uint32_t kRow = {self.row_words};",
+            f"    static constexpr uint32_t kAnswer = {self.answers};",
+            "",
+            "    // The row of the question in a message.",
+            "    static void row(const volatile uint32_t* in, uint32_t* out) {",
+            f"        {self.question.cxx} km_question;",
+            f"        km::Threads::get(in, {FIRST}, km_question);",
+            f"        km::Threads::set(out, 0, {self.fill});",
+            "    }",
+            "",
         ]
 
     def program_class(self, base, runtime, words, addresses):

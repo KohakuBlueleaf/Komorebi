@@ -227,18 +227,19 @@ class Moving:
         words = self.message_bytes() // 4
         return self.batch[1].program_class(base, runtime, words, addresses)
 
-    def header(self, name, ranks, places, frames, slots, spans):
+    def header(self, name, ranks, places, frames, slots, spans, host=False):
         """threads.hpp for `ranks` ranks of `frames` frames and a box of `slots`:
         `places` {state: its Placement} in the order of their addresses, a table's own
         after its state's; `spans` {method: the range of ranks it runs on}, where not
-        all."""
+        all; `host`: for ranks.cpp, which takes a question's row by itself."""
+        runtime = "km_threads" if self.batch is None else "km_thread_batch"
+        if host and self.batch is not None:
+            runtime = "km_half"
         out = [
             f"// {name}, made by komorebi.dsl.threads for {ranks} ranks.",
             "#pragma once",
             "",
-            '#include "komorebi/device/messages/'
-            + ("km_threads" if self.batch is None else "km_thread_batch")
-            + '.hpp"',
+            f'#include "komorebi/device/messages/{runtime}.hpp"',
             "",
             "KM_FLOATS_BEGIN",
             "",
@@ -273,7 +274,7 @@ class Moving:
                 "}",
             ]
         out += self.unit.source()
-        out += self.batch[1].rows_function() if self.batch else []
+        out += self.batch[1].rows_function() if self.batch and not host else []
         out += ["", *(text for _, text in self.merges.values())]
         for lines in self.threads:
             out += ["", *lines.whole()]
@@ -283,11 +284,16 @@ class Moving:
             slots, self.token, *self.box, FULL_BOX,
             "{" + ", ".join(spans[lines.f.name] for lines in self.threads) + "}",
         ]  # fmt: skip
-        out += ["", *self.program(binds, layout), "", "}  // namespace km_program"]
+        out += [
+            "",
+            *self.program(binds, layout, host),
+            "",
+            "}  // namespace km_program",
+        ]
         out += ["", "KM_FLOATS_END", ""]
         return "\n".join(out)
 
-    def program(self, binds, layout):
+    def program(self, binds, layout, host):
         """The struct km::ThreadsRun runs."""
         units = ", ".join(str(lines.units) for lines in self.threads)
         framed = ", ".join("01"[lines.framed] for lines in self.threads)
@@ -303,6 +309,7 @@ class Moving:
             + ", ".join(map(str, layout))
             + "};",
             "",
+            *(self.batch[1].host_row() if self.batch and host else []),
             "    // The state's parts on this core: address `n` of the program's.",
             "    template <typename At>",
             "    static void bind(At at) {",

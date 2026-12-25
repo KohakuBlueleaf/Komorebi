@@ -2,6 +2,7 @@
 a session's ranks, its state in their L1, run, a fault named by the line it is at."""
 
 import dis
+import inspect
 import math
 from contextlib import contextmanager
 from pathlib import Path
@@ -14,8 +15,10 @@ from komorebi.dsl import program as made
 from komorebi.dsl.compile.records import Unfit
 from komorebi.dsl.files import builds, put, text_key
 from komorebi.dsl.program import runtime_kernels
+from komorebi.dsl.threads.batch import refused_here
 from komorebi.dsl.threads.cut import cut_owner
 from komorebi.dsl.threads.making.host import HostProgram
+from komorebi.dsl.threads.making.matrices import in_tiles
 from komorebi.dsl.threads.making.running import (
     BATCHES,
     BUSY,
@@ -36,13 +39,6 @@ from komorebi.errors import L1BudgetError, MessagesGaveUp, ProgramError
 from komorebi.program import description
 from komorebi.program.several import IF_PRESENT, RVV
 
-# A program's own names, which no state takes.
-TAKEN = {"report", "run", "on_host", "busy", "batch", *dir(description.Program)}
-TAKEN |= {
-    step.argval
-    for step in dis.get_instructions(description.Program.__init__)
-    if step.opname == "STORE_ATTR"
-}
 # pack's CPU, which runs the threads, works out floats by its own instructions.
 FLOATS = {RVV: IF_PRESENT}
 COUNTERS = 2  # tiles that count messages, after the ranks
@@ -54,8 +50,13 @@ def prepare(cls):
     owner = Owner(cls)
     if not owner.threads:
         return
-    for name in (*owner.placed, *owner.matrices):
-        if name in TAKEN:
+    for name in (*owner.placed, *owner.matrices, *owner.declared):
+        if name in KEYWORDS:
+            raise ProgramError(
+                f"{cls.__name__}.{name}: {name}= is a keyword of the make; give the "
+                f"{'constant' if name in owner.declared else 'state'} another name"
+            )
+        if name in TAKEN and name not in owner.declared:
             raise ProgramError(
                 f"{cls.__name__}.{name}: program.{name} is the program's own; give the "
                 "state another name"
@@ -118,18 +119,7 @@ class Weights:
         self.tensor = session.tensor(zeros, matrix.format.dtype, "tile")
 
     def write(self, values):
-        values = np.asarray(values, np.float32)
-        if values.shape != self.matrix.shape:
-            raise ProgramError(
-                f"{self.name}: an array of shape {self.matrix.shape}, got "
-                f"{values.shape}"
-            )
-        values = values.reshape(self.matrix.rows, -1)
-        if self.matrix.format.dtype == "bfloat16":  # half to even
-            values = formats.bf16_values(formats.bf16_bits(values))
-        padded = np.zeros([32 * n for n in self.matrix.tiles], np.float32)
-        rows = 32 if self.every else self.matrix.rows
-        padded[:rows, : self.matrix.columns] = values
+        padded = in_tiles(self.name, self.matrix, values, self.every)
         self.tensor.write(padded)  # which unloads the program: a load reads them
 
     def read(self):
@@ -195,7 +185,7 @@ def make(
         "counters": COUNTERS,
     }
     kernels = threads_program if self.lowered.batch is None else batch_program
-    with l1_told(self):
+    with l1_told(self), refused_here():
         self.program = kernels(self, folder, given)
     self.program.dynamic(self.program.starts, **options)
     for name, state in self.states.items():
@@ -332,3 +322,26 @@ def raise_fault(self, loaded, error):
         if gave and gave["where"] == "fault":
             sites = self.lowered.unit.sites
             raise fault(sites, gave["position"], gave["seen"]) from error
+
+
+def set_by(function):
+    """The names of the attributes a function sets."""
+    steps = dis.get_instructions(function)
+    return {step.argval for step in steps if step.opname == "STORE_ATTR"}
+
+
+# The makes' keywords, which neither a state nor a constant takes, and a program's own
+# names, which no state takes.
+KEYWORDS = {
+    name
+    for function in (make, HostProgram.__init__)
+    for name in inspect.signature(function).parameters
+} - {"self", "cls", "given"}
+TAKEN = {"report", "run", "on_host", *dir(description.Program), *dir(HostProgram)}
+TAKEN = TAKEN.union(
+    *map(
+        set_by,
+        (description.Program.__init__, make, run, lower)
+        + (HostProgram.__init__, HostProgram.build),
+    )
+)
