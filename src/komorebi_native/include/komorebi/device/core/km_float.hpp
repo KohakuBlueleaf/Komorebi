@@ -26,15 +26,34 @@
 #define KM_FLOAT_INSTRUCTIONS 0
 #endif
 
+// Kept in L1 beside the code, a section each: the stack shares 4 KB with the rest.
+#if defined(__riscv)
+#define KM_IN_L1(name) __attribute__((section(".text.km_" #name)))
+#else
+#define KM_IN_L1(name)
+#endif
+
 // One copy in the kernel, wherever it is called: a core's kernel buffer is small.
 #define KM_ONCE __attribute__((noinline))
+
+#if KM_FLOAT_INSTRUCTIONS
+// The option takes link-time optimisation from pack's object. What that did for the
+// stack: the runtime's constant pointers folded away, kernel_main part of _start.
+namespace ckernel {
+    extern volatile tt_reg_ptr uint32_t* pc_buf_base KM_IN_L1(pc_buf);
+    extern volatile tt_reg_ptr uint32_t* regfile KM_IN_L1(regfile);
+    extern volatile tt_reg_ptr uint32_t* mailbox_base[4] KM_IN_L1(mailbox);
+}  // namespace ckernel
+
+inline __attribute__((always_inline)) void kernel_main();
+#endif
 
 KM_FLOATS_BEGIN
 
 // Where math.sqrt, exp and log note an error, which nobody reads. The C library's own
 // brings its whole state along, 1.7 KB, more than a compute CPU has.
 extern "C" __attribute__((weak)) int* __errno() {
-    static int noted;
+    static int noted KM_IN_L1(noted);
     return &noted;
 }
 
@@ -184,7 +203,7 @@ namespace km {
     KM_ONCE inline float turned(uint32_t bits, uint32_t& quarters) {
         // The binary digits of 2 / pi, after 32 zeros. Those before `at` make whole
         // turns, so the low 96 bits of the product with the 96 from there are all.
-        static const uint32_t kDigits[] = {
+        static const uint32_t kDigits[] KM_IN_L1(digits) = {
             0,
             0xA2F9836E,
             0x4E441529,
