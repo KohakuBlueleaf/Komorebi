@@ -8,10 +8,15 @@
 
 // Around a thread's lines: without the runtime's -ffast-math, x / 3 is no product and
 // a * b + c two roundings. Code of the vector unit does not compile inside.
+#if defined(__riscv)
 #define KM_FLOATS_BEGIN         \
     _Pragma("GCC push_options") \
         _Pragma("GCC optimize(\"no-fast-math\", \"fp-contract=off\")")
 #define KM_FLOATS_END _Pragma("GCC pop_options")
+#else
+#define KM_FLOATS_BEGIN
+#define KM_FLOATS_END
+#endif
 
 // Whether this CPU's floats are instructions: pack's with the compute option
 // enable_trisc2_rvv. It has none for `/` and the root, which the compiler emits still.
@@ -234,7 +239,7 @@ namespace km {
         uint32_t quarters;
         const float rest = turned(bits, quarters);
         const float size = quarters & 1 ? __builtin_sinf(rest) : __builtin_cosf(rest);
-        return (quarters + 1 & 2) != 0 ? -size : size;
+        return ((quarters + 1) & 2) != 0 ? -size : size;
     }
 #else
     inline float sine(float x) {

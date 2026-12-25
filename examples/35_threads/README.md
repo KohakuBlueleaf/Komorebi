@@ -63,9 +63,9 @@ holds at once, and the first 64 as Python plays them.
 
 | Games a core at once | 12 ranks, 96 games | cores busy | 118 ranks, 944 games | cores busy |
 |---:|---:|---:|---:|---:|
-| 1 | 63.3 ms | 47 % | 70.5 ms | 42 % |
-| 4 | 34.2 ms | 86 % | 36.5 ms | 80 % |
-| 8 | 30.9 ms | 94 % | 34.2 ms | 84 % |
+| 1 | 36.3 ms | 50 % | 47.5 ms | 38 % |
+| 4 | 20.7 ms | 85 % | 21.9 ms | 80 % |
+| 8 | 18.4 ms | 94 % | 19.3 ms | 89 % |
 
 With `--network`, a position's worth is a network's of two hidden layers of 128 (random
 weights) on the last cores, which take the questions that have arrived, up to 32, as one
@@ -74,12 +74,12 @@ Python's with numpy for the network.
 
 | Games a core at once | 110 cores play 880 games, 8 hold the network | questions together | 102 play 816, 16 hold it | questions together |
 |---:|---:|---:|---:|---:|
-| 1 | 202.1 ms | 2.9 | 164.4 ms | 1.5 |
-| 4 | 99.3 ms | 10.7 | 66.3 ms | 5.0 |
-| 8 | 86.9 ms | 16.6 | 48.2 ms | 9.6 |
+| 1 | 97.2 ms | 5.7 | 78.9 ms | 2.7 |
+| 4 | 53.0 ms | 25.8 | 33.1 ms | 10.8 |
+| 8 | 49.7 ms | 30.6 | 25.4 ms | 24.1 |
 
-The network's cores are the limit, busy 92 to 98 % of the run; the players are busy 10 to
-45 %.
+The network's cores are the limit, busy 80 to 95 % of the run; the players are busy 10 to
+37 %.
 
 `ask.py` against [example 37](../37_message_batch), whose handlers are written by hand
 (`network.py --servers 1 4 16 --window 32`), on 118 cores: a network of 128 inputs, one
