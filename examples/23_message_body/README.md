@@ -57,10 +57,11 @@ three runs each, all exact (every word of the final body checked).
 
 | Chain | 64-byte message | 4 KiB body, carried | 4 KiB body, changed at every hop |
 |---|---|---|---|
-| 12 cores (14 with the counter tiles), 1200 hops | 1.75 µs a hop | 3.05 µs | 6.12 µs |
-| the grid, 118 ranks (120 cores), 1180 hops | 2.43 µs a hop | 3.51 µs | 6.56 µs |
+| 12 cores (14 with the counter tiles), 1200 hops | 1.74 µs a hop | 2.28 µs | 5.34 µs |
+| the grid, 118 ranks (120 cores), 1180 hops | 2.47 µs a hop | 2.99 µs | 6.06 µs |
 
-The line alone goes from L1 to L1, a body through DRAM. On the grid a hop takes longer
+Line and body go from L1 to L1. Carried unchanged, a body of 64 bytes takes 2.24 µs a hop
+on the 12 cores, so its size matters little: 4 KiB is 0.04 µs more. On the grid a hop takes longer
 because every rank looks through the counts of 118 senders.
 
 ## Over two cards
@@ -99,13 +100,13 @@ three (`--kernel-bytes 180224`) 3.900 and 7.406.
 
 With `--parts` the handler is an overlay part under Komorebi's own kernels
 (`kernels/parts/chain.cpp`, `km_message`): 12 cores, 1200 hops, 2026-12-25, exact in
-three runs, 2.76 µs a hop without a body against 1.75 compiled in, 7.14 with the body
-changed against 6.12.
+three runs, 2.72 µs a hop without a body against 1.74 compiled in, 6.28 with the body
+changed against 5.34.
 
 `--parts --direct` declares the pairs r to r + 1 (`direct=(1,)`) and the part sends each
 hop by `messages.direct()`, through the queue when the slot is busy. On the grid (118
 ranks, 2026-12-25), exact, 1179 of 1179 hops direct: 3.10 µs a hop without a
-body, 6.37 with 4 KiB changed at every hop, against 3.53 and 7.67 with `--parts` alone.
+body, 6.38 with 4 KiB changed at every hop, against 3.44 and 7.04 with `--parts` alone.
 
 ## An overlay sent by name
 

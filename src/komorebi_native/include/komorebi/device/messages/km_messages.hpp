@@ -103,6 +103,12 @@ namespace km {
     // its body's bytes (0: none); a packet holds at most kMessagesBodyPacket messages.
     constexpr uint32_t kMessagesBodyMax = 4096;
     constexpr uint32_t kMessagesBodyPacket = 4;
+// Whether the program has bodies (Dynamic's body_bytes=): without, no code for stages.
+#if defined(KM_MESSAGES_BODIES)
+#define KM_MBODIES() true
+#else
+#define KM_MBODIES() false
+#endif
 // The messages of a packet of a program with bodies (Dynamic's body_packet=).
 #if defined(KM_MESSAGES_BODY_PACKET)
 #define KM_MBODY_PACKET()       \
@@ -122,6 +128,7 @@ namespace km {
     // Word 1 of an outgoing message: the bytes, the body's L1 address / 64 above.
     constexpr uint32_t kMessagesOutBodyShift = 16;
     constexpr uint32_t kMessagesOutBodyBytes = 0xFFFF;
+    // Word 1 of a line in a slot: the bytes, its body's stage at the sender above.
     constexpr uint32_t kMessagesFlagBodies = 2;  // writer's flag word: bodies written
 
     // Stamps (KM_MESSAGES_STAMPS): words of a core's area, wall-clock cycles summed and
@@ -987,6 +994,58 @@ namespace km {
         uint32_t key[2] = {0, 0};
         uint64_t quiet_from = 0, waiting_from = 0, held_from = 0;
 
+        // The bodies of `count` lines taken from the slots, places `first` on of the
+        // packet at `page`: from their senders' L1. 0, or where it gave up.
+        auto staged = [&](
+            uint32_t page, uint32_t first, const uint8_t* senders, uint32_t count
+        ) -> uint32_t {
+            const uint32_t page_bytes = messages_arguments.body_bytes;
+            const uint32_t bodies = (
+                page + kMessagesLines + kMessagesPacket * message_bytes
+            );
+            volatile tt_l1_ptr uint32_t* addresses = l1(page + kMessagesAddresses);
+            uint8_t stages[kMessagesPacket];
+            uint32_t some = 0;
+            for (uint32_t index = 0; index < count; index++) {
+                volatile tt_l1_ptr uint32_t* line = l1(addresses[first + index]);
+                const uint32_t word = line[kMessagesBodyWord];
+                const uint32_t bytes = word & kMessagesOutBodyBytes;
+                stages[index] = kSlotsStages;
+                if (bytes == 0) {
+                    continue;
+                }
+                if (bytes > page_bytes) {
+                    return kWhereMessagesBody;
+                }
+                some++;
+                stages[index] = word >> kMessagesOutBodyShift;
+                line[kMessagesBodyWord] = bytes;
+                slots.read_body(
+                    reader,
+                    senders[index],
+                    stages[index],
+                    page_bytes,
+                    bodies + (first + index) * page_bytes,
+                    messages_body_lines(bytes)
+                );
+            }
+            if (some == 0) {
+                return 0;
+            }
+            if (!noc_timeout(reader, [] {
+                return KM_MREADS_LANDED();
+            })) {
+                return kWhereMessagesRead;
+            }
+            invalidate_l1_cache();
+            for (uint32_t index = 0; index < count; index++) {
+                if (stages[index] != kSlotsStages) {
+                    slots.free_stage(reader, senders[index], stages[index]);
+                }
+            }
+            return 0;
+        };
+
         // One 16-byte store of {run, state, sent, consumed} at the submitter.
         auto status = [&](uint32_t state, uint32_t sent, uint32_t consumed) {
             out[0] = run;
@@ -1318,6 +1377,12 @@ namespace km {
                 const uint32_t taken = (
                     slots.take(addresses + open, now.senders + now.count, packet - open)
                 );
+                if (KM_MBODIES() && taken != 0) {
+                    where = staged(page, open, now.senders + now.count, taken);
+                    if (where != 0) {
+                        break;
+                    }
+                }
                 now.count += taken;
                 open += taken;
             }
@@ -2032,10 +2097,17 @@ namespace km {
                 slots.page(body_bytes != 0);
                 continue;
             }
-            // Every waiting line for the same rank goes with it: into its free slots,
-            // or without one into its queue.
+            // Every waiting line for the same rank goes with it into its free slots, or
+            // without one into its queue; a body's line alone, by a stage or the queue.
+            const uint32_t stage = (
+                KM_MBODIES() && body_bytes != 0 && !x280
+                    ? slots.free_stage()
+                    : kSlotsStages
+            );
             const uint32_t room = (
-                !x280 && body_bytes == 0 ? slots.room(destination) : 0
+                !x280 && (body_bytes == 0 || stage != kSlotsStages)
+                    ? slots.room(destination)
+                    : 0
             );
             const uint32_t most = (
                 room != 0 && room < kMessagesPacket ? room : kMessagesPacket
@@ -2049,7 +2121,21 @@ namespace km {
                 behind = waiting.take_ahead(behind);
             }
             if (room != 0) {
-                slots.lines(writer, destination, out_base, places, lines);
+                if (KM_MBODIES() && body_bytes != 0) {
+                    slots.put_body(
+                        writer,
+                        stage,
+                        messages_arguments.body_bytes,
+                        body,
+                        messages_body_lines(body_bytes)
+                    );
+                    l1(source)[kMessagesBodyWord] =
+                        (body_bytes | stage << kMessagesOutBodyShift);
+                    invalidate_l1_cache();  // a fence: the NoC reads the stored word
+                }
+                slots.lines(
+                    writer, destination, out_base, places, lines, body_bytes != 0
+                );
                 continue;
             }
             if (!queue_lines(destination, places, lines, body, body_bytes)) {
@@ -2084,6 +2170,29 @@ namespace km {
             return bytes != 0;
         }
     };
+
+    // Words 1 to kEnd - 1 of a message in L1 into `to`, up to eight loads and then
+    // their stores: a store right after its load waits for L1 at every word.
+    template <
+        uint32_t kEnd,
+        uint32_t kFirst = 1,
+        uint32_t kWords = (kEnd - kFirst < 8 ? kEnd - kFirst : 8)>
+    inline __attribute__((always_inline)) void take_words(
+        uint32_t* to, const volatile tt_l1_ptr uint32_t* from
+    ) {
+        uint32_t held[kWords];
+#pragma GCC unroll 8
+        for (uint32_t word = 0; word < kWords; word++) {
+            held[word] = from[kFirst + word];
+        }
+#pragma GCC unroll 8
+        for (uint32_t word = 0; word < kWords; word++) {
+            to[kFirst + word] = held[word];
+        }
+        if constexpr (kFirst + kWords < kEnd) {
+            take_words<kEnd, kFirst + kWords>(to, from);
+        }
+    }
 
     // A packet of messages in L1 (the input buffer's page), valid until done().
     struct Packet {
@@ -2374,14 +2483,12 @@ namespace km {
                     volatile tt_l1_ptr uint32_t* record = (
                         l1(area + fetch_message_at(fetches_, message_bytes_))
                     );
+                    fill(record, message);
                     // word 0: its slot where a queue's message has its mark
                     record[0] = (
                         (handler & 0xFF) << kMessagesHandlerShift |
                         fetches_ % KM_MESSAGES_FETCH
                     );
-                    for (uint32_t word = 1; word < message_bytes_ / 4; word++) {
-                        record[word] = message[word];
-                    }
                     if (body_bytes_ != 0) {
                         record[kMessagesBodyWord] = 0;  // its body stays behind
                     }
@@ -2843,6 +2950,25 @@ namespace km {
             return false;
         }
 
+        // Pack: a message's words into L1, eight loads and eight stores at a time; the
+        // caller writes word 0 after. A message is whole lines of 16 words.
+        void fill(volatile tt_l1_ptr uint32_t* to, const uint32_t* message) const {
+            const uint32_t* end = message + message_bytes_ / 4;
+            for (; message != end; message += 8, to += 8) {
+                const uint32_t a = message[0], b = message[1], c = message[2];
+                const uint32_t d = message[3], e = message[4], f = message[5];
+                const uint32_t g = message[6], h = message[7];
+                to[0] = a;
+                to[1] = b;
+                to[2] = c;
+                to[3] = d;
+                to[4] = e;
+                to[5] = f;
+                to[6] = g;
+                to[7] = h;
+            }
+        }
+
         // Pack: one outgoing message, word 0 the destination core and the handler; in a
         // program with bodies word 1 is `body` (bytes, address / 64 above; 0: none).
         void push_out(uint32_t destination, const uint32_t* message, uint32_t body) {
@@ -2850,9 +2976,7 @@ namespace km {
             if (outgoing == nullptr) {
                 return;
             }
-            for (uint32_t word = 1; word < message_bytes_ / 4; word++) {
-                outgoing[word] = message[word];
-            }
+            fill(outgoing, message);
             if (body_bytes_ != 0) {
                 outgoing[kMessagesBodyWord] = body;
             }
@@ -2938,28 +3062,37 @@ namespace km {
             cb_push_back(kCbMessagesOut, 1);
         }
 
-        // Pack: a free outgoing page (with a timeout, observes the stop flag).
-        bool page_free() {
-            volatile tt_reg_ptr uint32_t* acked = (
-                get_cb_tiles_acked_ptr(kCbMessagesOut)
+        // Pack: whether an outgoing page is free.
+        static bool page_is_free() {
+            const uint16_t used = (
+                static_cast<uint16_t>(
+                    get_local_cb_interface(kCbMessagesOut).tiles_received -
+                    ckernel::reg_read(
+                        static_cast<uint32_t>(reinterpret_cast<uintptr_t>(
+                            get_cb_tiles_acked_ptr(kCbMessagesOut)
+                        ))
+                    )
+                )
             );
+            return get_local_cb_interface(kCbMessagesOut).fifo_num_pages - used >= 1;
+        }
+
+        // Pack: a free outgoing page. The wait is a call, so that a send has none of
+        // its cost, nor its code, while pages are free.
+        bool page_free() {
+            if (!page_is_free() && !page_waited()) {
+                return false;
+            }
+            cb_reserve_back(kCbMessagesOut, 1);
+            return true;
+        }
+
+        // The wait for one (with a timeout, observes the stop flag).
+        __attribute__((noinline)) bool page_waited() {
             const uint32_t code = poll_stop(
                 l1(control_ + KM_CONTROL_STOP),
-                [&] {
-                    const uint16_t used = (
-                        static_cast<uint16_t>(
-                            get_local_cb_interface(kCbMessagesOut).tiles_received -
-                            ckernel::reg_read(
-                                static_cast<uint32_t>(
-                                    reinterpret_cast<uintptr_t>(acked)
-                                )
-                            )
-                        )
-                    );
-                    return (
-                        get_local_cb_interface(kCbMessagesOut).fifo_num_pages - used >=
-                        1
-                    );
+                [] {
+                    return page_is_free();
                 },
                 wait_,
                 0
@@ -2970,7 +3103,6 @@ namespace km {
                 command_gave_up(control_, kStCompute, code, kWhereCOutput, 0, run_);
                 return false;
             }
-            cb_reserve_back(kCbMessagesOut, 1);
             return true;
         }
 

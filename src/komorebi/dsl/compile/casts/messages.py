@@ -89,6 +89,8 @@ def arrive_loop(frame, node):
     )
     if runtime is not None:
         return [], [Line(runtime.begin), outer, Line(runtime.end)]
+    if name is not None:
+        return [], [Line(batches.message_held(name)), outer]
     return [], [outer]
 
 

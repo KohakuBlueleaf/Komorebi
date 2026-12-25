@@ -20,6 +20,10 @@ namespace km {
     constexpr uint32_t kSlotsAll = 512;   // a core's slots, shared by a run's ranks
     constexpr uint32_t kSlotsAllLong = 256;  // of messages longer than kSlotsLong bytes
     constexpr uint32_t kSlotsLong = 128;
+    // After the slots, of a program with bodies: a line with a byte a stage (1: its
+    // body is not read yet), then the stages, which this core's bodies are read from.
+    constexpr uint32_t kSlotsStages = 4;
+    constexpr uint32_t kSlotsStagesLine = 64;
     // A sender's slots at most: its lines on their way fit a count byte, half its
     // range.
     constexpr uint32_t kSlotsDeep = 128;
@@ -48,6 +52,16 @@ namespace km {
                 base + kSlotsLines +
                 ((sender - first) * deep + (line & (deep - 1))) * message_bytes
             );
+        }
+
+        // The bytes of the stages, and stage `stage` of bodies of `bytes` bytes.
+        uint32_t stages() const {
+            const uint32_t all = message_bytes > kSlotsLong ? kSlotsAllLong : kSlotsAll;
+            return base + kSlotsLines + all * message_bytes;
+        }
+
+        uint32_t stage(uint32_t stage, uint32_t bytes) const {
+            return stages() + kSlotsStagesLine + stage * bytes;
         }
 
         // The words with the ranks' bytes among the counts: from, and up to.
@@ -181,6 +195,29 @@ namespace km {
             return taken;
         }
 
+        // The body of a line of core `sender`, `bytes` at its `stage`, on its way to
+        // `to`.
+        template <typename CoreType>
+        void read_body(
+            const CoreType& core,
+            uint32_t sender,
+            uint32_t stage,
+            uint32_t page_bytes,
+            uint32_t to,
+            uint32_t bytes
+        ) const {
+            noc_async_read(
+                core.core_noc(sender, area_.stage(stage, page_bytes)), to, bytes
+            );
+        }
+
+        // That body is here: core `sender`'s stage is free again.
+        template <typename CoreType>
+        void free_stage(const CoreType& core, uint32_t sender, uint32_t stage) {
+            const uint32_t to = area_.stages() + stage;
+            small_.byte(core.core_noc(sender, to), to, 0);
+        }
+
         // Compute has left these lines: their slots go back, half a sender's at a time.
         template <typename CoreType>
         void release(const CoreType& core, const uint8_t* senders, uint32_t count) {
@@ -288,15 +325,42 @@ namespace km {
             );
         }
 
-        // The outgoing pages `places`, from `base` on, into core `to`'s next `count`
-        // slots, neighbours in one write. The first is this turn's page.
+        // A free stage, or kSlotsStages: every body there waits for its reader.
+        uint32_t free_stage() const {
+            uint32_t stage = 0;
+            while (stage < kSlotsStages && area_.bytes(0)[stages() + stage] != 0) {
+                stage++;
+            }
+            return stage;
+        }
+
+        // The body at `from` into this core's free stage `stage`, in the open group: a
+        // receiver hears of its line once both have landed.
+        template <typename CoreType>
+        void put_body(
+            const CoreType& core,
+            uint32_t stage,
+            uint32_t page_bytes,
+            uint32_t from,
+            uint32_t bytes
+        ) {
+            area_.bytes(0)[stages() + stage] = 1;
+            join();
+            noc_async_write(
+                from, core.core_noc(me_, area_.stage(stage, page_bytes)), bytes
+            );
+        }
+
+        // The outgoing pages `places` from `base` on, `bodies` with a body put before,
+        // into core `to`'s next `count` slots. The first is this turn's page.
         template <typename CoreType>
         void lines(
             const CoreType& core,
             uint32_t to,
             uint32_t base,
             const uint8_t* places,
-            uint32_t count
+            uint32_t count,
+            uint32_t bodies = 0
         ) {
             id(1 + head_ % kSlotsGroups);
             for (uint32_t line = 0; line < count;) {
@@ -318,7 +382,7 @@ namespace km {
             open.to[open.receivers] = to;
             open.count[open.receivers++] = sent_[to];
             open.lines += count;
-            page();
+            page(bodies);
             if (open.lines >= kSlotsGroupLines) {
                 close();
             }
@@ -427,6 +491,10 @@ namespace km {
             uint32_t source = 0, mark = 0;
             uint64_t commit = 0, bell = 0;
         };
+
+        uint32_t stages() const {  // from the area's base
+            return area_.stages() - area_.base;
+        }
 
         Group& group() {
             return groups_[head_ % kSlotsGroups];
