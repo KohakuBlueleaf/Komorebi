@@ -25,6 +25,7 @@ namespace scen {
     constexpr uint32_t kHandlerStall = 2;
     constexpr uint32_t kHandlerBadItem = 5;  // a0: the rank; a1 = 0: writer, 1: reader
     constexpr uint32_t kHandlerResult = 6;   // each core's result: a0 + its index
+    constexpr uint32_t kHandlerServe = 7;    // a link core serves a RUN's messages
     constexpr uint32_t kHandlerHang = 8;     // a0: the rank; a1: the wait (1 to 3)
     constexpr uint32_t kHandlerNop = 9;  // unknown to the example: every body returns
     constexpr uint32_t kCbIn = 0;
@@ -66,6 +67,7 @@ namespace scen {
     // The scenarios that pin known behaviour (pinned.cpp), and the runner of a table.
     const std::vector<Case>& pinned();
     const std::vector<Case>& messages_cases();  // messages_scenarios.cpp
+    const std::vector<Case>& links_cases();     // links_scenarios.cpp
     int run_cases(const std::vector<Case>& cases, int argc, char** argv);
 
 }  // namespace scen

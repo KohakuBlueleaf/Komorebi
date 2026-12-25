@@ -117,6 +117,51 @@ def messages_units(tree):
             HERE / "messages_scenarios.cpp",
             ["-std=c++17", "-Werror"],
         ),
+        *links_units(tree),
+    ]
+
+
+def links_units(tree):
+    """The kernels of a run over two islands: the dynamic handler's reader and writer
+    built for links, a link core's two movers (a link a CPU) and compute; the cases."""
+    kernels = tree / "src" / "komorebi_native" / "kernels"
+    trisc = ["-std=c++17", "-DCOMPILE_FOR_TRISC"]
+    links = ["-std=c++17", "-DKM_LINKS"]
+    return [
+        *[
+            (
+                f"links_{cpu}",
+                kernels / "messages" / f"{cpu}.cpp",
+                [
+                    *links,
+                    f"-Dkm=km_links_{cpu}",
+                    f"-Dkernel_main=kmsim_links_{cpu}_main",
+                ],
+            )
+            for cpu in ("reader", "writer")
+        ],
+        *[
+            (
+                f"link_core_{cpu}",
+                HERE / "link_kernels.cpp",
+                [*links, f"-Dkm=km_link_core_{cpu}", f"-DKMSIM_LINK={link}"],
+            )
+            for link, cpu in enumerate(("reader", "writer"))
+        ],
+        *[
+            (
+                f"link_core_{p}",
+                kernels / "link" / "compute.cpp",
+                [
+                    *trisc,
+                    f"-DTRISC_{p.upper()}",
+                    f"-Dkm=km_link_core_{p}",
+                    f"-Dkernel_main=kmsim_link_core_{p}_main",
+                ],
+            )
+            for p in PARTS
+        ],
+        ("links_scenarios", HERE / "links_scenarios.cpp", ["-std=c++17", "-Werror"]),
     ]
 
 

@@ -83,14 +83,18 @@ namespace km {
     // on; a line is used again once every write before has left.
     class SmallWrites {
     public:
-        explicit SmallWrites(uint32_t words) : words_(words) {
+        // `stop`: the address of the core's stop word.
+        SmallWrites(uint32_t words, uint32_t stop) : words_(words), stop_(stop) {
         }
 
         // 16 bytes to write into; the next write() sends from them.
         volatile tt_l1_ptr uint32_t* line() {
             if (next_ % kSlotsWords == 0) {
                 while (!ncrisc_noc_nonposted_writes_sent(noc_index)) {
-                    ;
+                    invalidate_l1_cache();
+                    if (*l1(stop_) != 0) {  // the grid stops: nothing reads them
+                        break;
+                    }
                 }
             }
             return l1(words_ + next_ % kSlotsWords * 16);
@@ -115,17 +119,17 @@ namespace km {
         }
 
     private:
-        uint32_t words_, next_ = 0;
+        uint32_t words_, stop_, next_ = 0;
     };
 
     // A reader's slots: the lines that landed, and the slots given back. The counts run
     // over the load's runs (mod 256), kept in the area between two.
     class SlotsIn {
     public:
-        SlotsIn(const SlotsArea& area, uint32_t me) :
+        SlotsIn(const SlotsArea& area, uint32_t me, uint32_t stop) :
             area_(area),
             me_(me),
-            small_(area.base + kSlotsReaderWords),
+            small_(area.base + kSlotsReaderWords, stop),
             word_(area.word()) {
             for (uint32_t word = area_.word(); word < area_.word_end(); word++) {
                 given_[word] = l1(area_.base + kSlotsGiven)[word];
@@ -289,8 +293,8 @@ namespace km {
     // them have landed (its transaction id), while the next groups go out.
     class SlotsOut {
     public:
-        SlotsOut(const SlotsArea& area, uint32_t me) :
-            area_(area), me_(me), small_(area.base + kSlotsWriterWords) {
+        SlotsOut(const SlotsArea& area, uint32_t me, uint32_t stop) :
+            area_(area), me_(me), small_(area.base + kSlotsWriterWords, stop) {
             for (
                 uint32_t core = area_.first; core < area_.first + area_.ranks; core++
             ) {

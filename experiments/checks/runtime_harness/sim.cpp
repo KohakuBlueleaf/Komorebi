@@ -15,7 +15,7 @@ namespace kmsim {
     }
 
     Sim::~Sim() {
-        munmap(impl_->region, static_cast<size_t>(impl_->n + 1) * kL1Bytes);
+        munmap(impl_->region, static_cast<size_t>(impl_->n + cfg.islands) * kL1Bytes);
         g = nullptr;
     }
 

@@ -118,7 +118,7 @@ namespace km {
             message_bytes_(messages_args(writer).message_bytes),
             lines_(kBlockBytes / message_bytes_),
             area_(blocks_area(messages_args(writer))),
-            small_(area_ + kBlocksWords) {
+            small_(area_ + kBlocksWords, writer.args().control + KM_CONTROL_STOP) {
             const Islands view = islands_at(writer.args().control);
             const MessageRanks ranks(view, command, messages_args(writer).counters);
             const uint32_t rank = view.offset() + writer.args().me - ranks.low();

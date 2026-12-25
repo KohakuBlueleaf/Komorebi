@@ -172,7 +172,7 @@ namespace km {
             link_write(
                 header,
                 link_noc(tile & 0xFFFFu, tile >> 16, far + KM_FAR_LINE(n) + 64 * i),
-                64
+                LinkBytes::of<64>()
             );
             code = pages_packet(kernel, header, at, 64);
         }
@@ -233,7 +233,7 @@ namespace km {
                     far0 >> 16,
                     queue + KM_QUEUE_ARRIVALS + sent % KM_QUEUE_LINES * 64
                 ),
-                64
+                LinkBytes::of<64>()
             );
             code = pages_packet(kernel, header, at, 64);
             if (code == kGaveNone) {

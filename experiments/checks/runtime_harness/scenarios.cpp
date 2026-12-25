@@ -808,5 +808,6 @@ int main(int argc, char** argv) {
         }
     );
     cases.insert(cases.end(), messages_cases().begin(), messages_cases().end());
+    cases.insert(cases.end(), links_cases().begin(), links_cases().end());
     return run_cases(cases, argc, argv);
 }

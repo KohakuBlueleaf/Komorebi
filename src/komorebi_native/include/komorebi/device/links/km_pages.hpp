@@ -909,21 +909,29 @@ namespace km {
                 if (count) {
                     if (follow) {
                         link_counted_write(
-                            header, to[0], counter, static_cast<uint16_t>(batch), bytes
+                            header,
+                            to[0],
+                            counter,
+                            static_cast<uint16_t>(batch),
+                            LinkBytes::checked(bytes)
                         );
                     } else {
 #if !defined(KM_WIRE)
                         link_scatter_counted(
-                            header, to, counter, static_cast<uint16_t>(batch), r.page
+                            header,
+                            to,
+                            counter,
+                            static_cast<uint16_t>(batch),
+                            LinkBytes::checked(r.page)
                         );
 #endif
                     }
                     batch = 0;
                 } else if (follow) {
-                    link_write(header, to[0], bytes);
+                    link_write(header, to[0], LinkBytes::checked(bytes));
                 } else {
 #if !defined(KM_WIRE)
-                    link_scatter_write(header, to, c, r.page);
+                    link_scatter_write(header, to, c, LinkBytes::checked(r.page));
 #endif
                 }
 #if defined(KM_LINK_THIN_SECOND)
@@ -1225,7 +1233,7 @@ namespace km {
             const LinkHeaderAt made = (
                 link_header(area + KM_LINK_HEADERS + which * 64, 1)
             );
-            link_write(made, link_noc(x, y, to), n);
+            link_write(made, link_noc(x, y, to), LinkBytes::checked(n));
             if (!wait([&] {
                 return sender.space();
             })) {
@@ -1931,7 +1939,9 @@ namespace km {
             if (code == kGaveNone) {
                 auto* header = pages_header(header_at);
                 if (lines != 0) {
-                    link_counted_write(header, into + head, counter, 1, lines);
+                    link_counted_write(
+                        header, into + head, counter, 1, LinkBytes::of<16>(lines / 16)
+                    );
                 } else {
                     link_increment(header, counter, 1);
                 }
@@ -2125,7 +2135,7 @@ namespace km {
             link_noc(
                 xy & 0xFFFFu, xy >> 16, area + KM_ASK_INBOX + gets % KM_ASK_SLOTS * 64
             ),
-            64
+            LinkBytes::of<64>()
         );
         const uint32_t code = pages_packet(kernel, header, line, 64);
         if (code == kGaveNone) {
@@ -2322,7 +2332,7 @@ namespace km {
             link_write(
                 header,
                 link_noc(tile & 0xFFFFu, tile >> 16, far + KM_FAR_LINE(n) + 64 * i),
-                64
+                LinkBytes::of<64>()
             );
             code = pages_packet(kernel, header, at, 64);
         }
@@ -2441,7 +2451,7 @@ namespace km {
                     xy >> 16,
                     queue + KM_QUEUE_ARRIVALS + sent % KM_QUEUE_LINES * 64
                 ),
-                64
+                LinkBytes::of<64>()
             );
             code = pages_packet(kernel, header, at, 64);
             if (code == kGaveNone) {
@@ -3180,20 +3190,28 @@ namespace km {
                 if (k + 1 == packets) {
                     if (has == 1) {
                         link_counted_write(
-                            header, to[0], counter, static_cast<uint16_t>(n), bytes
+                            header,
+                            to[0],
+                            counter,
+                            static_cast<uint16_t>(n),
+                            LinkBytes::checked(bytes)
                         );
                     } else {
 #if !defined(KM_WIRE)
                         link_scatter_counted(
-                            header, to, counter, static_cast<uint16_t>(n), bytes
+                            header,
+                            to,
+                            counter,
+                            static_cast<uint16_t>(n),
+                            LinkBytes::checked(bytes)
                         );
 #endif
                     }
                 } else if (has == 1) {
-                    link_write(header, to[0], bytes);
+                    link_write(header, to[0], LinkBytes::checked(bytes));
                 } else {
 #if !defined(KM_WIRE)
-                    link_scatter_write(header, to, has, bytes);
+                    link_scatter_write(header, to, has, LinkBytes::checked(bytes));
 #endif
                 }
                 l1(h)[kRingMark] = slot + k + 1;

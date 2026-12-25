@@ -145,18 +145,41 @@ namespace kmsim {
     struct Sim::Impl {
         Sim& sim;
         Config& cfg;
-        uint32_t n;  // workers; index n is the dispatcher
+        uint32_t n;  // workers; index n + i is island i's dispatcher
         uint8_t* region = nullptr;
         uint32_t region_base = 0;
         std::vector<CoreState> cores;
         std::vector<uint8_t> dram;
+        std::vector<Job> first_jobs;  // as the case gave them
         std::vector<std::unique_ptr<Thread>> threads;
         size_t cur = 0;
         uint32_t alive = 0, kernels_alive = 0;
-        bool dispatcher_alive = true;
+        uint32_t dispatchers_alive = 0;
         uint64_t clock = 0;
         std::atomic<bool> abort{false};
-        bool booted = false;
+        uint32_t booted = 0;  // dispatchers whose cores have all started
+
+        // What one island's dispatcher keeps: its image, its cores, its commands.
+        struct Island {
+            uint32_t first, count;  // cores, link cores included
+            std::vector<JobResult>* jobs;
+            JobResult* exit_job;
+            MessagesResult* messages;
+            uint32_t sequence = 0;
+            // a dynamic run in flight (messages_dispatch.cpp): job messages_k; its end
+            // command goes to the jobs once the status lines are quiet
+            int32_t messages_k = -1;
+            uint32_t messages_sequence = 0;
+            bool messages_ended = true;
+        };
+
+        std::vector<Island> islands;
+
+        // The calling dispatcher's island.
+        Island& mine() {
+            return islands[self->core - n];
+        }
+
         std::priority_queue<Pending, std::vector<Pending>, std::greater<Pending>>
             pending;
         uint64_t ord = 0;
@@ -166,6 +189,17 @@ namespace kmsim {
         bool finished = false;
 
         Impl(Sim& s, Config& c) : sim(s), cfg(c), n(c.cores), rng(c.seed) {
+            const uint32_t each = n / c.islands;
+            islands.push_back({0, each, &s.jobs, &s.exit_job, &s.messages});
+            if (c.islands == 2) {
+                islands.push_back({
+                    each,
+                    each,
+                    &s.far_jobs,
+                    &s.far_exit_job,
+                    &s.far_messages
+                });
+            }
         }
 
         void violation(const std::string& what) {
@@ -271,7 +305,9 @@ namespace kmsim {
 
         // Offset in a core's image of a host address inside any image; ~0u: none.
         uint32_t image_off(uint32_t addr) const {
-            const uint64_t end = region_base + static_cast<uint64_t>(n + 1) * kL1Bytes;
+            const uint64_t end = (
+                region_base + static_cast<uint64_t>(n + cfg.islands) * kL1Bytes
+            );
             if (addr < region_base || addr >= end) {
                 return ~0u;
             }
@@ -279,7 +315,7 @@ namespace kmsim {
         }
 
         uint32_t core_at(uint32_t x, uint32_t y) const {
-            for (uint32_t c = 0; c <= n; c++) {
+            for (uint32_t c = 0; c < n + cfg.islands; c++) {
                 if (cores[c].x == x && cores[c].y == y) {
                     return c;
                 }
@@ -340,7 +376,7 @@ namespace kmsim {
                 return true;
             }
             const uint32_t at = q.off - kControlOff;
-            if (q.dst == n) {
+            if (q.dst >= n) {
                 const auto in = [&](uint32_t base, uint32_t count, uint32_t bytes) {
                     return (
                         q.off >= base && q.off < base + count * 16 &&
@@ -380,7 +416,7 @@ namespace kmsim {
                     )
                 );
             }
-            if (q.src == n) {
+            if (q.src >= n) {
                 return (
                     (at >= KM_CONTROL_RING && at + q.bytes <= KM_CONTROL_BYTES) ||
                     (at == KM_CONTROL_STOP && q.bytes == 4) ||
@@ -392,8 +428,9 @@ namespace kmsim {
                 );
             }
             return (
-                !booted && at >= KM_CONTROL_BOOT && at < KM_CONTROL_STATE &&
-                (at - KM_CONTROL_BOOT) % 16 == 0 && q.bytes == 4
+                booted < cfg.islands && at >= KM_CONTROL_BOOT &&
+                at < KM_CONTROL_STATE && (at - KM_CONTROL_BOOT) % 16 == 0 &&
+                q.bytes == 4
             );
         }
 
@@ -451,7 +488,7 @@ namespace kmsim {
             t->sem.pass();
             for (;;) {
                 deliver();
-                if (kernels_alive == 0 && !dispatcher_alive) {
+                if (kernels_alive == 0 && dispatchers_alive == 0) {
                     break;
                 }
                 yield();
@@ -462,14 +499,15 @@ namespace kmsim {
         // ---- dispatcher ----
 
         uint32_t& disp_word(uint32_t off) {
-            return *reinterpret_cast<uint32_t*>(cores[n].mem + off);
+            return *reinterpret_cast<uint32_t*>(cores[self->core].mem + off);
         }
 
         void stop_all() {
             const uint32_t one = 1;
-            for (uint32_t w = 0; w < n; w++) {
+            const Island& island = mine();
+            for (uint32_t w = island.first; w < island.first + island.count; w++) {
                 send(
-                    n,
+                    self->core,
                     self,
                     w,
                     kControlOff + KM_CONTROL_STOP,
@@ -482,9 +520,8 @@ namespace kmsim {
             }
         }
 
-        uint32_t sequence = 0;
-
         uint32_t next_sequence() {
+            uint32_t& sequence = mine().sequence;
             sequence = (
                 sequence == 0
                     ? cfg.first_sequence
@@ -509,13 +546,8 @@ namespace kmsim {
             const std::vector<Job>& jobs, size_t k, const int32_t* busy, uint32_t d
         );
 
-        // A dynamic run in flight (messages_dispatch.cpp): job k has sequence sequence;
-        // the end command goes to `jobs` once status lines are quiet.
-        int32_t messages_k = -1;
-        uint32_t messages_sequence = 0;
-        bool messages_ended = true;
         void messages_submitted(const Job& job, size_t k, uint32_t sequence);
-        void messages_watch(std::vector<Job>& jobs);
+        void messages_watch(std::vector<Job>& jobs, size_t next);
 
         void dispatcher();
 
@@ -523,7 +555,7 @@ namespace kmsim {
             self = t;
             t->sem.pass();
             dispatcher();
-            dispatcher_alive = false;
+            dispatchers_alive--;
             finish();
         }
 
@@ -541,25 +573,35 @@ namespace kmsim {
         }
 
         void run() {
-            add(nullptr, n, kReader, false);  // dispatcher
             add(nullptr, n, kReader, false);  // delivery
+            for (uint32_t i = 0; i < cfg.islands; i++) {
+                add(nullptr, n + i, kReader, false);  // a dispatcher
+            }
+            dispatchers_alive = cfg.islands;
+            const uint32_t each = n / cfg.islands;
             for (uint32_t c = 0; c < n; c++) {
                 for (uint32_t r = 0; r < kRoles; r++) {
-                    add(cfg.kernels[r], c, static_cast<Role>(r), true);
+                    const bool link = c % each >= each - cfg.links;
+                    add(
+                        link ? cfg.link_kernels[r] : cfg.kernels[r],
+                        c,
+                        static_cast<Role>(r),
+                        true
+                    );
                 }
             }
             alive = static_cast<uint32_t>(threads.size());
-            kernels_alive = alive - 2;
-            threads[0]->th = std::thread([this] {
-                dispatcher_thread(threads[0].get());
-            });
-            threads[1]->th = std::thread([this] {
-                delivery_thread(threads[1].get());
-            });
-            for (size_t i = 2; i < threads.size(); i++) {
+            kernels_alive = alive - 1 - cfg.islands;
+            for (size_t i = 0; i < threads.size(); i++) {
                 Thread* t = threads[i].get();
-                t->th = std::thread([this, t] {
-                    kernel_thread(t);
+                t->th = std::thread([this, t, i] {
+                    if (i == 0) {
+                        delivery_thread(t);
+                    } else if (!t->kernel) {
+                        dispatcher_thread(t);
+                    } else {
+                        kernel_thread(t);
+                    }
                 });
             }
             // One thread runs at a time: all on one CPU, a switch stays on it.
