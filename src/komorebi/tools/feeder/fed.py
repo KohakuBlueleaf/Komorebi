@@ -168,7 +168,7 @@ class Fed:
             lines_t = self.l1_blocks(
                 2 * CONSTANTS["KM_CORES_MAX"] * 4
             )  # lines, first pass
-            slots_t = self.l1_blocks(dynamic.slots_bytes(self.core_count) // 4)
+            slots_t = self.l1_blocks(dynamic.slots_bytes() // 4)
             messages_rw = dynamic.args(
                 queue_t.address, lines_t.address, slots_t.address
             )

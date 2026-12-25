@@ -311,7 +311,7 @@ class _Backend:
             self.io.append(self.inbox)
             x280 = x280 | {"inbox": self.inbox.address}
         self.slots = programs.words_tensor(
-            self.card, np.zeros((cores, messages.slots_bytes(cores) // 4)), grid
+            self.card, np.zeros((cores, messages.slots_bytes() // 4)), grid
         )
         self.io.append(self.slots)
         # the direct pairs over the ranks (the grid less a Tensix dispatcher's core)

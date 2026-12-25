@@ -1,5 +1,5 @@
-// Messages from L1 to L1: every core has slots for each core of its card, a count byte
-// a sender beside them, and a byte for the slots each receiver has given back.
+// Messages from L1 to L1: every core has slots for each rank of a run on its card, a
+// count byte a sender beside them, and a byte for the slots each receiver gave back.
 #pragma once
 
 #include <stdint.h>
@@ -17,27 +17,46 @@ namespace km {
     constexpr uint32_t kSlotsWriterWords = 1536;  // the same, the writer's
     constexpr uint32_t kSlotsLines = 2560;        // the slots, sender by sender
     constexpr uint32_t kSlotsWords = 64;  // small writes of 16 bytes, one after another
-    constexpr uint32_t kSlotsDeep = 4;    // slots a sender
-    constexpr uint32_t kSlotsDeepLong = 2;  // of messages longer than kSlotsLong bytes
+    constexpr uint32_t kSlotsAll = 512;   // a core's slots, shared by a run's ranks
+    constexpr uint32_t kSlotsAllLong = 256;  // of messages longer than kSlotsLong bytes
     constexpr uint32_t kSlotsLong = 128;
+    // A sender's slots at most: its lines on their way fit a count byte, half its
+    // range.
+    constexpr uint32_t kSlotsDeep = 128;
     constexpr uint32_t kSlotsGroups = 8;      // a writer's groups on their way, at most
-    constexpr uint32_t kSlotsGroupLines = 8;  // the lines of one, at most
+    constexpr uint32_t kSlotsGroupLines = 8;  // of so many lines a group is full
     constexpr uint32_t kSlotsCountWords = 32;  // the count bytes as words
     static_assert(KM_CORES_MAX == 4 * kSlotsCountWords, "a byte a core");
 
+    // The area at `base` in a run of `ranks` ranks here, cores `first` on. Between two
+    // runs every slot is free, so the next may share them out otherwise.
     struct SlotsArea {
-        uint32_t base, message_bytes;
+        uint32_t base, message_bytes, first, ranks;
+        uint32_t deep = kSlotsDeep;  // slots a sender, a power of two
 
-        uint32_t deep() const {
-            return message_bytes > kSlotsLong ? kSlotsDeepLong : kSlotsDeep;
+        SlotsArea(uint32_t at, uint32_t bytes, uint32_t from, uint32_t count) :
+            base(at), message_bytes(bytes), first(from), ranks(count) {
+            const uint32_t all = bytes > kSlotsLong ? kSlotsAllLong : kSlotsAll;
+            while (deep * ranks > all) {
+                deep /= 2;
+            }
         }
 
         // The slot of line `line` (mod 256) of core `sender`.
         uint32_t slot(uint32_t sender, uint32_t line) const {
             return (
                 base + kSlotsLines +
-                (sender * deep() + (line & (deep() - 1))) * message_bytes
+                ((sender - first) * deep + (line & (deep - 1))) * message_bytes
             );
+        }
+
+        // The words with the ranks' bytes among the counts: from, and up to.
+        uint32_t word() const {
+            return first / 4;
+        }
+
+        uint32_t word_end() const {
+            return (first + ranks + 3) / 4;
         }
 
         volatile tt_l1_ptr uint8_t* bytes(uint32_t offset) const {
@@ -89,11 +108,16 @@ namespace km {
     class SlotsIn {
     public:
         SlotsIn(const SlotsArea& area, uint32_t me) :
-            area_(area), me_(me), small_(area.base + kSlotsReaderWords) {
-            for (uint32_t word = 0; word < kSlotsCountWords; word++) {
+            area_(area),
+            me_(me),
+            small_(area.base + kSlotsReaderWords),
+            word_(area.word()) {
+            for (uint32_t word = area_.word(); word < area_.word_end(); word++) {
                 given_[word] = l1(area_.base + kSlotsGiven)[word];
             }
-            for (uint32_t core = 0; core < KM_CORES_MAX; core++) {
+            for (
+                uint32_t core = 4 * area_.word(); core < 4 * area_.word_end(); core++
+            ) {
                 freed_[core] = credited_[core] = count(given_, core);
             }
         }
@@ -101,7 +125,7 @@ namespace km {
         // Whether a line has landed that take() has not given.
         bool waiting() const {
             volatile tt_l1_ptr uint32_t* counts = l1(area_.base + kSlotsCounts);
-            for (uint32_t word = 0; word < kSlotsCountWords; word++) {
+            for (uint32_t word = area_.word(); word < area_.word_end(); word++) {
                 if (counts[word] != given_[word]) {
                     return true;
                 }
@@ -116,7 +140,7 @@ namespace km {
         ) {
             volatile tt_l1_ptr uint32_t* counts = l1(area_.base + kSlotsCounts);
             uint32_t taken = 0;
-            for (uint32_t seen = 0; seen < kSlotsCountWords; seen++) {
+            for (uint32_t seen = area_.word(); seen < area_.word_end(); seen++) {
                 const uint32_t now = counts[word_];
                 uint32_t given = given_[word_];
                 for (uint32_t shift = 0; now != given && shift < 32; shift += 8) {
@@ -135,7 +159,7 @@ namespace km {
                 if (taken == most) {
                     break;  // this word's others are the next call's first
                 }
-                word_ = word_ + 1 < kSlotsCountWords ? word_ + 1 : 0;
+                word_ = word_ + 1 < area_.word_end() ? word_ + 1 : area_.word();
             }
             return taken;
         }
@@ -149,7 +173,7 @@ namespace km {
                 owed_++;
                 if (
                     static_cast<uint8_t>(freed_[sender] - credited_[sender]) >=
-                    area_.deep() / 2
+                    area_.deep / 2
                 ) {
                     credit(core, sender);
                 }
@@ -159,7 +183,8 @@ namespace km {
         // Every slot free here goes back: when nothing else is there to do.
         template <typename CoreType>
         void settle(const CoreType& core) {
-            for (uint32_t sender = 0; owed_ != 0 && sender < KM_CORES_MAX; sender++) {
+            const uint32_t end = area_.first + area_.ranks;
+            for (uint32_t sender = area_.first; owed_ != 0 && sender < end; sender++) {
                 if (freed_[sender] != credited_[sender]) {
                     credit(core, sender);
                 }
@@ -168,7 +193,7 @@ namespace km {
 
         // The run's end: every line was taken and given back.
         void keep() const {
-            for (uint32_t word = 0; word < kSlotsCountWords; word++) {
+            for (uint32_t word = area_.word(); word < area_.word_end(); word++) {
                 l1(area_.base + kSlotsGiven)[word] = given_[word];
             }
             invalidate_l1_cache();
@@ -192,7 +217,7 @@ namespace km {
         SmallWrites small_;
         uint32_t given_[kSlotsCountWords];  // a byte a sender: the lines take() gave
         uint8_t freed_[KM_CORES_MAX], credited_[KM_CORES_MAX];
-        uint32_t word_ = 0, owed_ = 0;
+        uint32_t word_, owed_ = 0;
     };
 
     // A writer's lines, in groups: a group's receivers hear of its lines once all of
@@ -201,7 +226,9 @@ namespace km {
     public:
         SlotsOut(const SlotsArea& area, uint32_t me) :
             area_(area), me_(me), small_(area.base + kSlotsWriterWords) {
-            for (uint32_t core = 0; core < KM_CORES_MAX; core++) {
+            for (
+                uint32_t core = area_.first; core < area_.first + area_.ranks; core++
+            ) {
                 sent_[core] = area_.bytes(kSlotsSent)[core];
             }
         }
@@ -225,29 +252,46 @@ namespace km {
             return pages_;
         }
 
-        // Whether core `to` has a free slot of this core's (its credits read anew).
-        bool room(uint32_t to) const {
+        // Core `to`'s free slots of this core's (its credits read anew).
+        uint32_t room(uint32_t to) const {
             return (
-                static_cast<uint8_t>(sent_[to] - area_.bytes(kSlotsCredits)[to]) <
-                area_.deep()
+                area_.deep -
+                static_cast<uint8_t>(sent_[to] - area_.bytes(kSlotsCredits)[to])
             );
         }
 
-        // The outgoing page at `source` into core `to`'s next slot.
+        // The outgoing pages `places`, from `base` on, into core `to`'s next `count`
+        // slots, neighbours in one write. The first is this turn's page.
         template <typename CoreType>
-        void line(const CoreType& core, uint32_t to, uint32_t source) {
+        void lines(
+            const CoreType& core,
+            uint32_t to,
+            uint32_t base,
+            const uint8_t* places,
+            uint32_t count
+        ) {
             id(1 + head_ % kSlotsGroups);
-            noc_async_write_one_packet(
-                source,
-                core.core_noc(to, area_.slot(me_, sent_[to])),
-                area_.message_bytes
-            );
+            for (uint32_t line = 0; line < count;) {
+                const uint32_t end = area_.deep - (sent_[to] & (area_.deep - 1));
+                const uint32_t most = count - line < end ? count - line : end;
+                uint32_t chunk = 1;
+                while (chunk < most && places[line + chunk] == places[line] + chunk) {
+                    chunk++;
+                }
+                noc_async_write(
+                    base + places[line] * area_.message_bytes,
+                    core.core_noc(to, area_.slot(me_, sent_[to])),
+                    chunk * area_.message_bytes
+                );
+                sent_[to] += chunk;
+                line += chunk;
+            }
             Group& open = group();
-            open.to[open.lines] = to;
-            open.count[open.lines] = ++sent_[to];
-            open.lines++;
+            open.to[open.receivers] = to;
+            open.count[open.receivers++] = sent_[to];
+            open.lines += count;
             page();
-            if (open.lines == kSlotsGroupLines) {
+            if (open.lines >= kSlotsGroupLines) {
                 close();
             }
         }
@@ -308,9 +352,9 @@ namespace km {
                 const uint32_t to = area_.base + kSlotsCounts + me_;
                 const bool was_open = id_ != 0;
                 id(0);
-                for (uint32_t line = 0; line < group.lines; line++) {
+                for (uint32_t told = 0; told < group.receivers; told++) {
                     small_.byte(
-                        core.core_noc(group.to[line], to), to, group.count[line]
+                        core.core_noc(group.to[told], to), to, group.count[told]
                     );
                 }
                 if (group.commit != 0) {
@@ -340,7 +384,9 @@ namespace km {
 
         // The run's end: every group has landed and been told.
         void keep() const {
-            for (uint32_t core = 0; core < KM_CORES_MAX; core++) {
+            for (
+                uint32_t core = area_.first; core < area_.first + area_.ranks; core++
+            ) {
                 area_.bytes(kSlotsSent)[core] = sent_[core];
             }
             invalidate_l1_cache();
@@ -348,7 +394,7 @@ namespace km {
 
     private:
         struct Group {
-            uint8_t pages = 0, lines = 0, queued = 0, bodies = 0;
+            uint8_t pages = 0, lines = 0, receivers = 0, queued = 0, bodies = 0;
             uint8_t to[kSlotsGroupLines] = {}, count[kSlotsGroupLines] = {};
             uint32_t source = 0, mark = 0;
             uint64_t commit = 0, bell = 0;

@@ -882,7 +882,15 @@ namespace km {
         KM_MSTAMP(const uint32_t stamps = messages_arguments.stamps);
         // The first source: the slots of the cores of this card. A packet names its
         // lines where they lie, and their slots go back when compute has left it.
-        SlotsIn slots({messages_arguments.slots, message_bytes}, arguments.me);
+        SlotsIn slots(
+            {
+                messages_arguments.slots,
+                message_bytes,
+                message_ranks.low() - offset,
+                ranks
+            },
+            arguments.me
+        );
 
         struct Given {
             uint32_t count;
@@ -1622,7 +1630,15 @@ namespace km {
         }
         KM_MSTAMP(const uint32_t stamps = messages_arguments.stamps);
         KM_MSTAMP(uint32_t empty_from = 0);
-        SlotsOut slots({messages_arguments.slots, message_bytes}, arguments.me);
+        SlotsOut slots(
+            {
+                messages_arguments.slots,
+                message_bytes,
+                message_ranks.low() - offset,
+                message_ranks.ranks_here()
+            },
+            arguments.me
+        );
         const uint64_t wait = static_cast<uint64_t>(arguments.wait_limit) << 10;
         uint64_t moved = wall64();  // when a group last landed, or none was out
         const uint32_t out_end = get_local_cb_interface(kCbMessagesOut).fifo_limit;
@@ -2016,18 +2032,25 @@ namespace km {
                 slots.page(body_bytes != 0);
                 continue;
             }
-            if (!x280 && body_bytes == 0 && slots.room(destination)) {
-                slots.line(writer, destination, source);
-                continue;
-            }
-            // Every waiting line for the same rank goes with it, one reservation.
+            // Every waiting line for the same rank goes with it: into its free slots,
+            // or without one into its queue.
+            const uint32_t room = (
+                !x280 && body_bytes == 0 ? slots.room(destination) : 0
+            );
+            const uint32_t most = (
+                room != 0 && room < kMessagesPacket ? room : kMessagesPacket
+            );
             uint32_t lines = 1;
             while (
                 messages_arguments.body_bytes == 0 && behind != kMessagesOutNone &&
-                lines < kMessagesPacket
+                lines < most
             ) {
                 places[lines++] = behind;
                 behind = waiting.take_ahead(behind);
+            }
+            if (room != 0) {
+                slots.lines(writer, destination, out_base, places, lines);
+                continue;
             }
             if (!queue_lines(destination, places, lines, body, body_bytes)) {
                 break;
