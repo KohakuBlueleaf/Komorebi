@@ -908,7 +908,7 @@ namespace km {
     // 255 requests, a packet each, and at 256 says that all have landed (hazards.md).
     inline void chain_room(uint32_t bytes) {
         const uint32_t packets = (bytes + NOC_MAX_BURST_SIZE - 1) / NOC_MAX_BURST_SIZE;
-        // one more: the last write may wait in its buffer, not counted yet
+        // one more: this look may pass the last write in the CPU's store queue
         while (noc_available_transactions(noc_index, kChainInputTrid) <= packets) {
             ;
         }

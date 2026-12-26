@@ -304,9 +304,14 @@ while (noc_available_transactions(noc_index, id) <= requests) {
 }
 ```
 
-One more than needed (`<=`), because the last request may still wait in its command
-buffer, where it is not counted yet. Reads of one id are waited for together, so a second
-id is often the better answer.
+One more than needed (`<=`), because the look may miss the last request. The count goes up
+as the CPU's store to the command buffer's `NOC_CMD_CTRL` arrives, and that store may
+still wait in the CPU's store queue while a later load, of the count, goes ahead of it. A
+load of `NOC_CMD_CTRL` itself does not pass it. So before the first look whether an id has
+landed, set another id (`noc_async_read_set_trid(0)`, which polls that register) or read
+`noc_cmd_buf_ready`; else an id whose only request is that one can say that all have
+landed. Reads of one id are waited for together, so a second id is often the better
+answer.
 
 **The guard.** Nothing for a program's own ids. The runtime keeps to the rule: the direct
 writes of a chain's root wait for room, a broadcast in turns has at most 480 reads under

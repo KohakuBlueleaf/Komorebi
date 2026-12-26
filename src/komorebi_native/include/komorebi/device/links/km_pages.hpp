@@ -827,6 +827,9 @@ namespace km {
                 area + kPagesSlots + group * per_read * r.page,
                 one.n * r.page
             );
+            if (groups == 1) {  // the next look is at this id: not before the request
+                noc_async_read_set_trid(0);
+            }
         };
         uint32_t ahead = reads < groups ? reads : groups;
         for (uint32_t g = 0; g < ahead; g++) {
