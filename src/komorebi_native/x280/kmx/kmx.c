@@ -198,6 +198,9 @@ static void sweep_part(int core, void* arg) {
     }
 }
 
+/* So many lines core 0 sweeps before the other cores would have begun. */
+#define KMX_SWEEP_ALONE 32u
+
 /* Sweeps [address, address + bytes): on core 0 outside kmx_parallel over the four
  * cores. */
 static void sweep(uint64_t address, uint64_t bytes) {
@@ -208,8 +211,8 @@ static void sweep(uint64_t address, uint64_t bytes) {
     const uint64_t aligned_start = address & ~63ull;
     const uint64_t aligned_end = (address + bytes + 63) & ~63ull;
     sweep_t range = {aligned_start, (aligned_end - aligned_start) / 64};
-    if (kmx_parallel(sweep_part, &range) != KMX_OK) {
-        flush(address, bytes); /* busy, late or stopped: the flush is still whole */
+    if (range.lines <= KMX_SWEEP_ALONE || kmx_parallel(sweep_part, &range) != KMX_OK) {
+        flush(address, bytes); /* few, or busy, late or stopped: it is still whole */
     }
 }
 
