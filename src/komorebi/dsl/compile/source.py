@@ -76,6 +76,7 @@ MAKE_OPTIONS = (
     "defines",
     "handlers",
     "broadcast_wait",
+    "ordered",
     "guard",
     "chain",
     "chain_stamps",

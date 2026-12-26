@@ -250,6 +250,16 @@ do; and the number is compared with the count already served, or masked to its q
 before anything is written by it, so a wrong one ends in a wait's limit and not in a write
 outside.
 
+A program does not take its work from such a value. Pages dealt to cores by it, the counter
+at a second or fourth word, left a page unmade about once in 50,000 draws: the core took
+the spoiled number for the end. Shares from the plan have no such case.
+
+The completion of an ordered program (`km::left_last`, the counter at a first word) uses
+the value in one direction alone: a core told that others are still to come is not the
+last. Whether all are in it reads from the count itself. This rests on an assumption, that
+an answer is never below the right one: at the last core, that would be a command that
+never completes.
+
 A returned value can also be overwritten. A NoC atomic sends its old value to the
 address its command buffer last named, and only an atomic that names an address sets
 it; every `noc_semaphore_inc` returns one too. Until 2026-11-17 (a past defect, fixed),
@@ -341,6 +351,9 @@ adding one to its own page, 50 commands back to back and one wait: 1 to 3 pages 
 **The rule.** A command that must run after an earlier one on overlapping cores (one
 that reads what the earlier one writes, above all) is submitted with `exclusive=True`,
 or after the earlier one's event, or both are calls of one chain (its marks order them).
+A program made with `ordered=True` settles the order alone: every core takes the
+commands of its groups in the order they were given. It does not settle the overlap: the
+program itself waits for the cores whose pages it reads (`km::wait_left`).
 
 **The guard.** The flag is the guard, and it has a cost: the dispatcher submits an
 exclusive command only when no command in flight overlaps it (a command reported done
@@ -1211,6 +1224,24 @@ the header. A hand-written body has nothing.
 
 Described in [Tile functions, what is refused](tile.md#what-is-refused-and-why) and
 [checks](tile.md#checks).
+
+### A vector word that reads a product one cycle too early
+
+**The hazard.** `SFPMAD` (and `SFPADD`, `SFPMUL`) takes two cycles. The next vector word
+waits for its result by itself, but not where the chip fails to see that it reads it:
+`SFPIADD` and `SFPSHFT` with the result as their `VD`; `SFPSWAP` in any mode but the plain
+swap; `SFPSETEXP`, `SFPSETMAN` and `SFPSETSGN` that take a register; `SFPCONFIG` of LReg 0;
+some modes of `SFPAND`, `SFPOR` and `SFPSHFT2`; `SFPGT` and `SFPLE`. Those run on the value before. Seen on the
+card with `SFPIADD`: wrong values, right ones with a word between.
+
+**The rule.** One word, `SFPNOP` if there is no other, between a product and such a reader
+of it. In a macro (`SFPLOADMACRO`) nothing waits, and every reader needs the gap.
+
+**The guard.** A tile function: the `mad-reader` check refuses it at `emit`. A hand-written
+body has nothing.
+
+From the ISA documentation's `SFPMAD` page, Instruction scheduling; `SFPGT` and `SFPLE`
+from tt-metal's `ckernel_sfpu_recip.h`.
 
 ### A copy from buffers of two formats
 

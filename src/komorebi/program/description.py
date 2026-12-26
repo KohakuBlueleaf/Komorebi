@@ -228,6 +228,9 @@ class Program:
     # True: a word-only broadcast's caster waits at finish for every receiver's
     # clear of VALID (KM_BROADCAST_WAIT 1, km_broadcast.hpp); False (default): none
     broadcast_wait: bool = False
+    # Every core takes the run's commands in the order they were given, and ends one
+    # without waiting for another core (KM_ORDERED 1); all programs of a load alike.
+    ordered: bool = False
     # False: no deadline, give-up or inspect in its kernels (KM_GUARD 0, km_core.hpp)
     guard: bool = True
     # True: every tt-metal page call in its movers' sources is taken as marked
@@ -258,6 +261,9 @@ class Program:
             if not 1 <= number <= user_max:
                 raise ValueError(f"handler {name} = {number}: not in 1..{user_max}")
         self.defines = broadcast_defines(self.name, self.defines, self.broadcast_wait)
+        self.ordered = self.ordered or bool(self.defines.get("KM_ORDERED"))
+        if self.ordered:
+            self.defines = {**self.defines, "KM_ORDERED": 1}
         self.defines = guard_defines(self.name, self.defines, self.guard)
         if not 1 <= self.depth <= abi.headers()["KM_RING_SLOTS"]:
             raise ValueError(f"depth {self.depth}: not in 1..KM_RING_SLOTS")

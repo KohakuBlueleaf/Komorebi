@@ -172,10 +172,7 @@ work_command(kmd_t* dispatcher, uint32_t source, uint64_t now) {
     if (dispatcher->first_command_mtime == 0) { /* or at a thread's: command_submit */
         dispatcher->first_command_mtime = now;
     }
-    uint32_t sequence = ++dispatcher->sequence;
-    if (sequence == 0) {
-        sequence = ++dispatcher->sequence;
-    }
+    const uint32_t sequence = sequence_apart(dispatcher);
     uint64_t* kept = thread->line[slot];
     kept[0] = number | (uint64_t)(header & 0xFF00FFFFu) << 32;
     for (uint32_t word = 1; word < 8; word++) {

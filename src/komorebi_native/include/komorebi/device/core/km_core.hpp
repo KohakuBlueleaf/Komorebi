@@ -108,6 +108,9 @@ namespace km {
     // Word of each 16-byte DONE slot (word 0 counts the cores): the last sequence
     // whose compute body returned in that slot, written by unpack, read by the writer.
     constexpr uint32_t kDoneCompute = 1;
+    // An ordered run, at every row's first core: the last command of the slot that
+    // every core has left (km_ordered.hpp).
+    constexpr uint32_t kDoneAll = 3;
 
     // State words (32-bit, from KM_CONTROL_STATE). A gave-up word is code | where << 8
     // | slot << 16; its sequence number is in the next word. Counters saturate.

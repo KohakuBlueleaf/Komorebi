@@ -236,6 +236,22 @@ core. A core that receives reports waits (with a timeout) for `want` of them in
 `KM_FLAG_RESULT` also the result, into the dispatcher's ack line of the slot. Nothing is
 acknowledged once the tile's stop flag is set.
 
+In an ordered program (`km.Program(ordered=True)`, `KM_ORDERED`) no core waits for the
+reports of others. Each adds one to the word at the group's first core with an atomic that
+returns the old value. A core told that others are still to come is done; one told that it
+is the last, or told nothing or nonsense ([hazards](hazards.md)), reads the word itself and
+acknowledges if all are counted. The dispatcher clears the word before the next command in
+that slot. A result word is that last core's. Command n lies in ring slot n modulo the
+depth, so that a core looks for its next command in one place (`km::look`): a slot is not
+used again before the command in it is done, and a busy core misses none.
+
+That last core first writes the command's number to the first core of every grid row.
+`km::wait_left(core, sequence)` (`km_ordered.hpp`), called by a mover, reads it there until
+every core has left command `sequence`: what they wrote in it is in memory, and what they
+read may be overwritten. So a command can be given while those it depends on still run, and
+its own cores wait. Wait only for commands before one's own; then the oldest can always go
+on. A command that was given up counts as left once all its cores are out of it.
+
 ### Start-up arguments
 
 Reader and writer: runtime arguments 0 to `kArgs - 1` (19 words, `km::Args`), then

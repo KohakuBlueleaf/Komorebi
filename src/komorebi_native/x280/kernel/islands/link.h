@@ -582,10 +582,7 @@ link_cross(kmd_t* dispatcher, uint32_t source, uint64_t now) {
         link->slot_crossing[slot] = (uint8_t)(index + 1u);
         dispatcher->link_slots |= 1ull << slot;
     } else {
-        uint32_t sequence = ++dispatcher->sequence;
-        if (sequence == 0) {
-            sequence = ++dispatcher->sequence;
-        }
+        const uint32_t sequence = sequence_apart(dispatcher);
         crossing->sequence = sequence;
     }
     ring_consumed(ring);

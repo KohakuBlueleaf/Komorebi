@@ -1,0 +1,100 @@
+// An ordered run (KM_ORDERED): what a core knows of the commands the others have left.
+// A core has left a command when its three kernels are done and its writes have landed.
+#pragma once
+
+#include <stdint.h>
+
+#include "km_command.hpp"
+#include "km_core.hpp"
+
+#if KM_ORDERED && !defined(COMPILE_FOR_TRISC)
+
+namespace km {
+
+    // Words of KM_CONTROL_BOUND's slot, of this core: the reader has looked at every
+    // command up to kPlacePassed and took kPlaceTaken last; it has left kPlaceLeft.
+    constexpr uint32_t kPlacePassed = 1;
+    constexpr uint32_t kPlaceTaken = 2;
+    constexpr uint32_t kPlaceLeft = 3;
+
+    inline uint32_t left_word(uint32_t control, uint32_t sequence, uint32_t depth) {
+        return control + KM_CONTROL_DONE + sequence % depth * 16 + kDoneAll * 4;
+    }
+
+    // The last core out of `command`: the word at every row's first core, landed.
+    inline bool tell_left(const Core& core, const km_command_t& command) {
+        const Args& arguments = core.args();
+        const uint32_t from = (
+            arguments.control + KM_CONTROL_OUT + 16 * kOutAck + kDoneAll * 4
+        );
+        const uint32_t step = arguments.row != 0 ? arguments.row : arguments.workers;
+        const uint32_t to = (
+            left_word(arguments.control, command.sequence, arguments.depth)
+        );
+        *l1(from) = command.sequence;
+        for (uint32_t head = 0; head < arguments.workers; head += step) {
+            noc_async_write(from, core.core_noc(head, to), 4);
+        }
+        return core.flushed(kFlushWrites, kStWriter);
+    }
+
+    // A mover waits until every core has left command `sequence`: what they wrote in it
+    // is in memory, what they read in it may be overwritten. False: gave up.
+    __attribute__((noinline)) inline bool wait_left(
+        const Core& core, uint32_t sequence
+    ) {
+        const Args& arguments = core.args();
+#if defined(COMPILE_FOR_BRISC)
+        constexpr uint32_t kWord = kStReader, kSlot = kOutCheckin;  // of the start-up
+#else
+        constexpr uint32_t kWord = kStWriter, kSlot = kOutReady;
+#endif
+        const uint32_t word = left_word(arguments.control, sequence, arguments.depth);
+        volatile tt_l1_ptr uint32_t* mine = l1(word);  // the head's, or as last read
+        const uint32_t head = (
+            arguments.row != 0 ? arguments.me - arguments.me % arguments.row : 0
+        );
+        volatile tt_l1_ptr uint32_t* got = out_slot(arguments.control, kSlot);
+        bool asked = false;
+        const uint32_t code = core.poll_at(
+            kWhereData,
+            [&] {
+                invalidate_l1_cache();
+                if (!newer(sequence, *mine)) {
+                    return true;
+                }
+                if (head == arguments.me) {
+                    return false;
+                }
+                if (asked) {
+                    if (!ncrisc_noc_reads_flushed(noc_index)) {
+                        return false;
+                    }
+                    invalidate_l1_cache();
+                    if (!newer(sequence, got[kDoneAll])) {
+                        *mine = got[kDoneAll];
+                        return true;
+                    }
+                }
+                noc_async_read(
+                    core.core_noc(head, word - kDoneAll * 4),
+                    reinterpret_cast<uint32_t>(got),
+                    16
+                );
+                asked = true;
+                return false;
+            },
+            arguments.wait_limit
+        );
+        if (code != kGaveNone) {
+            core.gave_up(
+                kWord, code, kWhereData, core.running_slot(), core.running_sequence()
+            );
+            return false;
+        }
+        return true;
+    }
+
+}  // namespace km
+
+#endif

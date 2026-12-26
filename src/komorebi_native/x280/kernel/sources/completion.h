@@ -19,6 +19,11 @@ static inline volatile const uint64_t* slot_ack(
 
 /* The lowest free slot, or KM_RING_SLOTS if every slot in use is busy. */
 static inline uint32_t slot_free(const kmd_t* dispatcher) {
+    if (dispatcher->ordered) { /* the one slot the cores look for the next command in */
+        const uint32_t next = dispatcher->sequence + 1u;
+        const uint32_t slot = (next == 0u ? 1u : next) % dispatcher->depth;
+        return dispatcher->busy & (1ull << slot) ? KM_RING_SLOTS : slot;
+    }
     for (uint32_t slot = 0; slot < dispatcher->depth; slot++) {
         if (!(dispatcher->busy & (1ull << slot))) {
             return slot;
@@ -347,7 +352,10 @@ KMD_HOT void command_submit(
 ) {
     const uint32_t header = (uint32_t)(line[0] >> 32);
     uint32_t sequence = ++dispatcher->sequence;
-    while (sequence == 0 || sequence == dispatcher->slot_sequence[slot]) {
+    while (
+        sequence == 0 ||
+        (!dispatcher->ordered && sequence == dispatcher->slot_sequence[slot])
+    ) {
         sequence = ++dispatcher->sequence;
     }
     line[0] = sequence | ((uint64_t)((header & 0xFF00FFFFu) | (slot << 16)) << 32);
@@ -356,6 +364,9 @@ KMD_HOT void command_submit(
     }
     if (KMD_EXPECT(slot >= dispatcher->bound, 0)) {
         bound_raise(dispatcher, slot, now);
+    }
+    if (dispatcher->ordered) {
+        grid_store_left(dispatcher, slot);
     }
     grid_store_command(dispatcher, slot, line);
     dispatcher->commands++;

@@ -69,6 +69,7 @@ def link_chunk_least(packet):
 
 # The defines of an island run that the link cores' own kernels are built with too.
 LINK_DEFINES = (
+    "KM_ORDERED",
     "KM_PAGE_LINKS",
     "KM_TENSOR_TABLE",
     "KM_ASKS_BY_HOST",

@@ -97,6 +97,39 @@ KMD_HOT void grid_store_command(
     x280_fence_ow();
 }
 
+/* The number of a line that no core sees: the next one, or in an ordered run, whose
+ * cores miss none of theirs, one of a count of its own. */
+static inline uint32_t sequence_apart(kmd_t* dispatcher) {
+    uint32_t* last = dispatcher->ordered ? &dispatcher->apart : &dispatcher->sequence;
+    *last += *last + 1u == 0u ? 2u : 1u;
+    return *last;
+}
+
+/* A command given up in an ordered run, its cores out of it: every core's word that all
+ * have left it (km_ordered.hpp), which its own cores did not tell. */
+KMD_COLD __attribute__((noinline)) void grid_tell_left(
+    kmd_t* dispatcher, uint32_t slot, uint32_t sequence
+) {
+    x280_fence_ow();
+    for (uint32_t w = 0; w < dispatcher->windows; w++) {
+        *(volatile uint32_t*)(
+            grid_control(dispatcher, w) + KM_CONTROL_DONE + 16u * slot + 12u
+        ) = sequence;
+    }
+    x280_fence_ow();
+}
+
+/* An ordered run: the count of the cores that have left the command in `slot`, zero for
+ * the next one there (km_completion.hpp), before its line. */
+static inline void grid_store_left(kmd_t* dispatcher, uint32_t slot) {
+    for (uint32_t w = 0; w < dispatcher->windows; w++) {
+        *(volatile uint32_t*)(
+            grid_control(dispatcher, w) + KM_CONTROL_DONE + 16u * slot
+        ) = 0u;
+    }
+    x280_fence_ow();
+}
+
 /* Stores the ring bound into every core's control block through each window, the lines'
  * path: a line stored after it lands after it (README.md, the ring bound). */
 static inline void grid_store_bound(kmd_t* dispatcher, uint32_t bound, uint64_t now) {

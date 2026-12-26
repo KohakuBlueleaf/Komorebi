@@ -2647,7 +2647,8 @@ namespace {
             const std::vector<uint8_t>& link,
             uint32_t first_row,
             uint32_t rows,
-            uint32_t channel_region
+            uint32_t channel_region,
+            uint32_t ordered
         ) {
             require_open();
             rows = rows == 0 ? grid_y_ - std::min(first_row, grid_y_) : rows;
@@ -2805,7 +2806,9 @@ namespace {
             arguments.version = KMD_ARGS_VERSION;
             arguments.upload_bytes = upload_bytes_;
             arguments.messages_handler = messages_handler;
-            arguments.programs = programs.empty() ? 0 : 1;
+            arguments.programs = (
+                (programs.empty() ? 0 : 1) | (ordered ? KMD_PROGRAMS_ORDERED : 0u)
+            );
             arguments.channel_region = channel_region;  // a thread's transfers' bound
             arguments.island = island;
             if (!programs.empty()) {
@@ -3968,7 +3971,8 @@ NB_MODULE(_km_host, m) {
             nb::arg("link") = std::vector<uint8_t>{},
             nb::arg("first_row") = 0,
             nb::arg("rows") = 0,
-            nb::arg("channel_region") = 0
+            nb::arg("channel_region") = 0,
+            nb::arg("ordered") = 0
         ).def("start", &Dispatch::start, nb::arg("image"))
         .def_ro("upload_bytes", &Dispatch::upload_bytes_)
         .def("upload", &Dispatch::upload, nb::arg("offset"), nb::arg("data"))

@@ -374,6 +374,9 @@ KMD_COLD void inspect_give_up(kmd_t* dispatcher, uint32_t slot, uint64_t now) {
     const uint32_t sequence = dispatcher->slot_sequence[slot];
     const uint32_t took = (uint32_t)(now - dispatcher->slot_submitted[slot]);
     dispatcher->busy &= ~(1ull << slot);
+    if (dispatcher->ordered) {
+        grid_tell_left(dispatcher, slot, sequence);
+    }
     dispatcher->result_busy &= ~(1ull << slot);
     dispatcher->busy_count--;
     trace(dispatcher, KMD_TRACE_FREE, slot, dispatcher->slot_request[slot]);

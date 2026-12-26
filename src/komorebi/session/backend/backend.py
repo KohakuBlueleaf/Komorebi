@@ -925,6 +925,8 @@ class _Backend:
                     defines.append(("KM_ADDED_ENTRY", "1"))
             defines += island
             defines.append(ring)
+            if placed.programs[0].ordered:  # the loop itself (sizes.ordered: all are)
+                defines.append(("KM_ORDERED", "1"))
             defines += self._one_island()
             defines += kernel_module.added_path(placed.programs)
             defines += kernel_module.guard_path(placed.programs)

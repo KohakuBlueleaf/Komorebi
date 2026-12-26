@@ -12,6 +12,12 @@
 #define KM_RING_DEPTH_MAX KM_RING_SLOTS
 #endif
 
+// 1: a run whose cores take its commands in the order of their numbers, and end one
+// without waiting for each other (load(ordered=True)).
+#ifndef KM_ORDERED
+#define KM_ORDERED 0
+#endif
+
 namespace km {
 
     static_assert(sizeof(km_command_t) == 64, "a command is one 64-byte line");
@@ -233,6 +239,45 @@ namespace km {
             found.pick_sequence = waiting.seen[slot];
         }
         return found;
+    }
+
+    // The number of the command after `sequence`: 0 is never one.
+    inline uint32_t sequence_after(uint32_t sequence) {
+        return sequence + 1 == 0 ? 1 : sequence + 1;
+    }
+
+    // An ordered run (load(ordered=True)): command n lies in slot n % depth, so a core
+    // looks for its next one in one place. `next`: moved past commands not for `me`.
+    inline Pass look(
+        const volatile km_command_t* ring,
+        uint32_t& next,
+        uint32_t depth,
+        uint32_t me,
+        uint32_t link = 0
+    ) {
+        for (uint32_t passed = 0; passed < depth; passed++) {
+            const uint32_t slot_index = next % depth;
+            const volatile km_command_t& line = ring[slot_index];
+            if (line.sequence != next) {
+                return {-1, 0, false};
+            }
+            km_command_t head;
+            head.land1 = line.land1;
+            head.land2 = line.land2;
+            head.land3 = line.land3;
+            head.hdr = line.hdr;
+            head.group = line.group;
+            head.sequence = next;
+            if (!KM_LANDED(&head)) {
+                return {-1, 0, true};
+            }
+            const uint32_t name = KM_GROUP_IS_LINK(first(head)) ? link : me;
+            if (handler(head) == KM_HANDLER_EXIT || in_group(head, name)) {
+                return {static_cast<int32_t>(slot_index), next, false};
+            }
+            next = sequence_after(next);
+        }
+        return {-1, 0, false};
     }
 
     // The same with nothing remembered: every newer slot is looked at afresh.

@@ -108,7 +108,7 @@ KMD_COLD int args_valid(const volatile kmd_args_t* arguments, uint64_t run) {
         (arguments->host_noc_addr & (NOC_2M_WINDOW_STRIDE - 1u)) + host_bytes <=
             NOC_2M_WINDOW_STRIDE &&
         work_args_valid(arguments) && dynamic_valid(arguments) &&
-        arguments->programs <= 1u &&
+        arguments->programs <= (KMD_PROGRAMS_HELD | KMD_PROGRAMS_ORDERED) &&
         (
             arguments->island == 0 ||
             (
@@ -1000,6 +1000,7 @@ static __attribute__((noinline)) void run(uint64_t core) {
     dispatcher->depth = (uint32_t)arguments->depth;
     dispatcher->bound = dispatcher->depth; /* each reader sets it at its start */
     dispatcher->full = ~0ull >> (64u - dispatcher->depth);
+    dispatcher->ordered = (arguments->programs & KMD_PROGRAMS_ORDERED) != 0u;
     dispatcher->cores = (uint32_t)arguments->cores;
     dispatcher->island_first = (uint32_t)arguments->island & 0xFFFFu;
     dispatcher->island_count = (uint32_t)(arguments->island >> 16) & 0xFFFFu;
@@ -1011,7 +1012,7 @@ static __attribute__((noinline)) void run(uint64_t core) {
     dispatcher->messages.x280_count = KMD_X280_RANKS_COUNT(arguments->messages_handler);
     dispatcher->messages.deliver = KMD_MESSAGES_DELIVER(arguments->messages_handler);
     dispatcher->messages.counters = KMD_MESSAGES_COUNTERS(arguments->messages_handler);
-    dispatcher->programs = arguments->programs;
+    dispatcher->programs = arguments->programs & KMD_PROGRAMS_HELD;
     dispatcher->channel_region = arguments->channel_region;
     for (uint32_t program = 0; program < KMD_PROGRAMS_MAX; program++) {
         dispatcher->holds[program][0] = dispatcher->holds[program][1] = 0;

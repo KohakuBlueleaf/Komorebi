@@ -4,9 +4,85 @@
 
 #include <stdint.h>
 
+#include "km_command.hpp"
 #include "km_core.hpp"
+#include "km_ordered.hpp"
 
 namespace km {
+
+    // The command's acknowledgement to the dispatcher, with its result word when it
+    // has KM_FLAG_RESULT.
+    inline bool acknowledge(
+        const Core& core, const km_command_t& command, uint32_t result
+    ) {
+        const Args& arguments = core.args();
+        const uint32_t slot_index = slot(command);
+        volatile tt_l1_ptr uint32_t* ack = out_slot(arguments.control, kOutAck);
+        ack[0] = KM_ACK(command.sequence);
+        // KM_FLAG_RESULT: {ack, result} as one 8-byte write.
+        if (flags(command) & KM_FLAG_RESULT) {
+            ack[1] = result;
+            small_write<kOutAck, 8>(
+                arguments.control, core.disp_noc(arguments.ack_base), slot_index
+            );
+        } else {
+            small_write<kOutAck, 4>(
+                arguments.control, core.disp_noc(arguments.ack_base), slot_index
+            );
+        }
+#ifdef KM_TD_ACK_COUNT
+        // a bench build: an add to the count the Tensix dispatcher reads
+        noc_semaphore_inc(core.disp_noc(arguments.ack_base + KM_TD_ACK_COUNT_AT), 1);
+        if (!core.flushed(kFlushAtomics, kStWriter)) {
+            return false;
+        }
+#endif
+        if (!core.flushed(kFlushSent, kStWriter)) {
+            return false;
+        }
+        return true;
+    }
+
+#if KM_ORDERED
+    // Whether this core says that all have left. It adds one and is told how many came
+    // before; that can come too large or never (hazards.md), so the count decides.
+    inline bool left_last(
+        const Core& core, uint64_t counter, uint32_t count, bool& last
+    ) {
+        volatile tt_l1_ptr uint32_t* before = out_slot(core.args().control, kOutHello);
+        volatile tt_l1_ptr uint32_t* got = out_slot(core.args().control, kOutAck);
+        before[0] = 0xFFFFFFFFu;  // as where no answer comes
+        invalidate_l1_cache();    // the store lands before the answer can
+        noc_fast_atomic_increment<noc_mode, true>(
+            noc_index,
+            write_at_cmd_buf,
+            counter,
+            NOC_UNICAST_WRITE_VC,
+            1,
+            31,
+            false,
+            false,
+            reinterpret_cast<uint32_t>(before)
+        );
+        atomic_return_reset(noc_index, write_at_cmd_buf);
+        if (!core.flushed(kFlushAtomics, kStWriter)) {
+            return false;
+        }
+        invalidate_l1_cache();
+        last = false;
+        if (before[0] < count - 1) {
+            return true;
+        }
+        // not to a slot of wait_left, whose last read may still be under way
+        noc_async_read(counter, reinterpret_cast<uint32_t>(got), 16);
+        if (!core.flushed(kFlushReads, kStWriter)) {
+            return false;
+        }
+        invalidate_l1_cache();
+        last = got[0] == count;
+        return true;
+    }
+#endif
 
     // Writer, outputs landed: timed wait for `want` reports in DONE[slot], clears it,
     // then the parent's DONE[slot] or, first core, the ack; none if given up.
@@ -29,6 +105,23 @@ namespace km {
         const uint32_t counter = KM_CONTROL_DONE + slot_index * 16;
         // the island's part completes through the first of its cores in the group
         const Part part = local_part(view, command);
+#if KM_ORDERED
+        invalidate_l1_cache();
+        if (core.stop() || core.given_up(command)) {
+            return false;
+        }
+        const uint64_t left = core.core_noc(part.first, arguments.control + counter);
+        core.control(KM_CONTROL_BOUND)[kPlaceLeft] = command.sequence;
+        bool last = false;
+        if (!left_last(core, left, part.count, last)) {
+            return false;
+        }
+        if (
+            last && (!tell_left(core, command) || !acknowledge(core, command, result))
+        ) {
+            return false;
+        }
+#else
         const Report report = (
             report_in(part.first, part.count, arguments.me, arguments.row)
         );
@@ -67,32 +160,11 @@ namespace km {
                 return false;
             }
         } else {
-            volatile tt_l1_ptr uint32_t* ack = out_slot(arguments.control, kOutAck);
-            ack[0] = KM_ACK(command.sequence);
-            // KM_FLAG_RESULT: {ack, result} as one 8-byte write.
-            if (flags(command) & KM_FLAG_RESULT) {
-                ack[1] = result;
-                small_write<kOutAck, 8>(
-                    arguments.control, core.disp_noc(arguments.ack_base), slot_index
-                );
-            } else {
-                small_write<kOutAck, 4>(
-                    arguments.control, core.disp_noc(arguments.ack_base), slot_index
-                );
-            }
-#ifdef KM_TD_ACK_COUNT
-            // a bench build: an add to the count the Tensix dispatcher reads
-            noc_semaphore_inc(
-                core.disp_noc(arguments.ack_base + KM_TD_ACK_COUNT_AT), 1
-            );
-            if (!core.flushed(kFlushAtomics, kStWriter)) {
-                return false;
-            }
-#endif
-            if (!core.flushed(kFlushSent, kStWriter)) {
+            if (!acknowledge(core, command, result)) {
                 return false;
             }
         }
+#endif
         core.state()[kStReported + slot_index] = command.sequence;
         return true;
     }

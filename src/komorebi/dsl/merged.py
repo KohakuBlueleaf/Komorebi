@@ -319,8 +319,8 @@ class Shared:
 
 def make_class(self, plan=None, l1=None, depth=4, log=print, rect=None, nocs=None,
                session=None, trace=0, defines=None, handlers=None,
-               broadcast_wait=False, guard=True, overlay=(), resident=(),
-               chain=False, out_of_line=False,
+               broadcast_wait=False, ordered=False, guard=True, overlay=(),
+               resident=(), chain=False, out_of_line=False,
                **given):  # fmt: skip
     """Makes a class merging classes: the make's keywords as one class's (a constant
     to each class that declares it; a constant two classes declare differently is
@@ -374,7 +374,7 @@ def make_class(self, plan=None, l1=None, depth=4, log=print, rect=None, nocs=Non
                     "plan": own_plan, "tensors": tensors, "constants": values,
                     "sets": {}, "depth": depth, "rect": rect, "nocs": nocs,
                     "defines": kept, "broadcast_wait": broadcast_wait,
-                    "guard": guard, "out_of_line": out_of_line,
+                    "ordered": ordered, "guard": guard, "out_of_line": out_of_line,
                 },  # fmt: skip
             )
         )
@@ -615,6 +615,9 @@ def build_at(self, step):
     if len(waits) > 1:
         raise ProgramError(f"{self.cname}: broadcast_wait differs between the classes")
     wait = waits.pop()
+    orders = {bool(source.given.get("ordered")) for source in sources}
+    if len(orders) > 1:
+        raise ProgramError(f"{self.cname}: ordered differs between the classes")
     for source in sources[1:]:
         if source.given.get("guard", True) != sources[0].given.get("guard", True):
             raise ProgramError(
@@ -696,6 +699,7 @@ def build_at(self, step):
         depth=depth,
         handlers=built.folder / made.header_name(compiled),
         broadcast_wait=wait,
+        ordered=orders.pop(),
         guard=guard,
         port_handlers=self.port_handlers,  # the init would set it back to none
     )

@@ -652,6 +652,9 @@ class LoadMixin:
                 island=kernel_module._island_word(self.island),
                 link=list(link.line(dispatch)) if link is not None else [],
                 channel_region=self._channel_region(),
+                ordered=sizes.ordered(
+                    placed.programs if placed else [program], depth, recover
+                ),
             )
             kernel_module.check_bases(kernel_module.lim_bases(dispatch.lim_base))
             # an island's ports serve its ranks, not its link cores
@@ -933,6 +936,10 @@ class LoadMixin:
             raise RuntimeError("a run is loaded: stop it first")
         if not isinstance(program, Program) or program.form() == "program":
             raise ValueError("a card split into islands loads one Program")
+        if program.ordered:
+            raise ProgramError(
+                f"{program.name}: ordered=True is not served on a card split in islands"
+            )
         if (
             program.threads
             or program.x280_ports
