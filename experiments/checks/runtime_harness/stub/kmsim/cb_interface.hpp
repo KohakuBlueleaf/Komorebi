@@ -6,6 +6,9 @@
 
 #include "kmsim/sim.hpp"
 
+// Circular buffers of a core, as Blackhole's (the overlays size their tables by it).
+constexpr uint32_t NUM_CIRCULAR_BUFFERS = 64;
+
 using LocalCBInterface = kmsim::CbView;
 
 // Pointers are byte addresses in the stub on every side (the card's compute: 4).
