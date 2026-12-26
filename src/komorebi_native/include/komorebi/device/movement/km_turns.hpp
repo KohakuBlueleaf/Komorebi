@@ -25,7 +25,10 @@ namespace km {
     // rows | the step between two of them << 20. Zeros: no source.
     constexpr uint32_t kTurnsZeros = 1u << 31;
 
-    constexpr uint32_t kTurnsFace = 16;     // rows of a face, datums of its row
+    constexpr uint32_t kTurnsFace = 16;  // rows of a face, datums of its row
+    // Reads a core has under way at once, at most: 32 of a transaction id, 4 requests
+    // each, where its counter holds 255 (hazards.md).
+    constexpr uint32_t kTurnsOpen = 15 * 32;
     constexpr uint32_t kTurnsNoRows = ~0u;  // no buffer of staged rows: whole tiles
 
     class Turns : public Broadcast {
@@ -259,7 +262,7 @@ namespace km {
             const volatile tt_l1_ptr uint32_t*
                 words = (plan_ + kTurnsBlocks + kTurnsBlockWords * turn);
             const uint32_t reads = words[1], copies = words[3];
-            if (asked_ < reads) {
+            if (asked_ < reads && asked_ - landed_ < kTurnsOpen) {
                 const uint32_t last = asked_ + 4 < reads ? asked_ + 4 : reads;
                 for (; asked_ < last; asked_++) {
                     const volatile tt_l1_ptr uint32_t* read = read_of(words, asked_);

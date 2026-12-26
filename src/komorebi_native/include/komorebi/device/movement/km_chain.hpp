@@ -904,6 +904,16 @@ namespace km {
         }
     }
 
+    // Room under the direct writes' id for `bytes` more in one write: its counter holds
+    // 255 requests, a packet each, and at 256 says that all have landed (hazards.md).
+    inline void chain_room(uint32_t bytes) {
+        const uint32_t packets = (bytes + NOC_MAX_BURST_SIZE - 1) / NOC_MAX_BURST_SIZE;
+        // one more: the last write may wait in its buffer, not counted yet
+        while (noc_available_transactions(noc_index, kChainInputTrid) <= packets) {
+            ;
+        }
+    }
+
     // Where a direct input's tiles land on a reading core: tile `offset` of its K
     // range and the `count` after it, from `source`, at its area's offset.
     struct LinearLanding {
@@ -918,6 +928,7 @@ namespace km {
             uint32_t offset,
             uint32_t count
         ) const {
+            chain_room(count * tile_bytes);
             noc_async_write(
                 source,
                 writer.core_noc(core, area + offset * tile_bytes),
@@ -972,6 +983,7 @@ namespace km {
                 const uint32_t owner = pattern.owner(index);
                 const uint32_t part = block - in < count ? block - in : count;
                 const uint32_t slot = blocks_before(pattern, owner, index) * block + in;
+                chain_room(part * tile_bytes);
                 noc_async_write(
                     source,
                     writer.core_noc(

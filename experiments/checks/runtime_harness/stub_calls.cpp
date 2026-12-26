@@ -398,9 +398,14 @@ namespace kmsim {
         self->trid = id;
     }
 
+    // As the card's counter: 0 again at 256.
+    uint32_t noc_trid_writes(uint32_t id) {
+        return self->trid_writes[id] & 0xFFu;
+    }
+
     bool noc_trid_writes_done(uint32_t id) {
         g->yield();
-        return self->trid_writes[id] == 0;
+        return noc_trid_writes(id) == 0;
     }
 
     bool noc_writes_done() {

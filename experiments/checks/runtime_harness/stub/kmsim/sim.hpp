@@ -75,6 +75,7 @@ namespace kmsim {
     bool noc_atomics_done();
     bool noc_writes_done();
     void noc_write_trid(uint32_t id);        // of the writes that follow
+    uint32_t noc_trid_writes(uint32_t id);   // not yet landed, as the card counts
     bool noc_trid_writes_done(uint32_t id);  // every write of that id has landed
 
     // Compute: mailboxes between the three threads, the destination registers and the

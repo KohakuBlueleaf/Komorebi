@@ -532,6 +532,8 @@ namespace km {
             return groups_[head_ % kSlotsGroups];
         }
 
+        // A group: a few lines and bodies, then a packet of lines and a body: under 64
+        // writes of the 255 that its id's counter holds (hazards.md).
         void id(uint32_t next) {
             if (next != id_) {
                 id_ = next;

@@ -728,7 +728,9 @@ namespace km {
         }
         uint32_t slots = slots_fit < asked ? slots_fit : asked;
         slots = slots < kPagesSlotsMax ? slots : kPagesSlotsMax;
-        const uint32_t groups = slots / per_read;  // a read's slots each
+        // a read's slots each; kPagesSlotsMax pages of a packet at most are under way
+        // in all, and a transaction id's counter holds 255 (hazards.md)
+        const uint32_t groups = slots / per_read;
         // pages a packet: as many of a read's as the packet holds, at most kPacketPages
         const uint32_t fits = r.page != 0 ? packet / r.page : 0;
         const uint32_t per_packet = fits < kPacketPages ? fits : kPacketPages;

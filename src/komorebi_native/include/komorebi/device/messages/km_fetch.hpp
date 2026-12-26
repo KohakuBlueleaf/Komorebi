@@ -37,6 +37,7 @@ namespace km {
             invalidate_l1_cache();  // a fence: the run's word goes last
             taken[0] = run_;
             invalidate_l1_cache();
+            // between two waits a packet's reads or one a core: its counter holds 255
             noc_async_read_set_trid(kFetchOwnId);
         }
 
@@ -180,7 +181,8 @@ namespace km {
             return words[0] == run_ ? words[1] : 0;
         }
 
-        // One request's pages into `slot` under transaction id `id`.
+        // One request's pages into `slot` under transaction id `id`: 64 NoC requests at
+        // most (kFetchPagesMost, kFetchBytesMost), of the 255 its counter holds.
         bool read(
             const volatile tt_l1_ptr uint32_t* request, uint32_t slot, uint32_t id
         ) {

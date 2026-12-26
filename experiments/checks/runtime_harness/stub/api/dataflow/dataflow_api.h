@@ -110,6 +110,11 @@ inline void noc_async_write_set_trid(uint32_t trid) {
     kmsim::noc_write_trid(trid);
 }
 
+inline uint32_t noc_available_transactions(uint32_t, uint32_t trid) {
+    kmsim::point("noc_available_transactions");
+    return 255 - kmsim::noc_trid_writes(trid);
+}
+
 inline bool ncrisc_noc_nonposted_write_with_transaction_id_flushed(
     uint32_t, uint32_t trid
 ) {

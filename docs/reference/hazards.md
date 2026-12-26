@@ -278,6 +278,45 @@ stale answer can reach a position there.
 Described in [Dynamic handlers, counter tiles](dynamic.md#counter-tiles) and
 [ports](ports.md#on-the-wire).
 
+### More than 255 requests under one transaction id
+
+**The hazard.** The card counts the requests of a transaction id that are under way, reads
+and acknowledged writes alike, in a counter of 8 bits. The 256th makes it 0 again, and 0
+is what says that all have landed: `ncrisc_noc_read_with_transaction_id_flushed`,
+`ncrisc_noc_nonposted_write_with_transaction_id_flushed` and tt-metal's barriers with an
+id return at once, and the kernel goes on with what its L1 held before. The values are
+wrong and nothing reports it. It comes and goes with how fast the memory answers: a kernel
+that gathered the rows of a product one by one, about 1,000 reads under one id, was right
+in 40 of 40 calls that had the card to themselves and wrong in 3 of 40 behind other
+commands, by up to 42 % of the largest value. A simulator whose memory answers at once
+never shows it.
+
+**The rule.** At most 255 requests of an id are under way. A request is a NoC packet, not
+a call: `noc_async_read` and `noc_async_write` make one for each 16 KiB
+(`NOC_MAX_BURST_SIZE`; 8 KiB on Wormhole). `noc_async_read`, `noc_async_write` and their
+`_one_packet` forms do not look whether there is room after `noc_async_read_set_trid` or
+`noc_async_write_set_trid`; tt-metal's `noc_async_read_one_packet_with_state_with_trid`
+does. So either the most that a loop asks for under an id is known to be less, and a line
+at the id says why, or the loop waits for room before it asks:
+
+```cpp
+while (noc_available_transactions(noc_index, id) <= requests) {
+}
+```
+
+One more than needed (`<=`), because the last request may still wait in its command
+buffer, where it is not counted yet. Reads of one id are waited for together, so a second
+id is often the better answer.
+
+**The guard.** Nothing for a program's own ids. The runtime keeps to the rule: the direct
+writes of a chain's root wait for room, a broadcast in turns has at most 480 reads under
+way over 15 ids, and page links, fetched pages and message slots stay under 120 by their
+sizes. Until 2026-12-26 (a past defect, fixed; not seen to happen) the first two had no
+such bound: a root that sends more than 32 KiB to each of 117 cores asks for 351. The
+runtime harness counts an id's writes as the card does.
+
+Described in [Chains](chain.md) and [Broadcast](broadcast.md).
+
 ### A send with no quota left
 
 **The hazard.** Each core starts a run with `max_live / cores` sends. `send` takes one,
