@@ -157,6 +157,11 @@ class L1BudgetError(ProgramError):
         self.taken = taken
 
 
+class L1RoomError(KomorebiError):
+    """An L1 tensor made while a run lives finds no room above the run's own L1; it was
+    not made. Freeing another L1 tensor, or taking a class out, gives room."""
+
+
 class L1LayoutError(L1BudgetError):
     """Programs that share cores declare one buffer index two ways: they share one L1
     layout, so an index both declare is declared identically. Nothing was loaded."""

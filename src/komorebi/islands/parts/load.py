@@ -25,6 +25,7 @@ from komorebi.islands.parts.link_plan import (
 )
 from komorebi.program import several as programs_module
 from komorebi.program.checks import far_collectives
+from komorebi.program.checks import near as near_module
 from komorebi.program.description import Program
 from komorebi.session import dispatch as dispatch_module
 from komorebi.session import sizes
@@ -305,6 +306,15 @@ class LoadMixin:
             if any(link != none for row in self.seconds for link in row):
                 out["KM_LINK_THIN_SECOND"] = 1  # the writers' second links (OPEN's)
         return out
+
+    def _added_defines(self, programs):
+        """_island_defines for each of `programs` added or named ahead: one made on an
+        island's own session is built without the far paths (near.own)."""
+        given = self._island_defines()
+        return [
+            near_module.defines(given) if near_module.own(one, self.sessions) else given
+            for one in programs
+        ]
 
     def _island_loads(self, spec):
         """What each island's session loads for `spec`: a kernel-form Program on every
@@ -640,7 +650,12 @@ class LoadMixin:
                 owned[id(each)] = each
                 for other in getattr(each, "added_ahead_programs", ()):
                     owned[id(other)] = other  # its parts built at the load, as added
+        loaded = {id(p) for one in programs for p in getattr(one, "programs", (one,))}
         owned = list(owned.values())
+        given = [
+            self._island_defines() if id(one) in loaded else ahead
+            for one, ahead in zip(owned, self._added_defines(owned))
+        ]
         defines = [one.defines for one in owned]
         # an X280 thread's copies name tensor words too (kmx.h): the same bound
         threads = [t for one in owned for t in getattr(one, "threads", {}).values()]
@@ -648,8 +663,8 @@ class LoadMixin:
         runs = []
         quiet = self._coll_quiet(owned)
         try:
-            for one, own in zip(owned, defines):
-                one.defines = {**own, **self._island_defines(), **quiet}
+            for one, own, island in zip(owned, defines, given):
+                one.defines = {**own, **island, **quiet}
             for thread, own in zip(threads, thread_defines):
                 thread.defines = {**own, **self._table_bound()}
             beside = bool(threads) and options.get("thread", "card") == "card"

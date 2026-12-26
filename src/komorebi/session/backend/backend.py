@@ -1054,6 +1054,13 @@ class _Backend:
         self.card.log(f"slots: {size:,} B from {address:#x} (buffer {index})")
         return address
 
+    def switch_end(self):
+        """Where the L1 of a run whose groups switch program ends: its programs' area,
+        above which its session's L1 tensors lie; None for another run."""
+        if not self.switch_reserve:
+            return None
+        return self.switch_base + self.switch_reserve + self.switch_shift
+
     def load_overlays(self, program, descriptor):
         """Builds the program's overlays and the service overlay against the kernels
         just built, puts each part in every DRAM bank, places the slots in L1 (refused,

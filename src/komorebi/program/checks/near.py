@@ -3,6 +3,7 @@ code memory at the highest writer level is built again without the far paths whe
 load proves it never needs them (`refusal` None); a far page, put, ask, collective or
 chain gather gives up there by name, unreachable by the host's checks (`near`)."""
 
+import dataclasses
 import re
 
 from komorebi.program.checks import far_collectives
@@ -16,6 +17,25 @@ NAMES = re.compile(
     r"\bkm::(all_reduce|reduce_to|all_gather|broadcast_from|put_pages|put_piece"
     r"|ask_pages|ask_line|ask_line_at|ask_bytes_line|put_batch_send)\s*\("
 )
+
+
+def own(program, sessions):
+    """Whether `program` is one island's of several: a class made on that island's own
+    session (`session.island(i)`), which reaches that island's memory alone."""
+    made_on = getattr(program, "made_on", None)
+    return len(sessions) > 1 and any(made_on is session for session in sessions)
+
+
+def defines(given):
+    """The island defines `given` as an added class of one island takes them."""
+    return {k: v for k, v in given.items() if k not in DROPPED} | {DEFINE: 1}
+
+
+def movers(recipe):
+    """`recipe`, a loaded mover's, without the page links' client side."""
+    dropped = tuple(f"-D{name}" for name in DROPPED)
+    kept = [d for d in recipe.defines if d.split("=")[0] not in dropped]
+    return dataclasses.replace(recipe, defines=tuple(kept))
 
 
 def applies(programs):

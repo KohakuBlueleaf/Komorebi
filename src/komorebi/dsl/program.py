@@ -258,6 +258,7 @@ def make(
             lambda: self.tried_compiled,
         )
     self.compute_over = compute  # km.merge asks
+    self.made_on = session  # one island's: near.own
 
 
 @contextlib.contextmanager

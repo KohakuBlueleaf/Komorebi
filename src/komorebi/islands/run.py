@@ -678,7 +678,7 @@ class IslandRun(TreeCalls, RunCalls):
             session._hand_rectangles(program)
         try:
             return added_program.add_islands(
-                list(self.runs), each, session._island_defines()
+                list(self.runs), each, session._added_defines(each)
             )
         except KomorebiError as error:
             island = getattr(error, "added_island", 0)

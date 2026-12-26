@@ -123,7 +123,7 @@ def test_a_class_a_device_refused_on_island_1_is_refused_by_its_handlers(monkeyp
     run, _ = island_run(monkeypatch)
     program = Program("twice", kernels={"compute": "c.cpp"})
     run.session = SimpleNamespace(
-        _hand_rectangles=lambda program: None, _island_defines=lambda: {}
+        _hand_rectangles=lambda program: None, _added_defines=lambda each: [{}]
     )
 
     def add_islands(runs, program, defines):

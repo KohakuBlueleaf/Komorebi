@@ -19,6 +19,7 @@ from komorebi.errors import KomorebiError, ProgramError
 from komorebi.program import overlay
 from komorebi.program import several as programs
 from komorebi.program.addon import code as added
+from komorebi.program.checks import near
 from komorebi.program.description import Program, check_families
 
 # Bytes of the L1 left that the switch area does not take: L1 tensors the session
@@ -348,6 +349,8 @@ def own_recipes(run, program, recipes):
     out, cache = dict(recipes), native.cache_directory() / "descriptors"
     for part, recipe in recipes.items():
         folder, mover = _descriptors(recipe), int(part in MOVERS)
+        if mover and near.DEFINE in program.defines:  # one island's alone
+            recipe = out[part] = near.movers(recipe)
         if folder is None:
             continue
         text = (folder / DESCRIPTORS).read_text()
@@ -558,7 +561,7 @@ def add(run, program):
 def add_islands(runs, program, defines):
     """IslandRun.addon(program): `program` (or a list, one an island) one more program
     of every island's run (`runs`), all or none: each island's checks and parts (built
-    with the island `defines`) first, then its record, rows, parts and entries; one
+    with its `defines`, one an island) first, then its record, rows, parts, entries; one
     program field and one overlay numbering on every island. Returns the field."""
     each = one_an_island(program, len(runs))
     program = each[0]
@@ -569,8 +572,9 @@ def add_islands(runs, program, defines):
             "class takes the same field on every island"
         )
     own = {id(one): (one, one.defines) for one in each}
-    for one, kept in own.values():
-        one.defines = {**kept, **defines}
+    names = {name for each_defines in defines for name in each_defines}
+    for one, given in zip(each, defines):
+        one.defines = {**own[id(one)][1], **given}
     try:
         shift = _shift_of(runs, program)
         prepared, fields = [], []
@@ -588,7 +592,7 @@ def add_islands(runs, program, defines):
         return fields[0]
     finally:
         for one, kept in own.values():  # the island's off again, the add's own kept
-            made = {n: v for n, v in one.defines.items() if n not in defines}
+            made = {n: v for n, v in one.defines.items() if n not in names}
             one.defines = {**kept, **made}
 
 
@@ -668,7 +672,7 @@ def _prepared(run, program, shift, island=False):
     layout, end = layout_of(backend, program)
     at, end = _args_at(end), _args_at(end) + row_bytes
     start = backend.switch_start + backend.switch_shift
-    top = backend.switch_base + backend.switch_reserve + backend.switch_shift
+    top = backend.switch_end()
     if end > top:
         raise added.AddError(
             f"{program.name}: its buffers take {end - start:,} B and the switch area "

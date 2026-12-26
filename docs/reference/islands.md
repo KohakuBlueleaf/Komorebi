@@ -538,7 +538,10 @@ the far link core's tile.
   built them. A part over its slot is refused, naming both ways to keep more.
   A list, `run.addon([a, b])`, is one program an island under one field: a class made
   on each island's own session (`session.island(i)`), with tables or a rectangle of its
-  own; `run.island(i)` loads and runs it. `run.remove` takes what `run.addon` took.
+  own; `run.island(i)` loads and runs it. `run.remove` takes what `run.addon` took. Such
+  a class reaches its own island's memory alone, so its movers are built without the far
+  paths ([overlays](overlays.md), the near build), named ahead or not: 5 to 15 KB less a
+  slot. A tensor of it that is not whole on its island gives up by name on the card.
 - `run.addon(name, parts=...)` on an `IslandRun` adds hand-written overlay code as on
   one card: every island's checks and build first (its number free there, its parts
   in the load's reserve), then each island's parts and entries, one overlay number on

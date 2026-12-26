@@ -326,7 +326,10 @@ What a run holds at once: the program fields the overlays' numbers leave (62 les
 load's highest overlay number, the loaded programs' among them), and the room, `session.load(..., reserve=bytes)` of every bank,
 where each part takes its own bytes in lines of 64. An add with no field or no room left
 raises `komorebi.program.addon.code.RoomError` before anything is written; the caller
-removes a class and adds again. On a card, 56 classes by turns in a run that holds 49,
+removes a class and adds again. An L1 tensor made while such a run lives, a class's
+tables, lies above the run's own L1. One that would reach into it is refused with
+`km.L1RoomError` (the allocator itself knows only tensors, and would lay it over the
+run's buffers). On a card, 56 classes by turns in a run that holds 49,
 each about 41 KB: the words of a class added again equal those before
 ([added code](overlays.md)).
 

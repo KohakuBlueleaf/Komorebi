@@ -13,7 +13,7 @@ from komorebi.dsl.program import constants_given
 from komorebi.dsl.threads.owner import constants_known, no_host
 from komorebi.dsl.threads.regular import index, reader
 from komorebi.dsl.threads.regular.plan import MHZ, WINDOW, Operand, Plan
-from komorebi.errors import ProgramError
+from komorebi.errors import L1RoomError, ProgramError
 
 SPARE = 64 * 1024  # of a core's L1, left for the plan's words and the output's rows
 
@@ -79,10 +79,6 @@ def make(
         step,
         ranks or ranks_of(session),
     )
-    self.tables = {
-        name: session.tensor(plan.tables(name), "uint32", shard_grid=plan.shape.cores)
-        for name in plan.sides
-    }
     self.source = source(thread, plan, tensors, fidelity, compute)
     folder = builds(Path(thread.where.file)) / f"{thread.name}-{text_key(self.source)}"
     ((file, text),) = self.source.items()
@@ -99,6 +95,16 @@ def make(
         form=form,
         **{name: tensors[name] for name in named},
     )
+    self.tables = {}  # last: a make refused before leaves no L1 taken
+    try:
+        for name in plan.sides:
+            self.tables[name] = session.tensor(
+                plan.tables(name), "uint32", shard_grid=plan.shape.cores
+            )
+    except L1RoomError:
+        for table in self.tables.values():
+            table.free()
+        raise
     self.session, self.folder = session, folder
     self.handler = getattr(lowered, thread.name)
     self.arguments = tuple(tensors[name] for name in parameters(thread)) + tuple(

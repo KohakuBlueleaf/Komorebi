@@ -12,7 +12,7 @@ import pytest
 from class_handler_constants_fixture import Pages, grid, quiet
 
 import komorebi as km
-from komorebi import formats
+from komorebi import Session, formats
 from komorebi.builder.flags import BuildError
 from komorebi.device import native
 from komorebi.device.tensor import Tensor
@@ -22,6 +22,7 @@ from komorebi.program import overlay, thread
 from komorebi.program import several as programs
 from komorebi.program.addon import code as added
 from komorebi.program.addon import program as added_program
+from komorebi.program.checks import near
 from komorebi.session import kernels as session_kernels
 from komorebi.session.run import Run
 
@@ -498,7 +499,7 @@ def test_an_island_run_takes_an_added_class_through_its_island_run_alone():
     behind = run_of(loaded, island_ranks=118)
     behind.programs = [loaded, twice(form="runtime")]
     with pytest.raises(added.AddError, match=r"the fields \[1, 2\]: an added class"):
-        added_program.add_islands([island, behind], other, {"KM_TENSOR_TABLE": 1})
+        added_program.add_islands([island, behind], other, [{"KM_TENSOR_TABLE": 1}] * 2)
     assert "KM_TENSOR_TABLE" not in other.defines  # the island's defines off again
 
 
@@ -510,13 +511,25 @@ def test_a_list_is_one_program_an_island():
         added_program.one_an_island([one] * 3, 2)
 
 
+def test_a_class_made_on_one_island_is_built_without_the_far_paths():
+    islands = [SimpleNamespace(), SimpleNamespace()]
+    mine, whole = SimpleNamespace(made_on=islands[1]), SimpleNamespace(made_on="both")
+    assert near.own(mine, islands) and not near.own(whole, islands)
+    assert not near.own(mine, islands[1:])  # one island: no far path is built
+    given = {"KM_TENSOR_TABLE": 1, "KM_PAGE_LINKS": 1}
+    assert near.defines(given) == {"KM_TENSOR_TABLE": 1, near.DEFINE: 1}
+    loaded = ("-DKM_PAGE_LINKS=1", "-DKM_TENSOR_TABLE=1")
+    recipe = overlay.Recipe("reader", Path("e"), (), "O2", (), (), (), "O2", loaded)
+    assert near.movers(recipe).defines == loaded[1:]
+
+
 def test_an_island_run_s_added_class_takes_tensors_made_after_the_load(monkeypatch):
     made = SimpleNamespace(placement="split")  # made while the run lives
     program = twice(form="runtime")
     program.make_given = {"tensors": {"a": made}}
     handed = []
     session = SimpleNamespace(
-        _hand_rectangles=handed.append, _island_defines=lambda: {"KM_TENSOR_TABLE": 1}
+        _hand_rectangles=handed.append, _added_defines=lambda programs: [{}, {}]
     )
     run = SimpleNamespace(session=session, runs=("island 0", "island 1"))
     monkeypatch.setattr(added_program, "add_islands", lambda runs, p, defines: 3)
@@ -693,3 +706,15 @@ def test_an_added_part_over_its_slot_says_how_to_keep_more(monkeypatch):
         added.AddError, match=r"name the class ahead, or give the loaded"
     ):
         added._part(None, each, made, "math", "math")
+
+
+def test_a_live_l1_tensor_inside_the_run_s_l1_is_freed_and_refused():
+    session = Session.__new__(Session)
+    session.run = SimpleNamespace(backend=SimpleNamespace(switch_end=lambda: 0x172E40))
+    tensor = Written(address=0x172340, in_dram=False, aligned_page_bytes=2368)
+    with pytest.raises(km.L1RoomError, match=r"0x172340.* goes up to 0x172e40"):
+        session._above_run(tensor)
+    assert tensor.freed
+    above = Written(address=0x172E40, in_dram=False, aligned_page_bytes=2368)
+    session._above_run(above)
+    assert not hasattr(above, "freed")

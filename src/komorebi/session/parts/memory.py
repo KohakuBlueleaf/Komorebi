@@ -10,6 +10,7 @@ from komorebi import abi, formats, layout
 from komorebi.device import chips, extents, kernel_buffer, mock, native
 from komorebi.device import tensor as tensor_module
 from komorebi.dsl.program import session_nocs
+from komorebi.errors import L1RoomError
 from komorebi.program import several as programs
 from komorebi.program.description import (
     Program,
@@ -86,6 +87,7 @@ class MemoryMixin:
             shard_grid,
             page_tiles=page_tiles,
         )
+        self._above_run(tensor)
         tensor.transposed_tiles = transposed_tiles
         tensor.logical = formats.logical_shape(np.shape(data), layout)  # zero-padded
         self._note_page(tensor)
@@ -124,12 +126,29 @@ class MemoryMixin:
             address,
             page_tiles,
         )
+        self._above_run(tensor)
         self._kept.keep(tensor, address)
         self._dram.add(tensor)
         if not own:
             self._note_page(tensor)
         tensor.loaded = self._run_loaded
         return tensor
+
+    def _above_run(self, tensor):
+        """Refuses, and frees, an L1 tensor that lies in what the live run took of L1:
+        the allocator knows the tensors alone, and a run's buffers are none."""
+        if tensor.in_dram or self.run is None or getattr(self.run, "stopped", False):
+            return
+        end = getattr(getattr(self.run, "backend", None), "switch_end", lambda: None)()
+        if end is None or tensor.address >= end:
+            return
+        page, address = tensor.aligned_page_bytes, tensor.address
+        tensor.free()
+        raise L1RoomError(
+            f"an L1 tensor of {page:,} B a core would lie at {address:#x}, and the "
+            f"live run's L1 goes up to {end:#x}: free an L1 tensor made since the "
+            "load, take a class out (run.remove), or load with smaller buffers="
+        )
 
     def _run_loaded(self):
         """Whether a run of this session is loaded and not stopped: Tensor.read()
