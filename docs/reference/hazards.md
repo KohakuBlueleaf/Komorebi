@@ -1225,6 +1225,24 @@ the header. A hand-written body has nothing.
 Described in [Tile functions, what is refused](tile.md#what-is-refused-and-why) and
 [checks](tile.md#checks).
 
+### A vector word that reads a product one cycle too early
+
+**The hazard.** `SFPMAD` (and `SFPADD`, `SFPMUL`) takes two cycles. The next vector word
+waits for its result by itself, but not where the chip fails to see that it reads it:
+`SFPIADD` and `SFPSHFT` with the result as their `VD`; `SFPSWAP` in any mode but the plain
+swap; `SFPSETEXP`, `SFPSETMAN` and `SFPSETSGN` that take a register; `SFPCONFIG` of LReg 0;
+some modes of `SFPAND`, `SFPOR` and `SFPSHFT2`; `SFPGT` and `SFPLE`. Those run on the value before. Seen on the
+card with `SFPIADD`: wrong values, right ones with a word between.
+
+**The rule.** One word, `SFPNOP` if there is no other, between a product and such a reader
+of it. In a macro (`SFPLOADMACRO`) nothing waits, and every reader needs the gap.
+
+**The guard.** A tile function: the `mad-reader` check refuses it at `emit`. A hand-written
+body has nothing.
+
+From the ISA documentation's `SFPMAD` page, Instruction scheduling; `SFPGT` and `SFPLE`
+from tt-metal's `ckernel_sfpu_recip.h`.
+
 ### A copy from buffers of two formats
 
 **The hazard.** `copy_init` keeps the unpacker's data format it finds, so a copy from a
