@@ -19,8 +19,9 @@ constexpr uint32_t kTdDeadline = 8;    // per command, submit to ack, 1024-tick 
 constexpr uint32_t kTdBootLimit = 9;   // start-up wait, 1024-tick units
 constexpr uint32_t kTdIdleLimit = 10;  // nothing taken nor busy this long: 0 never
 constexpr uint32_t kTdGroups = 11;     // start-up groups: READY words to wait for
-constexpr uint32_t kTdRects = 12;      // multicast rectangles (0: unicast to each)
-// Rectangle r at kTdRect + 3 r: NoC 0 start and end (x | y << 16), receivers.
+constexpr uint32_t kTdRects = 12;      // multicast rectangles (0: a write a core)
+// Rectangle r at kTdRect + 3 r: NoC 0 start and end (x | y << 16), receivers. None (a
+// split card, whose dispatchers' broadcasts would meet): the first core, the cores.
 constexpr uint32_t kTdRect = 13;
 constexpr uint32_t kTdRectsMax = 4;
 constexpr uint32_t kTdLoopback = 25;  // 1: a rectangle's multicast counts its sender

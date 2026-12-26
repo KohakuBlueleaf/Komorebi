@@ -184,6 +184,9 @@ Bounds of size (cores, L1, a field):
 
 - A split card: at most four islands, a dispatcher an X280 cluster; so X280 threads,
   X280 ports and X280 ranks are refused at load there (the clusters are taken).
+- A class that casts in turns (`turns=`, a regular thread) is refused on a split card:
+  its columns pass through the other islands ([two broadcasts on one
+  way](hazards.md#two-broadcasts-on-one-way)).
 - When any island runs an X280 thread, every island's dispatcher takes the work rings'
   layout (no ring in use where it has none), so the upload regions and link areas agree:
   an island without a thread then has 74,240 B less upload region (522,112 B against
@@ -1457,7 +1460,7 @@ and one open.
   on a split card are not supported (the session refuses them).
   Under the Tensix dispatcher (`dispatcher="tensix"`, or a chip with no X280) island
   i's dispatcher is the last core of its rows, after its ranks and link cores, its
-  kernel in the card's one launch; it multicasts commands to its own rows, and its area
+  kernel in the card's one launch; it writes a command to each core of its own rows, and its area
   of the host channel is past the region and the areas of the islands before it (8 KiB
   each). Its crossings are those of cards (`td_link.hpp`), over the wires. A queued
   command takes the lowest free cores of its own island. A dispatcher that fails stops

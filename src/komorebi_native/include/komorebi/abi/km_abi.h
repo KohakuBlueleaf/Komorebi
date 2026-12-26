@@ -766,8 +766,8 @@ KM_STATIC_ASSERT(
 #define KM_ISLAND_FORWARD (KM_ISLAND_TENSORS + 4u)
 /* then a word (byte offset): the own words' L1 address on this island (0: none) */
 #define KM_ISLAND_OWN (KM_ISLAND_FORWARD + 4u)
-/* then a word (byte offset): the island's cores for a multicast release, grid columns
- * | its rows << 8 | panel 1's first column << 16 (0: one panel) | 1 << 24; 0: none */
+/* then a word (byte offset): a whole card's cores for a multicast release, columns
+ * | rows << 8 | panel 1's first column << 16 (0: one panel) | 1 << 24; else 0 */
 #define KM_ISLAND_GO (KM_ISLAND_OWN + 4u)
 #define KM_ISLAND_GO_ROWS 8u
 #define KM_ISLAND_GO_SPLIT 16u

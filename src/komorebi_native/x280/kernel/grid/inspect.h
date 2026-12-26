@@ -360,9 +360,9 @@ static void inspect_lost(kmd_t* dispatcher, uint32_t core, uint32_t k, uint64_t 
  * it runs only if it is this one); its cores are then checked (inspect_leave). */
 static void inspect_abort(kmd_t* dispatcher, uint32_t slot) {
     const uint32_t sequence = dispatcher->slot_sequence[slot];
-    for (uint32_t panel = 0; panel < dispatcher->panels; panel++) {
+    for (uint32_t w = 0; w < dispatcher->windows; w++) {
         *(volatile uint32_t*)(
-            dispatcher->control[panel] + KM_CONTROL_ABORT + 4u * slot
+            grid_control(dispatcher, w) + KM_CONTROL_ABORT + 4u * slot
         ) = sequence;
     }
     x280_fence_ow();

@@ -10,7 +10,7 @@ import pytest
 from komorebi import layout
 from komorebi.device import kernel_buffer, mock, native
 from komorebi.dsl.program import island_rectangles
-from komorebi.errors import KernelSizeError
+from komorebi.errors import KernelSizeError, ProgramError
 from komorebi.islands.session import IslandSession
 from komorebi.program.description import KernelSizes, Program
 from komorebi.session.parts.load import LoadMixin
@@ -86,7 +86,8 @@ def nocs_of(columns=12, rows=10):
     return SimpleNamespace(grid=(columns, rows), noc_xy=noc_xy, panels=[], noc0=True)
 
 
-PLAIN = SimpleNamespace(broadcasts=[])  # a class with self.x / self.y, no broadcast
+# a class with self.x / self.y, no broadcast
+PLAIN = SimpleNamespace(broadcasts=[], turned=set())
 
 
 def test_a_split_card_s_rect_is_each_island_s_own_rows():
@@ -106,6 +107,12 @@ def test_a_split_card_s_rect_past_an_island_s_ranks_is_refused_by_name():
         "rect=(0, 0, 12, 3) is past island 1's 34 rank cores (3 rows of 12, its link "
         "cores last): give a rect= that every island's ranks hold"
     )
+
+
+def test_a_split_card_does_not_run_a_cast_in_turns():
+    turns = SimpleNamespace(name="Product", broadcasts=[None], turned={0})
+    with pytest.raises(ProgramError, match=r"round the whole column, through the oth"):
+        island_rectangles(turns, nocs_of(), [(0, 5, 59, 0)], (0, 0, 12, 4))
 
 
 def split_run(first, base, count):
@@ -157,7 +164,7 @@ def test_a_split_card_s_broadcast_carries_the_command_s_flat_group():
     """The cores compare a broadcast's group with the command's, which is in flat
     ranks: island 1's (59, 48), not its cores (60, 48)."""
     buffer = SimpleNamespace(index_a=10, block=4)
-    down = SimpleNamespace(broadcasts=[("column", buffer, 2, "A", 4, 0)])
+    down = SimpleNamespace(broadcasts=[("column", buffer, 2, "A", 4, 0)], turned=set())
     order = layout.core_order((12, 10))
     words = [(x + 1) | (y + 2) << 16 for x, y in order]
     nocs = layout.nocs((12, 10), words, words)

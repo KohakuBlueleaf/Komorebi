@@ -14,6 +14,7 @@ from komorebi.dsl.threads.regular import index as _regular
 from komorebi.errors import (
     CardBusy,
     CardNotReady,
+    CastsMeetWarning,
     ChannelError,
     ChipsHidden,
     CommandOrderWarning,
@@ -75,6 +76,7 @@ __all__ = [
     "Pattern",
     "Program",
     "ProgramError",
+    "CastsMeetWarning",
     "CommandOrderWarning",
     "CrossingWarning",
     "CommandRejected",

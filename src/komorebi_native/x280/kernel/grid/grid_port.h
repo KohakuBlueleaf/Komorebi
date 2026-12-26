@@ -8,25 +8,58 @@
  * class 2, buddy 0), so no line holds what a kernel's path reservation asks for. */
 #define GRID_VC_CLASS 2u
 #define GRID_VC_BUDDY 1u
+/* A window aimed at one core: the channel of a kernel's plain writes. */
+#define GRID_CORE_VC_CLASS 0u
+#define GRID_CORE_VC_BUDDY 1u
 
-/* Programs one posted window per panel aimed at the control block `control` of every
- * core in the panel's rectangle. Returns KMD_ERROR_NONE or KMD_ERROR_WINDOW. */
+/* The grid's windows: one a panel, or on a split card one a core of the island, whose
+ * dispatchers' broadcasts would go round the same columns (hazards.md). */
+static inline uint32_t grid_windows(const volatile kmd_args_t* arguments) {
+    return arguments->panels != 0 ? (uint32_t)arguments->panels : arguments->rect[0][1];
+}
+
+static inline uint32_t grid_window(const kmd_t* dispatcher, uint32_t number) {
+    return (dispatcher->args->panels != 0 ? KMD_WIN_PANEL0 : KMD_WIN_CORES) + number;
+}
+
+/* The control blocks window `number` writes to. */
+static inline volatile uint8_t* grid_control(const kmd_t* dispatcher, uint32_t number) {
+    return dispatcher->control + number * NOC_2M_WINDOW_STRIDE;
+}
+
+/* Programs the posted windows aimed at the control block `control` of the grid's cores.
+ * Returns KMD_ERROR_NONE or KMD_ERROR_WINDOW. */
 static inline uint32_t grid_open(kmd_t* dispatcher, uint32_t control) {
-    for (uint32_t panel = 0; panel < dispatcher->panels; panel++) {
-        const volatile uint32_t* rectangle = dispatcher->args->rect[panel];
-        const uint32_t x_start = rectangle[0];
-        const uint32_t y_start = rectangle[1];
-        const uint32_t x_end = rectangle[2];
-        const uint32_t y_end = rectangle[3];
-        const int multicast = !(x_start == x_end && y_start == y_end);
+    const volatile kmd_args_t* arguments = dispatcher->args;
+    volatile const uint32_t* cores = (
+        (volatile const uint32_t*)(dispatcher->lim + KMD_LIM_COORDS)
+    );
+    dispatcher->opened |= 1u;
+    const uint32_t windows = grid_windows(arguments);
+    for (uint32_t w = 0; w < windows; w++) {
+        uint32_t corners[4];
+        if (arguments->panels != 0) {
+            for (uint32_t i = 0; i < 4; i++) {
+                corners[i] = arguments->rect[w][i];
+            }
+        } else {
+            const uint32_t core = cores[arguments->rect[0][0] + w];
+            if (core == 0) {
+                return KMD_ERROR_WINDOW;
+            }
+            corners[0] = corners[2] = core & 0xFFFFu;
+            corners[1] = corners[3] = core >> 16;
+        }
+        const int multicast = corners[0] != corners[2] || corners[1] != corners[3];
+        const uint32_t slot = grid_window(dispatcher, w);
         noc_tlb_2m_t programmed;
         volatile void* window = (
             noc_configure_tlb_2m_mcast(
-                KMD_WIN_PANEL0 + panel,
-                x_start,
-                y_start,
-                x_end,
-                y_end,
+                slot,
+                corners[0],
+                corners[1],
+                corners[2],
+                corners[3],
                 0,
                 NOC_ORDER_POSTED,
                 multicast,
@@ -37,29 +70,29 @@ static inline uint32_t grid_open(kmd_t* dispatcher, uint32_t control) {
         if (window == 0) {
             return KMD_ERROR_WINDOW;
         }
-        dispatcher->opened |= 1u << panel;
-        if (multicast) {
-            programmed.static_vc = 1u;
-            programmed.static_vc_class = GRID_VC_CLASS;
-            programmed.static_vc_buddy = GRID_VC_BUDDY;
-            (void)noc_configure_tlb_2m_ext(KMD_WIN_PANEL0 + panel, &programmed, 0);
-        }
-        if (noc_verify_tlb_2m(KMD_WIN_PANEL0 + panel, &programmed) != 0) {
+        programmed.static_vc = 1u; /* a bound and the line after it stay in order */
+        programmed.static_vc_class = multicast ? GRID_VC_CLASS : GRID_CORE_VC_CLASS;
+        programmed.static_vc_buddy = multicast ? GRID_VC_BUDDY : GRID_CORE_VC_BUDDY;
+        (void)noc_configure_tlb_2m_ext(slot, &programmed, 0);
+        if (noc_verify_tlb_2m(slot, &programmed) != 0) {
             return KMD_ERROR_WINDOW;
         }
-        dispatcher->control[panel] = (volatile uint8_t*)window + control;
+        if (w == 0) {
+            dispatcher->control = (volatile uint8_t*)window + control;
+        }
+        dispatcher->windows = w + 1;
     }
     return KMD_ERROR_NONE;
 }
 
 /* Stores the command `line` into mailbox slot `slot` of every core: one 64-byte vector
- * store per panel, then a fence so the stores leave now. */
+ * store a window, then a fence so the stores leave now. */
 KMD_HOT void grid_store_command(
     kmd_t* dispatcher, uint32_t slot, const uint64_t* line
 ) {
     const uint32_t offset = KM_CONTROL_RING + slot * (uint32_t)sizeof(km_command_t);
-    for (uint32_t panel = 0; panel < dispatcher->panels; panel++) {
-        kmd_store_line(dispatcher->control[panel] + offset, line);
+    for (uint32_t w = 0; w < dispatcher->windows; w++) {
+        kmd_store_line(grid_control(dispatcher, w) + offset, line);
     }
     x280_fence_ow();
 }
@@ -78,9 +111,9 @@ KMD_COLD __attribute__((noinline)) void grid_tell_left(
     kmd_t* dispatcher, uint32_t slot, uint32_t sequence
 ) {
     x280_fence_ow();
-    for (uint32_t panel = 0; panel < dispatcher->panels; panel++) {
+    for (uint32_t w = 0; w < dispatcher->windows; w++) {
         *(volatile uint32_t*)(
-            dispatcher->control[panel] + KM_CONTROL_DONE + 16u * slot + 12u
+            grid_control(dispatcher, w) + KM_CONTROL_DONE + 16u * slot + 12u
         ) = sequence;
     }
     x280_fence_ow();
@@ -89,19 +122,19 @@ KMD_COLD __attribute__((noinline)) void grid_tell_left(
 /* An ordered run: the count of the cores that have left the command in `slot`, zero for
  * the next one there (km_completion.hpp), before its line. */
 static inline void grid_store_left(kmd_t* dispatcher, uint32_t slot) {
-    for (uint32_t panel = 0; panel < dispatcher->panels; panel++) {
+    for (uint32_t w = 0; w < dispatcher->windows; w++) {
         *(volatile uint32_t*)(
-            dispatcher->control[panel] + KM_CONTROL_DONE + 16u * slot
+            grid_control(dispatcher, w) + KM_CONTROL_DONE + 16u * slot
         ) = 0u;
     }
     x280_fence_ow();
 }
 
-/* Stores the ring bound into every core's control block through each panel, the lines'
+/* Stores the ring bound into every core's control block through each window, the lines'
  * path: a line stored after it lands after it (README.md, the ring bound). */
 static inline void grid_store_bound(kmd_t* dispatcher, uint32_t bound, uint64_t now) {
-    for (uint32_t panel = 0; panel < dispatcher->panels; panel++) {
-        *(volatile uint32_t*)(dispatcher->control[panel] + KM_CONTROL_BOUND) = bound;
+    for (uint32_t w = 0; w < dispatcher->windows; w++) {
+        *(volatile uint32_t*)(grid_control(dispatcher, w) + KM_CONTROL_BOUND) = bound;
     }
     x280_fence_ow();
     dispatcher->bound = bound;
@@ -112,24 +145,23 @@ static inline void grid_store_bound(kmd_t* dispatcher, uint32_t bound, uint64_t 
     );
 }
 
-/* Stores a nonzero stop flag into every core's control block through each panel that
+/* Stores a nonzero stop flag into every core's control block through each window that
  * opened: every wait on the grid gives up. */
 static inline void grid_stop(kmd_t* dispatcher) {
-    for (uint32_t panel = 0; panel < dispatcher->panels; panel++) {
-        if (dispatcher->control[panel] != 0) {
-            *(volatile uint32_t*)(dispatcher->control[panel] + KM_CONTROL_STOP) = 1u;
-        }
+    for (uint32_t w = 0; w < dispatcher->windows; w++) {
+        *(volatile uint32_t*)(grid_control(dispatcher, w) + KM_CONTROL_STOP) = 1u;
     }
     x280_fence_ow();
 }
 
-/* Clears the panel windows that were programmed. */
+/* Clears the grid's windows. */
 static inline void grid_close(kmd_t* dispatcher) {
     x280_fence_ow();
-    for (uint32_t panel = 0; panel < 2; panel++) {
-        if (dispatcher->opened & (1u << panel)) {
-            noc_clear_tlb_2m(KMD_WIN_PANEL0 + panel);
-            dispatcher->opened &= ~(1u << panel);
+    if (dispatcher->opened & 1u) {
+        const uint32_t windows = grid_windows(dispatcher->args);
+        for (uint32_t w = 0; w < windows; w++) {
+            noc_clear_tlb_2m(grid_window(dispatcher, w));
         }
+        dispatcher->opened &= ~1u;
     }
 }

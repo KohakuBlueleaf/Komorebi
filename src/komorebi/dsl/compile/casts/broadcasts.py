@@ -4,6 +4,7 @@ rectangle given at each submit."""
 
 import ast
 import math
+import warnings
 
 from komorebi import abi
 from komorebi.dsl.compile import expressions, handler_buffers, layout, scope
@@ -24,6 +25,7 @@ from komorebi.dsl.compile.source import (
 from komorebi.dsl.front.names import spelling
 from komorebi.dsl.front.nodes import Block, Glue, Line
 from komorebi.dsl.islands import island_place
+from komorebi.errors import CastsMeetWarning
 
 
 def arrived_loops(frame, node, name, value):
@@ -175,7 +177,7 @@ def broadcast(frame, node, name, call):
             "make one broadcast a mover: give the other mover=",
         )
     frame.movers[mover] = name
-    index = class_mover(frame, node, mover)
+    index = class_mover(frame, node, mover, along)
     frame.compiled.broadcast_lines.setdefault(
         frame.method.name, f"line {node.lineno}, `{line_text(frame.where, node)}`"
     )
@@ -322,6 +324,7 @@ def turn(frame, node, value, call):
     buffer.block = pages
     broadcast.buffer, broadcast.loop = buffer, loops[0]
     loops[0]["casts"].append(name)
+    frame.compiled.turned.add(len(frame.compiled.broadcasts))
     frame.compiled.broadcasts.append(
         (
             broadcast.pattern,
@@ -742,20 +745,20 @@ def cast_reads(frame, parts, address, page_bytes):
     return reads[0] if len(reads) == 1 else "(" + " && ".join(reads) + ")"
 
 
-def class_mover(frame, node, mover):
+def class_mover(frame, node, mover, along):
     """The place of this handler's broadcast among its mover's in the class: a
     core holds each one's arguments after the last's. A core has KM_BROADCASTS
     broadcast areas (a broadcast's number picks one): a class past them is
     refused, naming the broadcasts it has."""
     line = f"line {node.lineno}, `{line_text(frame.where, node)}`"
     held = frame.compiled.mover_broadcasts.setdefault(mover, [])
-    for index, (handler, _) in enumerate(held):
+    for index, (handler, *_) in enumerate(held):
         if handler == frame.method.name:  # the handler made again (a variant)
             return index
     areas = abi.headers()["KM_BROADCASTS"]
     others = [b for each in frame.compiled.mover_broadcasts.values() for b in each]
     if len(others) >= areas:
-        named = "; ".join(f"{h}, {at}" for h, at in others)
+        named = "; ".join(f"{h}, {at}" for h, at, _ in others)
         refuse(
             frame.where,
             node,
@@ -763,7 +766,19 @@ def class_mover(frame, node, mover):
             f"has {areas} broadcast areas, one a broadcast of the class",
             "make this handler's broadcast in a class of its own",
         )
-    held.append((frame.method.name, line))
+    for other, at, way in held:
+        if way != along:
+            warnings.warn(
+                f"{frame.where.cls}: {other}, {at}, broadcasts along a {way} and "
+                f"{frame.method.name}, {line}, along a {along}, both on mover {mover} "
+                f"and so on one NoC: commands of the two in flight on different cores "
+                "can meet on their way, which can hang the NoC. Give one of them "
+                f'mover="{"B" if mover == "A" else "A"}", or submit one when the '
+                "other's commands have ended (hazards.md, Two broadcasts on one way)",
+                CastsMeetWarning,
+                stacklevel=2,
+            )
+    held.append((frame.method.name, line, along))
     return len(held) - 1
 
 

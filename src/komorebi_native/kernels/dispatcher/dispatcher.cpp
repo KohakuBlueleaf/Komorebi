@@ -274,11 +274,12 @@ void kernel_main() {
             c < td::kClusters && group == KM_GROUP_CLUSTER(c + 1) ? &lines[c] : nullptr
         );
     };
-    // `bytes` at `address` of this core into the same address of every worker, on the
-    // broadcast channel that no kernel's multicast takes (hazards.md).
+    // `bytes` at `address` of this core into the same address of every worker, on a
+    // channel no kernel multicasts on: no path is reserved (hazards.md).
     auto to_workers = [&](uint32_t address, uint32_t bytes) {
         if (rects == 0) {
-            for (uint32_t worker = 0; worker < ranks; worker++) {
+            const uint32_t first = arg(kTdRect), count = arg(kTdRect + 1);
+            for (uint32_t worker = first; worker < first + count; worker++) {
                 noc_async_write(address, core(worker, address), bytes);
             }
         }
@@ -294,17 +295,20 @@ void kernel_main() {
                     true,   // multicast
                     false,  // linked
                     rect_dests[r],
-                    true  // its path reserved
+                    false  // no path reserved
                 );
             } else {
-                noc_async_write_multicast(
+                ncrisc_noc_fast_write_any_len<noc_mode>(
+                    noc_index,
+                    write_cmd_buf,
                     address,
                     rect_target[r] | address,
                     bytes,
-                    rect_dests[r],
+                    NOC_DISPATCH_MULTICAST_WRITE_VC,
+                    true,
                     false,
-                    noc_index,
-                    NOC_DISPATCH_MULTICAST_WRITE_VC
+                    rect_dests[r],
+                    false
                 );
             }
         }

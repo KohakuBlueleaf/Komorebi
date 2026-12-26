@@ -2769,8 +2769,15 @@ namespace {
             arguments.event_depth = event_depth_;
             arguments.columns = grid_x_;
             arguments.cores = grid_x_ * grid_y_;
-            arguments.panels = panels_.size();
-            for (size_t panel = 0; panel < panels_.size(); panel++) {
+            // a split card's island: a window a core (grid_port.h), the others' rows
+            // have dispatchers whose broadcasts would go round the same columns
+            const bool apart = rows != grid_y_;
+            arguments.panels = apart ? 0 : panels_.size();
+            if (apart) {
+                arguments.rect[0][0] = first_row * grid_x_;
+                arguments.rect[0][1] = rows * grid_x_;
+            }
+            for (size_t panel = 0; panel < arguments.panels; panel++) {
                 const auto first_corner = translated(panels_[panel][0], first_row);
                 const auto last_corner = (
                     translated(panels_[panel][1], first_row + rows - 1)

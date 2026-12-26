@@ -95,10 +95,11 @@ namespace km {
         );
     }
 
-    // `bytes` from `source` to `target` on flat ranks first + k * stride, k < ranks, of
-    // this island: a multicast a NoC rectangle of whole runs (a NoC row, x one apart).
-    inline void cast_ranks(
+    // `bytes` from `source` to `target` on flat ranks first + k * stride, k < ranks: a
+    // multicast a rectangle of whole NoC rows, each acknowledged. False: gave up.
+    inline bool cast_ranks(
         const Writer& writer,
+        const km_command_t& command,
         uint32_t first,
         uint32_t stride,
         uint32_t ranks,
@@ -117,35 +118,109 @@ namespace km {
                 )
             );
         };
-        // the rectangle so far: columns x0 .. x1, rows y0 .. y1
-        uint32_t x0 = 0, x1 = 0, y0 = 0, y1 = 0, cores = 0;
-        // the run being read: its row y, columns rx0 .. rx1
+
+        // the rectangles so far, one a panel of the grid: columns x0 .. x1, rows y0..y1
+        struct {
+            uint32_t x0, x1, y0, y1, cores;
+        } open[2] = {};
+
+        const auto send = [&](auto& rect) {
+            const uint32_t cores = rect.cores;
+            rect.cores = 0;
+            if (cores == 0) {
+                return true;
+            }
+            cast_rectangle(
+                source, target, bytes, rect.x0, rect.y0, rect.x1, rect.y1, cores
+            );
+            return cast_flushed(writer, command);
+        };
+        // the run being read: its row y, columns x0 .. x1
         uint32_t k = 0;
         while (k < ranks) {
             const uint32_t at = place(k);
-            const uint32_t rx0 = at & 0xFFFFu, y = at >> 16;
-            uint32_t rx1 = rx0;
+            const uint32_t x0 = at & 0xFFFFu, y = at >> 16;
+            uint32_t x1 = x0;
             k++;
             while (k < ranks) {
                 const uint32_t next = place(k);
-                if (next >> 16 != y || (next & 0xFFFFu) != rx1 + 1) {
+                if (next >> 16 != y || (next & 0xFFFFu) != x1 + 1) {
                     break;
                 }
-                rx1++, k++;
+                x1++, k++;
             }
-            // a run under the rectangle with its columns grows it by a row
-            if (cores != 0 && rx0 == x0 && rx1 == x1 && y == y1 + 1) {
-                y1 = y, cores += rx1 - rx0 + 1;
+            // a run under a rectangle with its columns grows it by a row
+            bool grown = false;
+            for (auto& rect : open) {
+                if (
+                    !grown && rect.cores != 0 && x0 == rect.x0 && x1 == rect.x1 &&
+                    y == rect.y1 + 1
+                ) {
+                    rect.y1 = y, rect.cores += x1 - x0 + 1;
+                    grown = true;
+                }
+            }
+            if (grown) {
                 continue;
             }
-            if (cores != 0) {
-                cast_rectangle(source, target, bytes, x0, y0, x1, y1, cores);
+            // else it takes the place of the one that ended first
+            auto& rect = open[open[1].y1 < open[0].y1 || open[1].cores == 0];
+            if (!send(rect)) {
+                return false;
             }
-            x0 = rx0, x1 = rx1, y0 = y, y1 = y, cores = rx1 - rx0 + 1;
+            rect = {x0, x1, y, y, x1 - x0 + 1};
         }
-        if (cores != 0) {
-            cast_rectangle(source, target, bytes, x0, y0, x1, y1, cores);
+        return send(open[0]) && send(open[1]);
+    }
+
+    // Whether `part` may be cast to: every rank of a whole card. A caster inside its
+    // rectangle goes round the grid, through what other cores cast (hazards.md).
+    inline bool casts_alone(const Writer& writer, const Group& part) {
+        const Islands view = islands_at(writer.args().control);
+        if (part.stride != 1 || part.size != view.ranks()) {
+            return false;
         }
+#if defined(KM_ONE_ISLAND)
+        return true;
+#else
+        return (view.go() & KM_ISLAND_GO_ON) != 0;  // 0 on a split card
+#endif
+    }
+
+    // `bytes` from `source` to `target` on every rank of `part` but its first, all
+    // acknowledged: by cast_ranks when `alone`, else a write a rank. False: gave up.
+    inline bool give_ranks(
+        const Writer& writer,
+        const km_command_t& command,
+        const Group& part,
+        bool alone,
+        uint32_t source,
+        uint32_t target,
+        uint32_t bytes
+    ) {
+        const uint32_t first = core_of(part, 1);
+        if (alone) {
+            return (
+                cast_ranks(
+                    writer,
+                    command,
+                    first,
+                    part.stride,
+                    part.size - 1,
+                    source,
+                    target,
+                    bytes
+                )
+            );
+        }
+        for (uint32_t k = 0; k + 1 < part.size; k++) {
+            noc_async_write(
+                source,
+                writer.core_noc(writer.core_of(first + k * part.stride), target),
+                bytes
+            );
+        }
+        return cast_flushed(writer, command);
     }
 
     // Writer: rank 0 (and each other island's leader) casts the sum (front of `cb`,
@@ -206,20 +281,19 @@ namespace km {
         if (part.size < 2) {
             return true;
         }
-        const uint32_t first = core_of(part, 1);
-        cast_ranks(
+        const bool alone = casts_alone(writer, part);
+        if (!give_ranks(
             writer,
-            first,
-            part.stride,
-            part.size - 1,
+            command,
+            part,
+            alone,
             get_read_ptr(cb),
             slot_addr(arrival, 0),
             bytes
-        );
-        if (!cast_flushed(writer, command)) {
+        )) {
             return false;
         }
-        // the count after the pages, multicast as they were: 1 from a word at the same
+        // the count after the pages, sent as they were: 1 from a word at the same
         // 16-byte offset (KM_PORT_RIGHT's count, free); each port was cleared before
         const uint32_t count = (
             writer.args().control + KM_CONTROL_PORT +
@@ -230,8 +304,7 @@ namespace km {
             4 * KM_PORT_COUNT
         );
         *l1(one) = 1;
-        cast_ranks(writer, first, part.stride, part.size - 1, one, count, 4);
-        return cast_flushed(writer, command);
+        return give_ranks(writer, command, part, alone, one, count, 4);
     }
 
 }  // namespace km

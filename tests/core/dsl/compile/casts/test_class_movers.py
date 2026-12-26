@@ -3,6 +3,8 @@ arguments, the second's after the first's (kArgBroadcast + kBroadcastArgs), each
 buffer and number; on two movers each its mover's first; a third broadcast, past a
 core's KM_BROADCASTS areas, refused at the make naming the class's broadcasts."""
 
+import warnings
+
 import pytest
 from class_movers_fixture import K, N, made, nocs
 
@@ -68,6 +70,24 @@ class TwoMovers(km.Program):
         y.pages(self.rank * N, N).write(acc)
 
 
+class RowBeside(km.Program):
+    """TwoMovers.second's column on mover A beside a row's, mover A's by itself."""
+
+    second = TwoMovers.second
+
+    @km.handler
+    def across(self, x: km.Tensor, w: km.Tensor, y: km.Tensor):
+        row = km.Broadcast(self, along="row", window=1)
+        if row.sender():  # noqa: SIM108 (the compiler's form)
+            ws = row.cast(w.tiles[0:K, 0:N].read())
+        else:
+            ws = row.arrive()
+        acc = km.tile.zeros(km.fp32, N)
+        for xb in km.Stream(x.tiles[self.y : self.y + 1, 0:K], block=2, pattern="B"):
+            acc += project(xb, ws)
+        y.pages(self.rank * N, N).write(acc)
+
+
 class Three(OneMover):
     @km.handler
     def third(self, x: km.Tensor, w: km.Tensor, y: km.Tensor):
@@ -108,3 +128,11 @@ def test_a_third_broadcast_is_refused_naming_the_others():
 def test_on_two_movers_each_broadcast_is_its_own():
     program = made(TwoMovers)
     assert set(program.broadcast_lines) == {"first", "second"}
+
+
+def test_a_row_s_and_a_column_s_broadcast_on_one_mover_are_warned_of():
+    with pytest.warns(km.CastsMeetWarning, match=r"both on mover A .* on their way"):
+        made(RowBeside)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", km.CastsMeetWarning)
+        made(OneMover)

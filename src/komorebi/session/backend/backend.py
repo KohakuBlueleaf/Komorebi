@@ -235,8 +235,10 @@ class _Backend:
         line = abi_headers["KM_ISLAND_HEADER_BYTES"] // 4
         plan = self.card.link_plan
         plans = self.card.link_plans if self.split else None
-        # the grid's panels: a whole island's release multicast (km::team_go)
-        panels = self.card.nocs().panels if len(graph.islands) > 1 else None
+        # the grid's panels: a whole card's release multicast (km::team_go); on a
+        # split card it would go round the other islands' columns (hazards.md)
+        several = len(graph.islands) > 1 and self.split is None
+        panels = self.card.nocs().panels if several else None
         for here, base, count in parts:
             plan = plans[here] if plans else plan
             area = plan.area if plans else self.card.link_area

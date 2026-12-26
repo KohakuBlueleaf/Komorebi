@@ -3126,7 +3126,8 @@ namespace km {
     }
 
     // The leader's release of a whole island: `marker` into every other core's go word,
-    // a multicast a rectangle of `layout` (KM_ISLAND_GO), the writes waited for.
+    // a multicast a rectangle of `layout` (KM_ISLAND_GO), each acknowledged before the
+    // next (hazards.md).
     template <typename Kernel>
     __attribute__((noinline)) bool team_cast(
         const Kernel& core,
@@ -3173,15 +3174,18 @@ namespace km {
                 4,
                 (x1 - x0 + 1) * (y1 - y0 + 1)
             );
+            const uint32_t code = core.poll_at(
+                kWhereAsk,
+                [] {
+                    return ncrisc_noc_nonposted_writes_flushed(noc_index);
+                },
+                core.args().wait_limit
+            );
+            if (code != kGaveNone) {
+                return coll_gave_up(core, command, code);
+            }
         }
-        const uint32_t code = core.poll_at(
-            kWhereAsk,
-            [] {
-                return ncrisc_noc_nonposted_writes_flushed(noc_index);
-            },
-            core.args().wait_limit
-        );
-        return code == kGaveNone || coll_gave_up(core, command, code);
+        return true;
     }
 
     // The leader lets the team go: the release's marker into each rank's go word (a

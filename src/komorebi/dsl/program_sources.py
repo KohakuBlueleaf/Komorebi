@@ -151,6 +151,13 @@ def island_rectangles(compiled, nocs, islands, rect):
     (first row, rows, ranks, first flat rank); `rect` in the island's own rows, as on
     each card over cards. (args, {an island's first core: (its group in the card's
     cores, its rect)})."""
+    if compiled.turned:
+        raise ProgramError(
+            f"{compiled.name} casts in turns ({spelling('broadcast_turns')}=), and a "
+            "card split into islands does not run it: a caster inside a column goes "
+            "round the whole column, through the other islands' (hazards.md, Two "
+            "broadcasts on one way). Open the card whole, without islands="
+        )
     columns = nocs.grid[0]
     parts, by_core = {}, []
     for island, (first_row, rows, ranks, flat) in enumerate(islands):
@@ -345,7 +352,7 @@ def rectangle_args(compiled, rect, nocs, flat=None):
         noc = 0 if mover == "A" else 1  # each mover runs on its own NoC
         by_mover.setdefault(mover, {})[index] = layout.broadcast_args(
             nocs.grid,
-            nocs.panels,
+            nocs.whole if number in compiled.turned else nocs.panels,
             group,
             rect,
             along,

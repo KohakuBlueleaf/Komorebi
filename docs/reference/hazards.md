@@ -154,18 +154,57 @@ from 1), so two releases in a row never share one.
 
 Described in [Islands](islands.md).
 
-### Two casters into one rectangle
+### Two broadcasts on one way
 
-**The hazard.** The chip's NoC documentation warns that unlinked multicasts from several
-casters into one rectangle "can lose a flit and hang the NoC".
+**The hazard.** A kernel's multicast reserves its path before its data leaves. The chip's
+NoC documentation (`BlackholeA0/NoC/MemoryMap.md`, `NOC_CMD_PATH_RESERVE`): when a router
+two or more hops on refuses the reservation, because another broadcast from any initiator
+holds the channel there, the multicast "can lose a flit and hang the NoC". It is not
+enough that two broadcasts write different cores: their ways may not share a router.
 
-**The rule.** One caster for a rectangle: the sender alone multicasts each block, and the
-other cores hand it their rows first.
+A NoC runs one way round: NoC 0 right and down, NoC 1 left and up, each row and column a
+ring (`RoutingPaths.md`). A broadcast goes along its caster's row to the rectangle's first
+column in that sense, down (up) it, and along each row. So a caster that stands inside its
+line first goes round the whole row or column to the line's first core, through every
+other line there. Only a caster at the line's first core stays on its line.
 
-**The guard.** Nothing. The probe of several casters was clean (800,000 casts, 1.44
-million multicasts), which is a count and not the documentation's guarantee; in the dense
-linear layer's prefill the step was slower at every shape measured, 1.31 to 2.07 times the
-hand-over's.
+**The rule.** On one NoC, broadcasts in flight together go all along rows or all down
+columns, one cast at a time on a line, and each line is one of two kinds:
+
+- its caster is the core where the NoC enters it: the left or top one on NoC 0, the right
+  or bottom one on NoC 1. Such lines may stand beside each other on a row or column;
+- its caster is any of its cores, and no other broadcast of that NoC is on its row or
+  column, on any of the grid's cores.
+
+A broadcast to a rectangle of several rows and columns goes both ways and has the NoC to
+itself, but for one whose caster is the rectangle's first corner in the NoC's sense, which
+stays inside it. A caster waits for the acknowledgements of a cast before its next, or
+links the two. Commands that may not be in flight together are submitted when the other's
+have ended: a core goes on to its next command while others are still in the last one.
+
+**What the runtime does.**
+
+- `km::Broadcast` is sent by its line's first core, always.
+- A broadcast in turns (`turns=`, the threads of a regular program) is cast by every core
+  of its line. A row of it is one line across the grid's panels, so the class keeps the
+  rule by itself. **Not guarded:** another program's broadcast on the same NoC and the
+  same rows or columns, while a command in turns runs on a part of the grid. A card split
+  into islands refuses such a class, whose columns pass through the other islands.
+- An all-reduce in a kernel casts its sum only to all ranks of a whole card. A smaller
+  group, and any group on a split card, gets a write a rank: two groups' casts would meet.
+- The dispatcher's lines go on a channel of their own
+  (`NOC_DISPATCH_MULTICAST_WRITE_VC`). On a split card every island has a dispatcher, and
+  their ways to the cores go round the same columns: there each line is a write a core. A
+  reservation would not do, since a refused one is the hazard itself.
+- A class with two handlers that broadcast on one mover, one along rows and one down
+  columns, warns at its make (`km.CastsMeetWarning`), naming both lines.
+
+Nothing sees two programs' broadcasts, or a kernel's own `noc_async_write_multicast`: that
+one keeps the same rule, on the channel the call takes by default. The hang was not seen
+here: 800,000 casts by several casters into one column, 1,000 million casts along rows and
+down columns that crossed on NoC 0, and 8,200 million beside 268 million commands sent on
+whichever channel was free all ended right. Those are counts and not the documentation's
+guarantee.
 
 Described in [Broadcast, rules for a program](broadcast.md#rules-for-a-program).
 
@@ -195,25 +234,31 @@ of 10^6 forwards ended with reason 32 (`lost`).
 **The rule.** A program counts acknowledgements and never reads a returned value, as the
 runtime's ports and group completion do.
 
-**A returned value can also be wrong.** On a Blackhole p150a (2026-12-26), 120 cores that
-drew numbers from one counter got, about once in 50,000 draws, the right old value OR-ed
-with a constant such as `0xc0f84245`; the add itself was right. Every time it was the one
-missing number with that constant's bits added. The constant was the same for all cores,
-another one after a rebuild and for another place of the counter. It came with the counter
-in words 5, 7, 9, 11, 13, 15 and 21 to 31 (odd) of an array; even words were not tried, so
-they are not known to be safe. What the constant is, was not found; that it depends on the
-counter's place in L1 is measured. So no check of the value makes it safe: a program does
-not take its work from it. Without its use the same 6,392 commands were all right.
-The completion of an ordered program (`km::left_last`) uses it in one direction alone: no
-value was seen below the right one, so a core told that others are still to come is not the
-last. Whether all are in it reads from the count itself.
-
 **The guard.** For a dynamic run, a switch: the tails live on counter tiles, the last
 cores of the run's group (`counters`, 2 by default, 1 to 4), which only answer. A lost
 answer still ends the run with reason 32, never with a wrong result. The cost is that the
 counter tiles take no message, and 2,112 bytes of L1 on every core for every program: 10^6
 forwards take 2.85 ms with 2 counter tiles and 2.81 ms with one. For a program's own
 atomics, nothing.
+
+A returned value can also be spoiled: the right number with the bits of a constant set in
+it. With 120 cores at one counter it was seen 54 times in about 1.3 million draws where
+the counter was the second or fourth word of its 16 bytes, and never in about 650,000
+draws where it was the first, nor in as many where it was the third. So a counter whose
+returned value is used stands at the first word of its 16 bytes, as all of the runtime's
+do; and the number is compared with the count already served, or masked to its queue,
+before anything is written by it, so a wrong one ends in a wait's limit and not in a write
+outside.
+
+A program does not take its work from such a value. Pages dealt to cores by it, the counter
+at a second or fourth word, left a page unmade about once in 50,000 draws: the core took
+the spoiled number for the end. Shares from the plan have no such case.
+
+The completion of an ordered program (`km::left_last`, the counter at a first word) uses
+the value in one direction alone: a core told that others are still to come is not the
+last. Whether all are in it reads from the count itself. This rests on an assumption, that
+an answer is never below the right one: at the last core, that would be a command that
+never completes.
 
 A returned value can also be overwritten. A NoC atomic sends its old value to the
 address its command buffer last named, and only an atomic that names an address sets
