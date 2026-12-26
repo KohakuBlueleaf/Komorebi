@@ -710,11 +710,21 @@ def test_an_added_part_over_its_slot_says_how_to_keep_more(monkeypatch):
 
 def test_a_live_l1_tensor_inside_the_run_s_l1_is_freed_and_refused():
     session = Session.__new__(Session)
-    session.run = SimpleNamespace(backend=SimpleNamespace(switch_end=lambda: 0x172E40))
-    tensor = Written(address=0x172340, in_dram=False, aligned_page_bytes=2368)
-    with pytest.raises(km.L1RoomError, match=r"0x172340.* goes up to 0x172e40"):
+    ends = {(12, 10): 0x172E40, (12, 5): 0x100000}  # by the tensor's cores
+    backend = SimpleNamespace(l1_end=ends.__getitem__)
+    session.run = SimpleNamespace(backend=backend, stopped=False)
+    made = {"in_dram": False, "aligned_page_bytes": 2368, "shard_grid": (12, 10)}
+    tensor = Written(address=0x172340, **made)
+    with pytest.raises(km.L1RoomError, match=r"0x172340.* go up to 0x172e40"):
         session._above_run(tensor)
     assert tensor.freed
-    above = Written(address=0x172E40, in_dram=False, aligned_page_bytes=2368)
-    session._above_run(above)
-    assert not hasattr(above, "freed")
+    beside = Written(address=0x172340, **{**made, "shard_grid": (12, 5)})
+    for other in (Written(address=0x172E40, **made), beside):
+        session._above_run(other)
+        assert not hasattr(other, "freed")
+    session.run.on_grid = [session.run, SimpleNamespace(stopped=False)]
+    session.run.stopped = True  # a split card's first island: the grid still runs
+    with pytest.raises(km.L1RoomError):
+        session._above_run(Written(address=0x172340, **made))
+    session.run.on_grid[1].stopped = True
+    session._above_run(Written(address=0x172340, **made))

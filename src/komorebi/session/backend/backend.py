@@ -1055,11 +1055,16 @@ class _Backend:
         return address
 
     def switch_end(self):
-        """Where the L1 of a run whose groups switch program ends: its programs' area,
-        above which its session's L1 tensors lie; None for another run."""
+        """Where the area of a run whose groups switch program ends; None for another
+        run."""
         if not self.switch_reserve:
             return None
         return self.switch_base + self.switch_reserve + self.switch_shift
+
+    def l1_end(self, cores):
+        """Where the live run's buffers end in the L1 of the `cores` (width, height)
+        from the first on, 0: none there; a mock run has none."""
+        return 0 if self.launch is None else int(self.launch.l1_end(*cores))
 
     def load_overlays(self, program, descriptor):
         """Builds the program's overlays and the service overlay against the kernels

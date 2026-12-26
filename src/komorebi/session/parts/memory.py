@@ -135,19 +135,22 @@ class MemoryMixin:
         return tensor
 
     def _above_run(self, tensor):
-        """Refuses, and frees, an L1 tensor that lies in what the live run took of L1:
-        the allocator knows the tensors alone, and a run's buffers are none."""
-        if tensor.in_dram or self.run is None or getattr(self.run, "stopped", False):
+        """Refuses, and frees, an L1 tensor that lies in a live run's buffers on its
+        cores: the allocator knows the tensors alone, and lays them over the run."""
+        live = getattr(self.run, "on_grid", [self.run])  # a split card's: all islands'
+        if tensor.in_dram or all(getattr(run, "stopped", run is None) for run in live):
             return
-        end = getattr(getattr(self.run, "backend", None), "switch_end", lambda: None)()
-        if end is None or tensor.address >= end:
+        backend = getattr(self.run, "backend", None)
+        end = backend.l1_end(tensor.shard_grid) if backend is not None else 0
+        if tensor.address >= end:
             return
         page, address = tensor.aligned_page_bytes, tensor.address
         tensor.free()
         raise L1RoomError(
             f"an L1 tensor of {page:,} B a core would lie at {address:#x}, and the "
-            f"live run's L1 goes up to {end:#x}: free an L1 tensor made since the "
-            "load, take a class out (run.remove), or load with smaller buffers="
+            f"live run's buffers there go up to {end:#x}: free an L1 tensor, take an "
+            "added class out (run.remove), make the tensor before the load, or load "
+            "with smaller buffers="
         )
 
     def _run_loaded(self):

@@ -2244,6 +2244,26 @@ Described in [Host API, tensors](host.md#tensors),
 [the host channel](host.md#the-host-channel) and
 [debug a command that does not finish](../guides/debug-a-command-that-does-not-finish.md#what-to-check-first).
 
+### An L1 tensor made while a run is loaded
+
+**The hazard.** tt-metal's allocator knows the tensors in L1 and not a program's
+buffers. It checks one against the other when a program is launched, and never again: an
+L1 tensor made later is laid from the top of L1 down, and when the room is used up, over
+the buffers and the code slots of the run that lives. Nothing fails there. A result is
+wrong or a command does not return, at some later command.
+
+**The rule.** Make L1 tensors before `load`, whose table then says what is left. For one
+that must come later in a run whose cores change programs, give `buffers=` at the load:
+without it the run leaves 64 KiB and takes the rest.
+
+**The guard.** `session.tensor(...)` and `session.empty(...)` ask the launched program
+where its buffers end on the tensor's own cores, in every kind of run, on every island,
+and until the last island of a split card has stopped. A tensor that would lie below is
+freed and refused with `km.L1RoomError`, before anything is written. For a buffer made
+with tt-metal's own calls beside the session, nothing.
+
+Described in [Host API](host.md#a-class-added-to-a-live-run).
+
 ### A host read of a core the program does not use
 
 **The hazard.** On firmware 19.13.1 a raw host read of a core's L1 hung PCIe and

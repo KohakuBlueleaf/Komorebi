@@ -904,6 +904,7 @@ class LoadMixin:
             )
             run.recovery_refused = "a card split into islands"
             run.dram = self._dram
+            run.on_grid = runs  # one launch: its L1 is held until every one stopped
             runs.append(run)
         return runs
 

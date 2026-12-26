@@ -2072,6 +2072,26 @@ namespace {
             return took;
         }
 
+        // Where the launched program's buffers end in L1 on the first width x height
+        // cores, 0: none there; the allocator would lay a later buffer over them.
+        uint64_t l1_end(uint32_t width, uint32_t height) {
+            if (!workload_) {
+                throw std::runtime_error("l1_end: the program was not launched");
+            }
+            const tt::tt_metal::CoreRange cores({0, 0}, {width - 1, height - 1});
+            uint64_t end = 0;
+            for (auto& [range, program] : workload_->get_programs()) {
+                for (const auto& buffer : program.impl().circular_buffers()) {
+                    if (buffer->core_ranges().intersects(cores)) {
+                        end = std::max<uint64_t>(
+                            end, uint64_t{buffer->address()} + buffer->size()
+                        );
+                    }
+                }
+            }
+            return end;
+        }
+
         // Per core (x + y * grid x), the number of its kernels' group among the cores'
         // groups in core order, -1 for none: one reset list (every) serves a group.
         std::vector<int32_t> reset_groups() {
@@ -3659,6 +3679,7 @@ NB_MODULE(_km_host, m) {
             nb::arg("noc") = nb::none()
         ).def("build", &Launch::build).def("recipes", &Launch::recipes)
         .def("run", &Launch::run)
+        .def("l1_end", &Launch::l1_end, nb::arg("width"), nb::arg("height"))
         .def(
             "resize_cb",
             &Launch::resize_cb,
