@@ -23,6 +23,7 @@ class FakeRun:
 
     def __init__(self, programs):
         self.programs, self.added, self.adds = programs, {}, []
+        self._removed = set()
 
     def addon(self, name, parts, handler=False, defines=None):
         assert handler

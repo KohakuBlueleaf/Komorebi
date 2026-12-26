@@ -52,13 +52,14 @@ class Regular:
 
 
 def tensors_of(cls):
-    """The class's tensors: its annotations `x: km.Tensor`."""
-    return [
+    """The class's tensors: its annotations `x: km.Tensor`, its parents' first."""
+    found = [
         name
         for klass in reversed(cls.__mro__)
         for name, annotation in inspect.get_annotations(klass).items()
         if annotation is front.Tensor
     ]
+    return list(dict.fromkeys(found))  # one declared again: once
 
 
 def read(cls, constants=None):

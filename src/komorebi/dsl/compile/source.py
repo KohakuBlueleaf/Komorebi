@@ -82,6 +82,7 @@ MAKE_OPTIONS = (
     "form",
     "beside",
     "out_of_line",
+    "compute",
 )
 
 

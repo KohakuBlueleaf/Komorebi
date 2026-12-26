@@ -184,11 +184,23 @@ class Shape:
 class Plan:
     """The chosen Shape and every core's words for both operands."""
 
-    def __init__(self, left, right, grid, nocs, fidelity, room, cores=None, step=None):
+    def __init__(
+        self,
+        left,
+        right,
+        grid,
+        nocs,
+        fidelity,
+        room,
+        cores=None,
+        step=None,
+        ranks=None,
+    ):
         self.left, self.right, self.nocs = left, right, nocs
         self.threads = left.whole.shape[0], right.whole.shape[0]
         self.turns = left.whole.shape[1]
         self.phases = PHASES[fidelity]
+        self.ranks = ranks or grid[0] * grid[1]  # its first cores, those a class has
         self.shape = self.choose(grid, room, cores, step)
         self.blocks = self.turns // self.shape.step
         self.sides = {
@@ -218,6 +230,8 @@ class Plan:
                         only or (columns, rows)
                     ) or columns * rows > most:
                         continue
+                    if (rows - 1) * grid[0] + columns > self.ranks:
+                        continue  # its last core is a link's, or a dispatcher's
                     counts = (columns, rows) if along == "i" else (rows, columns)
                     block = tuple(
                         math.ceil(n / c) for n, c in zip(self.threads, counts)
@@ -234,8 +248,9 @@ class Plan:
         if best is None and least is None:
             raise ProgramError(
                 f"cores={cores}: {self.threads[0]} x {self.threads[1]} threads "
-                f"do not go in equal blocks on it, or it is past the {grid[0]} x "
-                f"{grid[1]} grid; leave cores out for the plan's own choice"
+                f"do not go in equal blocks on it, or it is past the {self.ranks} "
+                f"cores of the {grid[0]} x {grid[1]} grid that run classes; leave "
+                "cores out for the plan's own choice"
             )
         if best is None:
             raise ProgramError(
@@ -318,13 +333,14 @@ class Plan:
             words, cast,
         )  # fmt: skip
 
-    def tables(self, name, cores):
-        """The words of every core for operand `name`, a row a core."""
-        words = self.sides[name].words
+    def tables(self, name):
+        """The words of the class's cores for operand `name`, a row a core."""
+        words, (columns, rows) = self.sides[name].words, self.shape.cores
         wide = max(len(each) for each in words.values())
-        table = np.zeros((cores, wide), np.uint32)
+        table = np.zeros((columns * rows, wide), np.uint32)
         for core, each in words.items():
-            table[core, : len(each)] = each
+            y, x = divmod(core, self.nocs.grid[0])
+            table[y * columns + x, : len(each)] = each
         return table
 
 

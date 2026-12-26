@@ -60,7 +60,7 @@ def test_a_room_is_the_rows_after_the_parts_and_none_without_a_reserve(tmp_path)
     )
     assert added.room(BACKEND, Image(3), 3, [], [program]) is None
     room = added.room(BACKEND, Image(7), 3, [], [program])
-    assert (room.next, room.end, room.left(), room.handlers) == (3, 7, 1024, {1})
+    assert (room.first, room.end, room.left(), room.handlers) == (3, 7, 1024, {1})
     assert not room.entered  # its program names no slot bytes
     program.slots(bytes={"writer": 2048})
     assert program.defines["KM_ADDED_HANDLERS"] == "1"
@@ -117,7 +117,7 @@ def test_an_add_writes_its_parts_into_the_room_and_queues_an_entry_a_group(
     room = a_room(rows=1, end=5, groups=2)
     run, writes, queued = fake_run(room)
     number = added.addon(run, "mix", parts(tmp_path / "mix"))
-    assert number == 2 and room.next == 2  # one row; both groups share its bytes
+    assert number == 2 and room.taken == {0: 128}  # both groups share its bytes
     ((pages, first),) = writes
     assert first == BANKS and pages.shape == (BANKS, 256)
     assert bytes(pages[0, :128]) == linked().image and (pages == pages[0]).all()
@@ -156,10 +156,13 @@ def test_each_add_refusal_writes_nothing(tmp_path, cached):
     with pytest.raises(added.AddError, match=r"gave the writer no overlay slots"):
         added.addon(run, "both", parts(tmp_path / "both", ("reader", "writer")))
     run, writes, queued = fake_run(a_room(rows=1, end=1 + 1))
-    added.addon(run, "one", folder)  # the last row
-    with pytest.raises(added.AddError, match=r"take 256 B .* and 0 B are left"):
-        added.addon(run, "two", folder)
-    assert len(writes) == 1 and len(queued) == 1
+    added.addon(run, "one", folder)
+    added.addon(run, "two", folder)  # the last bytes of the one row, written whole
+    ((again, first),) = writes[1:]
+    assert first == BANKS and bytes(again[0]) == linked().image * 2
+    with pytest.raises(added.RoomError, match=r"take 128 B .* and 0 B of 256 are left"):
+        added.addon(run, "three", folder)
+    assert len(writes) == 2 and len(queued) == 2
 
 
 def test_a_dynamic_handler_takes_its_number_below_17_and_marks_its_entry(

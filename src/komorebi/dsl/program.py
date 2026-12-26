@@ -238,20 +238,36 @@ def make(
     form="kernel",
     beside=(),
     out_of_line=False,
+    compute=None,
     **tensors,
 ):
     """Makes the class (make_at) by the first way of sharing its handlers' buffers
-    that fits the indices and the L1 (komorebi.dsl.compile.shared)."""
-    given = {k: v for k, v in locals().items() if k not in ("self", "tensors")}
+    that fits the indices and the L1 (komorebi.dsl.compile.shared). `compute`: compute
+    options over the class's own, as a program that joins a run must have the run's."""
+    own = ("self", "tensors", "compute")
+    given = {k: v for k, v in locals().items() if k not in (*own, "own")}
     self.tried_compiled, self.third_way = None, None
     # with a session the L1 table is asked for twice, each time of the live tensors
-    with contextlib.nullcontext() if session is None else extents.collected():
+    collected = contextlib.nullcontext() if session is None else extents.collected()
+    with collected, options_over(type(self), compute):
         shared.attempted(
             type(self).__name__,
             lambda step: make_at(self, step, **given, **tensors),
             lambda: self.third_way,
             lambda: self.tried_compiled,
         )
+    self.compute_over = compute  # km.merge asks
+
+
+@contextlib.contextmanager
+def options_over(cls, compute):
+    """The class's compute options with `compute` over them, while it is compiled."""
+    kept = cls.compute_given
+    cls.compute_given = {**kept, **(compute or {})}
+    try:
+        yield
+    finally:
+        cls.compute_given = kept
 
 
 def make_at(

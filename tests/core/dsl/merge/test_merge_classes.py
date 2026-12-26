@@ -79,7 +79,7 @@ def test_merged_programs_numbering_constants_and_tensors():
     with pytest.raises(ValueError, match="'copy' is in sums and copies"):
         merged.handler("copy")
     run = Run.__new__(Run)
-    run.programs = [merged]
+    run.programs, run._removed = [merged], set()
     assert run._handler(copies.copy) == (3, 0)
     assert [b for b in merged.buffers if b.format == "float32"]  # one field sums
 
@@ -94,7 +94,7 @@ def test_a_class_deriving_two_classes():
         _ = Layer.copy
     assert int(layer.handler(Copies, "copy")) == 3
     run = Run.__new__(Run)
-    run.programs = [layer]
+    run.programs, run._removed = [layer], set()
     assert run._handler(Layer.split) == (1, 0)
     with pytest.raises(ProgramError, match="each class keeps its own"):
         Layer(l1=1 << 20, log=quiet, K_TILES=2, **TENSORS)

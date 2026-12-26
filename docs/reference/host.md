@@ -309,6 +309,26 @@ and its handler with the words `run.thread_words(handler, args)` gives
 ([threads](threads.md#a-class-added-to-the-live-run)). The refusals:
 [classes](classes.md#another-class-added-to-a-live-run).
 
+`run.remove(project)` takes an added class out again, so that a run may be given more
+classes in its life than it holds at once:
+
+- It waits for the run's commands on cores, not for what an X280 thread runs: a thread
+  that sends the class's commands itself ends them first.
+- The class's program field, the room of its parts and its own overlays' numbers go to
+  the classes added after it. The cores empty their slots at the next load of a class
+  added since, so no part of the old one runs in its place.
+- A command naming the class is refused on the host until it is added again (its parts
+  are in the cache). A load by old words, a thread's or a graph's, gives up.
+- A program loaded with the run is not taken out.
+
+What a run holds at once: the program fields the overlays' numbers leave (62 less the
+load's highest overlay number, the loaded programs' among them), and the room, `session.load(..., reserve=bytes)` of every bank,
+where each part takes its own bytes in lines of 64. An add with no field or no room left
+raises `komorebi.program.addon.code.RoomError` before anything is written; the caller
+removes a class and adds again. On a card, 56 classes by turns in a run that holds 49,
+each about 41 KB: the words of a class added again equal those before
+([added code](overlays.md)).
+
 The session sends each group a load of its own program before `session.load` returns
 (the compute cores' hardware start-up on that program's formats). What it costs: the
 [example](../../examples/16_two_programs/README.md) and [overlays](overlays.md#a-group-switches-program).

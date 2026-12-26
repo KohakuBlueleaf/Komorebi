@@ -260,7 +260,8 @@ def test_a_probe_of_link_cores_given_up_has_no_far_part():
 def test_a_drain_s_crossings_read_finds_cores_free_within_the_drain_s_time():
     caps = []
     runs = [
-        SimpleNamespace(drain=lambda timeout: 0, _budget_cap=None) for _ in range(2)
+        SimpleNamespace(drain=lambda timeout, threads: 0, _budget_cap=None)
+        for _ in range(2)
     ]
     island_run = IslandRun.__new__(IslandRun)
     island_run.runs, island_run._measured = runs, {}

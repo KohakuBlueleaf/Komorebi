@@ -268,7 +268,8 @@ class Run:
         prebuild has them; the host run no longer holds what the card's would: its
         checks of later commands stop (Nothing). A class is added to the host run."""
         hosts = [part.host for part in self.parts] if self.parts else [self.host]
-        if isinstance(name, Program) and None not in hosts and not self.diverged:
+        a_class = isinstance(name, Program | list | tuple)
+        if a_class and None not in hosts and not self.diverged:
             for host, run in zip(hosts, self.parts or [self]):
                 host.stands_in = run  # answers the commands the add itself sends
             return self.host.addon(name)
@@ -277,6 +278,11 @@ class Run:
                 added_code.prepared(host, name, parts, *_addon_options(args, kwargs))
         self.diverged = True
         return NOTHING
+
+    def remove(self, program):
+        """run.remove on the host run (an island run's: on each of its runs)."""
+        if self.host is not None and not self.diverged:
+            self.host.remove(program)
 
     def _many_checked(
         self, handler, firsts, counts, args=None, exclusive=False, part=False
@@ -568,7 +574,7 @@ class Run:
 
     all_reduce = reduce_to = broadcast_from = all_gather
 
-    def drain(self, timeout=None):
+    def drain(self, timeout=None, threads=True):
         """How many events the card's drain waits for: each handle submitted since the
         last drain whose event was not returned (an island run's ticket, a part an
         island it spans); their events arrive (event() and wait() still give them)."""

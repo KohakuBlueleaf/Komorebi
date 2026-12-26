@@ -47,7 +47,7 @@ class IslandPart:
     """What check_local reads of an island's Run: its programs, Run._handler."""
 
     def __init__(self, programs):
-        self.programs = programs
+        self.programs, self._removed = programs, set()
 
     _handler = Run._handler
     _class_form_refused = Run._class_form_refused

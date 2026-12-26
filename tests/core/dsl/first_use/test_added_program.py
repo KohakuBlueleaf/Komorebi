@@ -76,12 +76,12 @@ class Project(km.Program):
         y.tiles[r : r + 1, 0:4].write(self.sums)
 
 
-class Low(Twice, compute={"math_fidelity": "LoFi"}):
-    """The loaded class at another fidelity."""
+class Rough(Twice, compute={"math_approx_mode": True}):
+    """The loaded class with the math library's rougher forms."""
 
 
-def low(**given):
-    return Low(l1=1 << 20, log=quiet, a=grid(2, 1), out=grid(2, 1), **given)
+def rough(**given):
+    return Rough(l1=1 << 20, log=quiet, a=grid(2, 1), out=grid(2, 1), **given)
 
 
 def project(**given):
@@ -116,6 +116,7 @@ def run_of(loaded, switch=True, **given):
         "cores": 120,
         "_workers": 120,
         "_holds": [np.ones(120, bool)],
+        "_removed": set(),
         "backend": backend(),
     }
     return SimpleNamespace(**(fields | given))
@@ -129,9 +130,9 @@ def test_a_class_beside_the_added_one_takes_it_and_the_refusals_name_each_cause(
         (run_of(loaded), project(), r"made in the runtime's form"),
         (run_of(loaded, switch=False), other, r"not loaded as a dict"),
         (
-            run_of(low(form="runtime")),
+            run_of(rough(form="runtime")),
             other,
-            r"compute option math_fidelity is HiFi4 and the loaded kernels. LoFi",
+            r"compute option math_approx_mode is None and the loaded kernels. True",
         ),
         (run_of(loaded, island_ranks=118), other, r"an island run"),
         (run_of(loaded, backend=backend(trace_cap=8)), other, r"a traced run"),
@@ -265,13 +266,17 @@ def test_the_added_class_s_parts_get_its_formats_in_a_copy_of_the_tables(tmp_pat
     made = module.format_tables(names, fp32, listed, False, "blackhole")
     base = dict(zip(added_program.TABLES, made))
     sizes = {name: [1088] * 64 for name in added_program.SIZES}
-    (tmp_path / "chlkc_descriptors.h").write_text(descriptors_text(base, sizes))
+    line = "constexpr ckernel::MathFidelity MATH_FIDELITY = static_cast<{}>({});\n"
+    written = line.format("ckernel::MathFidelity", 4) + descriptors_text(base, sizes)
+    (tmp_path / "chlkc_descriptors.h").write_text(written)
     (tmp_path / "trisc0").mkdir()
+    other.compute["math_fidelity"] = "HiFi2"  # its own, beside loaded ones at HiFi4
     recipe = Recipe(("-I..",), tmp_path / "trisc0" / "kernel.elf")
     made = added_program.own_recipes(run, other, {"unpack": recipe})["unpack"]
     folder = Path(made.includes[0][2:])
     assert made.includes[1:] == recipe.includes and folder != tmp_path
     text = (folder / "chlkc_descriptors.h").read_text()
+    assert text.startswith(line.format("ckernel::MathFidelity", 2))
     for buffer in other.buffers:
         size = added_program._table(text, "unpack_tile_size")[buffer.index]
         assert size == formats.tile_bytes(buffer.format)
@@ -389,7 +394,7 @@ def test_an_added_field_past_the_reserved_rows_is_refused():
     other = project(form="runtime")
     run = run_of(twice(form="runtime", beside=other))
     run._switch["spare"], run._check_alive = {}, lambda: None
-    with pytest.raises(added.AddError, match=r"field 1 is past the record rows"):
+    with pytest.raises(added.AddError, match=r"holds 1 programs, as many as"):
         added_program.add(run, other)
 
 
@@ -492,9 +497,17 @@ def test_an_island_run_takes_an_added_class_through_its_island_run_alone():
     assert "a card split into islands" in added_program.refused(split, other)
     behind = run_of(loaded, island_ranks=118)
     behind.programs = [loaded, twice(form="runtime")]
-    with pytest.raises(added.AddError, match=r"holds? \[1, 2\] programs: an added "):
+    with pytest.raises(added.AddError, match=r"the fields \[1, 2\]: an added class"):
         added_program.add_islands([island, behind], other, {"KM_TENSOR_TABLE": 1})
     assert "KM_TENSOR_TABLE" not in other.defines  # the island's defines off again
+
+
+def test_a_list_is_one_program_an_island():
+    one, other = project(form="runtime"), project(form="runtime")
+    assert added_program.one_an_island(one, 2) == [one, one]
+    assert added_program.one_an_island([one, other], 2) == [one, other]
+    with pytest.raises(added.AddError, match=r"3 programs for 2 islands"):
+        added_program.one_an_island([one] * 3, 2)
 
 
 def test_an_island_run_s_added_class_takes_tensors_made_after_the_load(monkeypatch):
@@ -523,8 +536,69 @@ def test_an_add_whose_parts_do_not_fit_the_room_is_refused_before_any_write():
     room = added.Room(SimpleNamespace(page_bytes=100), 2, 5, [], set(), True, None)
     other = twice(form="runtime")
     added_program._check_room(room, other, [{"reader": b"a" * 150}, {"x": b"b" * 50}])
-    with pytest.raises(added.AddError, match=r"400 B of the room .*4 rows of 100 B"):
-        added_program._check_room(room, other, [{"r": b"a" * 250, "w": b"c" * 10}])
+    assert not room.taken  # a trial: nothing is taken
+    with pytest.raises(added.RoomError, match=r"310 B of the room .* 300 B of 300"):
+        added_program._check_room(room, other, [{"r": b"a" * 250, "w": b"c" * 60}])
+
+
+def test_a_removed_class_s_room_goes_to_the_next_whose_parts_fit_the_gap():
+    writes = []
+    image = SimpleNamespace(page_bytes=128, aligned_page_bytes=128, address=0x1000)
+    card = SimpleNamespace(
+        dram_banks=8, write=lambda tensor, pages, first: writes.append((pages, first))
+    )
+    room = added.Room(image, 2, 5, [], set())
+    first = room.places([{"reader": b"a" * 192, "writer": b"b" * 64}])
+    room.write(card, first)
+    assert first == {b"a" * 192: 0, b"b" * 64: 192} and room.left() == 128
+    del room.taken[0]  # its reader part is taken out
+    small = room.places([{"math": b"c" * 64}, {"math": b"d" * 64}, {"math": b"c" * 64}])
+    assert sorted(small.values()) == [0, 64]
+    room.write(card, small)
+    pages, at = writes[-1]
+    assert at == 8 * 2 and pages.shape == (8, 128) and room.address(64) == 0x1140
+    assert room.places([{"reader": b"e" * 192}]) is None  # 128 and 64 apart
+
+
+class Written(SimpleNamespace):
+    """A tensor's stand-in that keeps what is written to it, and whether it is freed."""
+
+    def free(self):
+        self.freed = True
+
+
+def test_a_class_taken_out_gives_its_field_and_a_mark_to_empty_the_slots():
+    loaded, other = twice(form="runtime"), project(form="runtime")
+    records, rows, notes = [], Written(freed=False), []
+    c = overlay.constants()
+    card = SimpleNamespace(
+        dram_banks=8, log=notes.append,
+        write=lambda tensor, pages, first: records.append((pages, first)),
+    )  # fmt: skip
+    room = added.Room(SimpleNamespace(page_bytes=128, address=0), 2, 5, [], set())
+    room.taken = {0: 64, 64: 64}
+    held = SimpleNamespace(row=1, tensors=[rows], offsets={0}, numbers=set())
+    switch = {
+        "records": {0: 0x1000, 1: 0x2000}, "refused": None, "spare": {},
+        "held": {1: held},
+        "tensor": SimpleNamespace(page_bytes=c["kRecordBytes"]),
+    }  # fmt: skip
+    run = run_of(loaded, _switch=switch, drain=lambda threads: notes.append("drained"))
+    run.backend = backend(card=card, room=room, added_own=set(), io=[rows])
+    run.programs.append(other)
+    run._holds.append(np.ones(120, bool))
+    run.program_field = lambda program: Run.program_field(run, program)
+    with pytest.raises(added.AddError, match="loaded with the run"):
+        added_program.remove(run, loaded)
+    added_program.remove(run, other)
+    assert notes[0] == "drained" and rows.freed and not run.backend.io
+    assert room.taken == {64: 64} and not run._holds[1].any()
+    assert records[0][0].view(np.uint32)[0, c["kRecordField"]] == 0xFF  # loads give up
+    assert switch["spare"] == {1: (0x2000, 1)} and switch["removals"] == 1
+    assert added_program.next_field(run) == 1
+    assert added_program.refused(run, other) == ""  # it may be added again
+    with pytest.raises(ValueError, match="was taken out of this run"):
+        run.program_field(other)
 
 
 def test_a_loaded_program_with_own_overlays_gets_two_slots_in_their_kernels():

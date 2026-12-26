@@ -150,9 +150,16 @@ def partition(frame, node, name, call):
                 "rows, or a page range",
             )
         first, count = pages.first, pages.count
+        shared = ("0", argument)
+        if isinstance(argument, ast.Call) and len(argument.args) == 2:
+            shared = argument.args
     else:
         first, count = "0", expressions.integer(frame, argument)
-    frame.scope[name] = Value("partition", name, first=first)
+        shared = ("0", argument)
+    shared = tuple(
+        each if isinstance(each, str) else side_text(frame, each) for each in shared
+    )
+    frame.scope[name] = Value("partition", name, first=first, shared=shared)
     text = f"const km::Partition {name} = km::partition({count}, {index}, {length});"
     uses = text_uses(count, frame) | {index, length}
     return [Glue(text, {name}, uses)], [Glue(text, {name}, uses)]
@@ -202,6 +209,7 @@ def range_of(frame, node):
     if isinstance(part, ast.Name) and part.id in frame.scope:
         value = frame.scope[part.id]
         if value.kind == "partition":
+            at_submit(frame, node, ("part", tensor, *value.shared))
             return Value(
                 "range",
                 first=value.first_text(value.cxx),
@@ -352,6 +360,13 @@ def side_text(frame, node):
         p.name == node.id and p.kind == "int" for p in frame.params
     ):
         return node.id
+    if (
+        isinstance(node, ast.Attribute)
+        and node.attr == spelling("pages")
+        and isinstance(node.value, ast.Name)
+        and node.value.id in frame.counts
+    ):
+        return f"{node.value.id}_pages"  # a tensor's own, given with it
     known = expressions.folded_int(frame, node)
     if known is not None:
         return str(known)

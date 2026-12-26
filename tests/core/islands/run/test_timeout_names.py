@@ -75,7 +75,7 @@ def test_a_timeout_takes_another_island_s_named_give_up():
     named = MessagesGaveUp(3, 0, 5, (110, 16), [], gave={"core": 2, "text": "quota"})
 
     def drains(raised):
-        def drain(timeout):
+        def drain(timeout, threads=True):
             raise raised
 
         return SimpleNamespace(drain=drain)

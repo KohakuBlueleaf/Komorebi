@@ -90,7 +90,7 @@ class FakeRun:
     """What Run._built_for reads of a run: its programs."""
 
     def __init__(self, programs):
-        self.programs = programs
+        self.programs, self._removed = programs, set()
 
     _built_for = Run._built_for
     _handler = Run._handler

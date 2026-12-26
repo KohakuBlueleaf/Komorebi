@@ -118,27 +118,23 @@ def test_a_device_of_fewer_banks_than_the_copies_is_refused():
 
 
 @pytest.mark.parametrize("banks", [8, 12])
-def test_an_added_part_of_several_rows_is_read_whole_by_every_core(banks, monkeypatch):
+def test_an_added_part_of_several_rows_is_read_whole_by_every_core(banks):
     width, first = 256, 2  # the room's rows from 2; a part over 3 rows, one over 1
     images = [np.full(150, 7, np.uint32).tobytes(), np.full(40, 9, np.uint32).tobytes()]
-    rows_of = {images[0]: first, images[1]: first + 3}
-    monkeypatch.setattr(
-        added_code, "_rows", lambda room, made, builds: (rows_of, first + 4, images)
-    )
     memory = np.zeros((banks * (first + 4), width), np.uint8)
 
     def write(tensor, pages, first):
         memory[first : first + len(pages)] = pages
 
-    image = SimpleNamespace(address=0x10000, aligned_page_bytes=width)
-    room = SimpleNamespace(row_bytes=width, next=first, image=image)
+    image = SimpleNamespace(address=0x10000, aligned_page_bytes=width, page_bytes=width)
+    room = added_code.Room(image, first, first + 4, [], set())
     card = SimpleNamespace(dram_banks=banks, write=write)
     run = SimpleNamespace(backend=SimpleNamespace(room=room, card=card))
     placed = added_code._place(run, None, [{"reader": images[0], "math": images[1]}])
     words = memory.view(np.uint32)
     for part, value in (("reader", 7), ("math", 9)):
         address, size = placed[0][part]
-        row = (address - image.address) // width
         for core in range(CORES):
-            got = read(words, banks, core % COPIES, row, size // 4)
+            row, at = divmod(address - image.address, width)
+            got = read(words, banks, core % COPIES, row, (at + size) // 4)[at // 4 :]
             assert (got == value).all(), (part, core)

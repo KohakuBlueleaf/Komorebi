@@ -225,6 +225,11 @@ def merge_made(programs, name=None, overlay=(), resident=(), session=None, l1=No
             )
         if not hasattr(program, "make_given"):
             raise ProgramError(f"{program.name}: not a made class program")
+        if program.compute_over:
+            raise ProgramError(
+                f"{program.name}: made with compute=, which no merge takes: give "
+                "the options on the class, class Name(km.Program, compute=...)"
+            )
         if getattr(program, "first_use", None) is not None:
             raise ProgramError(
                 f"{program.name}: made with km.{spelling('first_use')}, whose sets are "

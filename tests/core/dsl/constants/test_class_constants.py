@@ -194,7 +194,7 @@ class FakeRun:
     """What Run._handler reads of a run: its programs."""
 
     def __init__(self, programs):
-        self.programs = programs
+        self.programs, self._removed = programs, set()
 
     _class_form_refused = Run._class_form_refused
     _program_told = Run._program_told

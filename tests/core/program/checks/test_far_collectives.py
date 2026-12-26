@@ -357,7 +357,7 @@ def test_a_run_ended_in_the_clear_s_drain_raises_its_own_error():
     done = []
     ended = KomorebiError("the PAGES command: not sent: core 75 ... load it again")
 
-    def drain(timeout):  # a probe of the drain's crossings read went late
+    def drain(timeout, threads=True):  # a probe of the drain's crossings read went late
         run.runs[0]._failure = ended
         raise ended
 

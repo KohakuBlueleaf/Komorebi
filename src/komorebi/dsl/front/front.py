@@ -763,7 +763,23 @@ class HandlerMethod:
             for name, value in given.items()
             if isinstance(value, numbers.Integral) and not isinstance(value, bool)
         }
+        ints |= {  # t.pages in a range
+            f"{name}_pages": value.pages
+            for name, value in given.items()
+            if isinstance(getattr(value, "pages", None), int)
+        }
         for written, kind, *check in self.bounds:
+            if kind == "part":
+                tensor, first, count = check
+                pages = ints.get(f"{tensor}_pages")
+                start, many = submit_int(first, ints), submit_int(count, ints)
+                if None not in (start, many, pages) and start + many > pages:
+                    raise ProgramError(
+                        f"{self.name}: {written}: a part of pages {start} to "
+                        f"{start + many - 1} at this call, and {tensor} holds "
+                        f"{pages}: keep the range inside the tensor"
+                    )
+                continue
             if kind == "side":
                 what, low, high = check
                 start, end = submit_int(low, ints), submit_int(high, ints)

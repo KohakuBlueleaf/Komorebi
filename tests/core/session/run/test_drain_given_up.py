@@ -59,3 +59,12 @@ def test_an_island_run_names_a_ticket_s_first_given_up_part():
     assert given_up(island_run, 1) == "island 1: stuck"
     island_run.runs[1] = run_of(None)
     assert given_up(island_run, 1) is None
+
+
+def test_a_drain_may_leave_out_what_a_thread_runs():
+    port = FakePort()
+    run = Run(FakeBackend(port), GRID)
+    run.submit(1, (0, 1))
+    run._cluster_base = 0  # as if every group were a thread's
+    assert run.drain(threads=False) == 0
+    assert run.drain() == 1

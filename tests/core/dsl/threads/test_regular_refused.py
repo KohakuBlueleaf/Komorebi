@@ -142,3 +142,10 @@ def test_a_number_of_cores_is_the_most_a_plan_takes():
     shapes = ((2048, 64), (64, 2048), (2048, 2048))
     columns, rows = plan_of(Whole, 2, shapes, cores=24).shape.cores
     assert columns * rows <= 24
+
+
+def test_a_plan_keeps_off_the_cores_that_run_no_class():
+    shapes = [(320, 320)] * 3
+    assert plan_of(Whole, 10, shapes).shape.cores == (10, 10)  # its last core is 117
+    columns, rows = plan_of(Whole, 10, shapes, ranks=117).shape.cores
+    assert (rows - 1) * 12 + columns <= 117

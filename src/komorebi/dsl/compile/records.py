@@ -101,6 +101,8 @@ class Value:
     kind: str  # int, pattern, partition, range, tensor, write, tile, reduced, broadcast
     cxx: str = ""
     first: str = "0"  # partition: the range's first page
+    # partition: its range's (first, count) for a check at submit (ranges.side_text)
+    shared: tuple = (None, None)
     count: str = ""  # range: pages
     tensor: str = ""  # range: the tensor parameter
     buffer: Buffer | None = None

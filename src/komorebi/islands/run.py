@@ -659,25 +659,26 @@ class IslandRun(TreeCalls, RunCalls):
         compile_args=None,
     ):
         """Run.addon(name) over islands: a class one more program of every island's
-        run, all or none (added_program.add_islands), one field and overlay numbering;
-        its tensors made before the load or live. Returns its program field; run.load
-        then loads it. Code (a name, `parts` and Run.addon's options): _addon_code."""
-        if not isinstance(name, Program):
+        run, all or none (added_program.add_islands), one field and overlay numbering.
+        A list: one program an island, each island's run's own (run.island(i) loads and
+        runs it). Returns its field. Code (a name, `parts`, options): _addon_code."""
+        if not isinstance(name, Program | list | tuple):
             options = {"handler": handler, "defines": defines, "message": message}
             options["compile_args"] = compile_args
             options |= {"timeout": timeout, "number": number}
             return self._addon_code(name, parts, **options)
-        program = name
-        session = self.session
+        each = added_program.one_an_island(name, len(self.runs))
+        program, session = each[0], self.session
         if session is None:
             raise added.AddError(
                 f"{program.name}: a card split into islands (one launch, its programs "
                 "in the kernel form)"
             )
-        session._hand_rectangles(program)
+        if each[0] is each[-1]:  # else each has its own card's
+            session._hand_rectangles(program)
         try:
             return added_program.add_islands(
-                list(self.runs), program, session._island_defines()
+                list(self.runs), each, session._island_defines()
             )
         except KomorebiError as error:
             island = getattr(error, "added_island", 0)
@@ -686,6 +687,14 @@ class IslandRun(TreeCalls, RunCalls):
                     error, island, f"class {program.name}", ("program", program)
                 ) from None
             raise self._error(error, island) from None
+
+    def remove(self, program):
+        """Run.remove on every island's run, their commands ended first."""
+        if not hasattr(self.runs[0], "stands_in"):  # a prebuild's has none under way
+            self.drain(threads=False)
+        each = added_program.one_an_island(program, len(self.runs))
+        for run, one in zip(self.runs, each):
+            run.remove(one)
 
     def _addon_code(self, name, parts, timeout=10.0, number=None, **options):
         """Run.addon(name, parts) over islands: every island's checks and build first,
@@ -1287,23 +1296,23 @@ class IslandRun(TreeCalls, RunCalls):
         parts = self._parts[island][: self._next]
         return [int(t) for t in np.flatnonzero(np.isin(parts, handles)) if t]
 
-    def drain(self, timeout=10.0):
+    def drain(self, timeout=10.0, threads=True):
         """Sends everything queued and waits, within one `timeout`, for every
         island's events; returns how many events it waited for, every island's
         together. `drain_given_up`: the parts of them given up, every island's."""
         started = time.perf_counter()
         try:
-            return self._drain(timeout)
+            return self._drain(timeout, threads)
         finally:
             self.wait_s += time.perf_counter() - started
 
-    def _drain(self, timeout):
+    def _drain(self, timeout, threads=True):
         deadline = time.monotonic() + timeout
         self.send()
         waited = 0
         for island, run in enumerate(self.runs):
             try:
-                waited += run.drain(_left(deadline))
+                waited += run.drain(_left(deadline), threads)
             except KomorebiError as error:
                 raise self._raised(error, island, deadline) from None
         with self._capped(lambda run: _left(deadline)):  # its probes in the drain's

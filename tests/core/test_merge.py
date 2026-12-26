@@ -40,6 +40,7 @@ def test_numbering_names_and_a_source_handle(tmp_path):
     with pytest.raises(ValueError, match="'empty' is in sums and scales"):
         merged.handler("empty")
     run = Run.__new__(Run)
+    run._removed = set()
     run.programs = [merged]
     assert run._handler(scales.handler("scale")) == (3, 0)
     text = merged.kernels["reader"].read_text()

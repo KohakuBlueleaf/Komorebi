@@ -6,6 +6,7 @@ runtime's service overlay (KM_HANDLER_ENTRY). The host writes no core's L1.
 
 import dataclasses
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -26,6 +27,11 @@ class AddError(ProgramError):
     """An add the run refuses: nothing was written to the card."""
 
 
+class RoomError(AddError):
+    """An add the run has no room left for: its parts' DRAM or its program field.
+    run.remove(program) of another added class gives room."""
+
+
 @dataclass
 class Group:
     """Cores [first, first + count) with one build of the loaded kernels: its recipes
@@ -41,26 +47,73 @@ class Group:
 
 @dataclass
 class Room:
-    """The room a load reserved: the overlays' DRAM tensor, its free rows `next` to
-    `end` (a row: a page in each bank), the groups, the programs' handler numbers,
-    whether the kernels have the added handlers' path (KM_ADDED_HANDLERS), the dynamic
-    handlers that are parts (None: none), what was added {name: Added}."""
+    """The room a load reserved: the overlays' DRAM tensor, its rows `first` to `end`
+    (a row: a page in each bank), the groups, the programs' handler numbers, whether
+    the kernels have the added handlers' path (KM_ADDED_HANDLERS), the dynamic handlers
+    that are parts (None: none), what was added {name: Added}, the bytes taken."""
 
     image: object
-    next: int
+    first: int
     end: int
     groups: list
     handlers: set
     entered: bool = True
     messages: set = None
     added: dict = field(default_factory=dict)
+    taken: dict = field(default_factory=dict)  # {offset in a bank's room: bytes}
+    bank: object = None  # the host's copy of a bank's room, its pages written whole
 
     @property
     def row_bytes(self):
         return self.image.page_bytes
 
+    @property
+    def bytes(self):
+        return (self.end - self.first) * self.row_bytes
+
     def left(self):
-        return (self.end - self.next) * self.row_bytes
+        return self.bytes - sum(self.taken.values())
+
+    def places(self, builds):
+        """{image: its offset} of the different part images of `builds` ({part: image}
+        a group), each in the first gap that holds it; None when one has none."""
+        taken, out = dict(self.taken), {}
+        images = {image for images in builds for image in images.values()}
+        for image in sorted(images, key=lambda one: (-len(one), one)):
+            at = 0
+            for start, size in sorted(taken.items()):
+                if start - at >= len(image):
+                    break
+                at = start + size
+            if at + len(image) > self.bytes:
+                return None
+            out[image], taken[at] = at, len(image)
+        return out
+
+    def write(self, card, places):
+        """The images at their offsets, taken, in every bank a core reads: the pages
+        they touch, whole (what else is on them again as it is)."""
+        if not places:
+            return
+        width, banks = self.row_bytes, card.dram_banks
+        if self.image.aligned_page_bytes != width:
+            raise AddError(f"the overlays' pages of {width} B are not aligned")
+        if self.bank is None:
+            self.bank = np.zeros(self.bytes, np.uint8)
+        for image, at in places.items():
+            self.bank[at : at + len(image)] = np.frombuffer(image, np.uint8)
+            self.taken[at] = len(image)
+        low = min(places.values()) // width
+        high = -(-max(at + len(image) for image, at in places.items()) // width)
+        rows = self.bank[low * width : high * width].reshape(-1, 1, width)
+        pages = np.zeros((high - low, banks, width), np.uint8)
+        pages[:, : overlay.copies_in(banks)] = rows  # core i reads bank i % 8
+        card.write(
+            self.image, pages.reshape(-1, width), first=banks * (self.first + low)
+        )
+
+    def address(self, offset):
+        return self.image.address + self.first * self.row_bytes + offset
 
 
 @dataclass(frozen=True)
@@ -229,6 +282,15 @@ def _part(card, each, made, kernel, part):
     return linked, hit
 
 
+def _parts(card, each, made):
+    """[(kernel, part, Linked, whether it was in the cache)] of `made`'s parts, built
+    side by side: each is a compile and a link of its own, seconds long."""
+    listed = list(made.parts())
+    with ThreadPoolExecutor(len(listed) or 1) as pool:
+        built = pool.map(lambda named: _part(card, each, made, *named), listed)
+        return [(*named, *one) for named, one in zip(listed, built)]
+
+
 def _slot_hint(error, kernel):
     """An added part larger than its slot: what the load kept and how to keep more."""
     return (
@@ -256,48 +318,28 @@ def build_ahead(card, room, programs):
             )
 
 
-def _rows(room, made, builds):
-    """Each different part image's first row in the room ({image: row}), the row past
-    the last, the images in order; refused when they do not fit."""
-    width = room.row_bytes
-    rows_of, at, order = {}, room.next, []
-    for images in builds:
-        for image in images.values():
-            if image not in rows_of:
-                rows_of[image] = at
-                at += -(-len(image) // width)
-                order.append(image)
-    if at > room.end:
-        asked = (at - room.next) * width
-        raise AddError(
+def _places(room, made, builds):
+    """Room.places, refused when the parts do not fit."""
+    places = room.places(builds)
+    if places is None:
+        asked = sum(map(len, {image for each in builds for image in each.values()}))
+        raise RoomError(
             f"{made.name}: its parts take {asked:,} B of the room the load reserved "
-            f"and {room.left():,} B are left (session.load(reserve=))"
+            f"and {room.left():,} B of {room.bytes:,} are left: remove an added class "
+            "(run.remove(program)), or reserve more (session.load(reserve=))"
         )
-    return rows_of, at, order
+    return places
 
 
 def _place(run, made, builds):
     """Writes each different part image into the room (the same bytes once) and
     returns, per group, {part: (bank address, bytes)}; refused when it does not fit."""
     room = run.backend.room
-    banks = run.backend.card.dram_banks  # a row is a period of the device's banks
-    copies = overlay.copies_in(banks)  # in banks 0 to 7: core i reads bank i % 8
-    width = room.row_bytes
-    rows_of, at, order = _rows(room, made, builds)
-    if order:
-        pages = np.zeros((banks * (at - room.next), width), np.uint8)
-        for image in order:
-            first = rows_of[image] - room.next
-            for row in range(-(-len(image) // width)):
-                chunk = np.frombuffer(image[row * width : (row + 1) * width], np.uint8)
-                page = banks * (first + row)
-                pages[page : page + copies, : len(chunk)] = chunk
-        run.backend.card.write(room.image, pages, first=banks * room.next)
-    room.next = at
-    stride = room.image.aligned_page_bytes
+    places = _places(room, made, builds)
+    room.write(run.backend.card, places)
     return [
         {
-            part: (room.image.address + rows_of[image] * stride, len(image))
+            part: (room.address(places[image]), len(image))
             for part, image in images.items()
         }
         for images in builds
@@ -407,7 +449,7 @@ def prepared(run, name, parts, handler, number, defines, message, compile_args):
     if compile_args:  # a part of a program in the runtime's form: its arguments
         made = dataclasses.replace(made, compile_args=dict(compile_args))
     builds, build_s, cached = _builds(run, made, run.backend.card.log)
-    _rows(room, made, builds)
+    _places(room, made, builds)
     return made, handler, builds, build_s, cached
 
 

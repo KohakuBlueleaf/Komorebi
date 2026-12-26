@@ -238,6 +238,7 @@ class Run(EventsMixin, StopMixin):
         self._holds = holds
         self.thread_program = thread_program or program  # owns the X280 threads
         self._switch = switch  # {"records": {field: DRAM address}, "refused": why}
+        self._removed = set()  # fields whose class run.remove took out, not given again
         self.check_programs = True  # False: the dispatcher alone refuses (reason 13)
         # an island's run: (group) -> the far cores of a group over islands, as their
         # dispatchers read them (IslandRun._far_cores); None on one card
@@ -901,8 +902,11 @@ class Run(EventsMixin, StopMixin):
             fields = [
                 field
                 for field, program in enumerate(self.programs)
-                if isinstance(program, handler.owner)
-                or merged_holds(program, handler.owner)
+                if field not in self._removed
+                and (
+                    isinstance(program, handler.owner)
+                    or merged_holds(program, handler.owner)
+                )
             ]
             if not fields:
                 raise ValueError(f"{handler.name}: no program of its class in the run")
@@ -1020,6 +1024,11 @@ class Run(EventsMixin, StopMixin):
         run does not hold it)."""
         for program_field, loaded in enumerate(self.programs):
             if loaded is program:
+                if program_field in self._removed:
+                    raise ValueError(
+                        f"{program.name} was taken out of this run (run.remove): add "
+                        "it again (run.addon)"
+                    )
                 return program_field
         raise ValueError(f"{program.name} is not a program of this run")
 
@@ -1178,6 +1187,12 @@ class Run(EventsMixin, StopMixin):
         return added.addon(
             self, name, parts, handler, number, defines, timeout, message, compile_args
         )
+
+    def remove(self, program):
+        """Takes the class `program`, added by run.addon, out of the run: waits for the
+        run's commands, then its program field and its parts' room are the next one's
+        (docs/reference/host.md, a class added to a live run)."""
+        added_program.remove(self, program)
 
     @property
     def added(self):

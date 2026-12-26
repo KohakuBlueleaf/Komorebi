@@ -43,7 +43,7 @@ class Part:
     def _store_handed(self):
         return []
 
-    def drain(self, timeout):
+    def drain(self, timeout, threads=True):
         self.finish()
         return self.handles
 

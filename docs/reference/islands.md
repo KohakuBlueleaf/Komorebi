@@ -536,6 +536,9 @@ the far link core's tile.
   same class and name, its tensors made after the load) takes the named one's own
   overlay numbers (`KM_OVERLAY_SHIFT`), so its parts build byte for byte as the load
   built them. A part over its slot is refused, naming both ways to keep more.
+  A list, `run.addon([a, b])`, is one program an island under one field: a class made
+  on each island's own session (`session.island(i)`), with tables or a rectangle of its
+  own; `run.island(i)` loads and runs it. `run.remove` takes what `run.addon` took.
 - `run.addon(name, parts=...)` on an `IslandRun` adds hand-written overlay code as on
   one card: every island's checks and build first (its number free there, its parts
   in the load's reserve), then each island's parts and entries, one overlay number on

@@ -559,13 +559,16 @@ class EventsMixin:
         elif self.port.host_word(0) >= self.h["KMD_STATE_DONE"]:
             self._fail_kernel("the dispatcher finished on its own")
 
-    def drain(self, timeout=10.0):
+    def drain(self, timeout=10.0, threads=True):
         """Sends everything queued and waits for every command's event (rejections and
         commands given up do not raise here); returns how many events it waited for.
-        `drain_given_up`: how many were given up (run.given_up(h) names each)."""
+        `drain_given_up`: how many were given up (run.given_up(h) names each).
+        `threads` False: not for the commands X280 threads run, which may never end."""
         self._hand()
         oldest_row, end = self._oldest - self._base, self._handed - self._base
         open_ = (self._count[oldest_row:end] > 0) & ~self._has[oldest_row:end]
+        if not threads:
+            open_ &= self._first[oldest_row:end] < self._cluster_base
         wanted = np.flatnonzero(open_) + self._oldest
         self.drain_given_up = 0
         if wanted.size:

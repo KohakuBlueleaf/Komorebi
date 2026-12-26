@@ -91,11 +91,13 @@ namespace km {
     constexpr uint32_t kSwitchNone = 0xFFFFFFFFu;
     // The service overlay's own slot's record, in the switch line after its words.
     constexpr uint32_t kOverlayServiceRecord = kOverlaySwitch + 32;
+    // The removals of the last record that emptied the slots (program_switch).
+    constexpr uint32_t kOverlayRemovals = kOverlayServiceRecord + 16;
     // The program's record, read from DRAM: its buffers a bit each (two words), field,
     // table entries, then (address, bytes, pages, page bytes) per buffer index.
     constexpr uint32_t kOverlayRecord = kOverlaySwitch + 64;
     constexpr uint32_t kRecordMask = 0;
-    constexpr uint32_t kRecordField = 1;
+    constexpr uint32_t kRecordField = 1;  // | the classes removed before it << 8
     constexpr uint32_t kRecordTable = 2;
     // An added class's per-core args (komorebi.program.addon): its row table's address
     // (0: none; core c's row is page c), a row's bytes, and the row's L1 place.
@@ -119,7 +121,7 @@ namespace km {
             kOverlayTable % 64 == 0 && KM_CONTROL_BYTES % 64 == 0 &&
             kOverlayRecord % 64 == 0 && kRecordBytes % 64 == 0 &&
             4 * (kSwitchArrived + kOverlayFollowers) <= 32 &&
-            kOverlayServiceRecord + 16 <= kOverlayRecord,
+            kOverlayRemovals + 4 <= kOverlayRecord,
         "the overlay area's lines do not overlap and end before its table"
     );
 

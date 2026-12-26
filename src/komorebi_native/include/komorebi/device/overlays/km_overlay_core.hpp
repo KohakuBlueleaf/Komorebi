@@ -403,11 +403,17 @@ namespace km {
         const Buffers both{
             mask.low | line[kSwitchMask], mask.high | line[kSwitchMaskHigh]
         };
-        if (code == kGaveNone && record[kRecordField] != field) {
+        if (code == kGaveNone && (record[kRecordField] & 0xFFu) != field) {
             code = kGaveOverlay;
         }
+        // a class added after a removal: its field may have been another's here
+        volatile tt_l1_ptr uint32_t* removals = (
+            l1(control + kOverlayArea + kOverlayRemovals)
+        );
+        const uint32_t removed = record[kRecordField] >> 8;
+        const bool anew = removed > *removals;
         if (
-            code == kGaveNone && line[kSwitchHolding] == field &&
+            code == kGaveNone && !anew && line[kSwitchHolding] == field &&
             !program_layout_live(program_buffers(control), mask)
         ) {
             code = kGaveOverlay;
@@ -448,6 +454,19 @@ namespace km {
             }
         }
         set_up_buffers<true, true, false>(program_buffers(control), mask);
+        if (anew) {  // a slot may hold a removed class's part under this number
+            for (uint32_t part = 0; part < kOverlayParts; part++) {
+                const uint32_t slots = overlay_area(control)[kOverlaySlots + part];
+                for (
+                    uint32_t s = kOverlayShared; s < slots && s < kOverlaySlotsMax; s++
+                ) {
+                    if (overlay_record(control, part, s)[kOverlayCalling] == 0) {
+                        overlay_record(control, part, s)[kOverlayHeld] = 0;
+                    }
+                }
+            }
+            *removals = removed;
+        }
         const uint32_t held = line[kSwitchHolding];
         for (uint32_t part = 0; part < kOverlayParts; part++) {
             if (held != kSwitchNone) {

@@ -34,6 +34,9 @@ TABLES = (
 )
 SIZES = ("unpack_tile_size", "pack_tile_size")
 DESCRIPTORS = "chlkc_descriptors.h"
+# The file's line of the products' fidelity, a number tt-metal gives each name.
+FIDELITY = re.compile(r"(MATH_FIDELITY = static_cast<ckernel::MathFidelity>\()\d+")
+FIDELITIES = {"LoFi": 0, "HiFi2": 2, "HiFi3": 3, "HiFi4": 4}
 # Parts of tt-metal's data-movement builds: their tables take its default options (no
 # fp32 Dst, no unpack to Dst) whatever the compute's (kernel.cpp, set_build_options)
 MOVERS = ("reader", "writer")
@@ -244,9 +247,9 @@ def build_ahead(card, backend, room, placed):
         started = time.perf_counter()
         group = _own_group(run, other, room.groups[0])
         hits = [
-            added._part(card, group, made, kernel, part)[1]
+            hit
             for made in [programs.program_overlay(other, True), *own_overlays(other)]
-            for kernel, part in made.parts()
+            for _, _, _, hit in added._parts(card, group, made)
         ]
         card.log(
             f"ahead {other.name}: {len(hits)} parts in "
@@ -309,9 +312,10 @@ def _format_indices(run):
 
 def own_recipes(run, program, recipes):
     """{part: Recipe}: `recipes` compiling with a copy of the kernel's descriptors file
-    holding the class's buffer formats and unpack modes at its indices, whatever the
-    load's are there (first among the includes). Refused when the load's tables are not
-    reproduced, or the class's formats change another index's entry."""
+    holding the class's buffer formats and unpack modes at its indices and its
+    products' fidelity, whatever the load's are (first among the includes). Refused when
+    the load's tables are not made alike, or its formats change another index's entry.
+    """
     module = run.backend.card.module
     arch = run.backend.card.device.arch()  # the open device's, not the runtime's
     compute = run.programs[0].compute
@@ -378,6 +382,8 @@ def own_recipes(run, program, recipes):
                         else formats.tile_bytes(buffer.format)
                     )
                 text = _with_table(text, name, have)
+        fidelity = program.compute.get("math_fidelity") or "HiFi4"  # tt-metal's own
+        text = FIDELITY.sub(rf"\g<1>{FIDELITIES[fidelity]}", text)
         digest = hashlib.sha256(text.encode()).hexdigest()[:16]
         made = cache / digest
         made.mkdir(parents=True, exist_ok=True)
@@ -435,12 +441,10 @@ def grow_area(backend, descriptor, rows, placed):
 
 def _kernel_wide(compute):
     """{option: value} of the compute options that are one a kernel (all but the
-    unpack modes, which are per buffer index: own_recipes), unset ones left out."""
-    config = programs.compute_config(compute)
-    out = dict(config["flags"])
-    if config["math_fidelity"] is not None:
-        out["math_fidelity"] = config["math_fidelity"]
-    return {name: value for name, value in out.items() if value}
+    unpack modes and the fidelity, which a part has of its own: own_recipes), unset
+    ones left out."""
+    flags = programs.compute_config(compute)["flags"]
+    return {name: value for name, value in flags if value}
 
 
 def refused(run, program, island=False):
@@ -452,7 +456,7 @@ def refused(run, program, island=False):
             f"{getattr(program, 'name', program)}: a class added to a live run is "
             'made in the runtime\'s form (form="runtime")'
         )
-    if program in run.programs:
+    if program in run.programs and run.programs.index(program) not in run._removed:
         return f"{program.name}: a program of this run already"
     try:
         programs.check(program, run.cores)
@@ -552,18 +556,21 @@ def add(run, program):
 
 
 def add_islands(runs, program, defines):
-    """IslandRun.addon(program): `program` one more program of every island's run
-    (`runs`), all or none: each island's checks and parts (built with the island
-    `defines`) first, then each island's record, rows, parts and entries; one program
-    field and one overlay numbering on every island. Returns the field."""
-    fields = sorted({len(run.programs) for run in runs})
+    """IslandRun.addon(program): `program` (or a list, one an island) one more program
+    of every island's run (`runs`), all or none: each island's checks and parts (built
+    with the island `defines`) first, then its record, rows, parts and entries; one
+    program field and one overlay numbering on every island. Returns the field."""
+    each = one_an_island(program, len(runs))
+    program = each[0]
+    fields = sorted({next_field(run) for run in runs})
     if len(fields) != 1:
         raise added.AddError(
-            f"{program.name}: the islands' runs hold {fields} programs: an added class "
-            "takes the same field on every island"
+            f"{program.name}: the islands' runs give it the fields {fields}: an added "
+            "class takes the same field on every island"
         )
-    own = dict(program.defines)
-    program.defines = {**own, **defines}
+    own = {id(one): (one, one.defines) for one in each}
+    for one, kept in own.values():
+        one.defines = {**kept, **defines}
     try:
         shift = _shift_of(runs, program)
         prepared, fields = [], []
@@ -571,27 +578,42 @@ def add_islands(runs, program, defines):
             for island, run in enumerate(runs):
                 try:
                     if step == "prepare":
-                        prepared.append(_prepared(run, program, shift, island=True))
+                        prepared.append(_prepared(run, each[island], shift, True))
                     else:
-                        fields.append(_commit(run, program, prepared[island]))
+                        fields.append(_commit(run, each[island], prepared[island]))
                 except KomorebiError as error:  # a device's refusal too
                     error.added_island = island  # IslandRun names it
                     error.added_step = step  # "commit": earlier islands took it
                     raise
         return fields[0]
     finally:
-        for name in defines:  # the island's defines off again, the add's own kept
-            if name in own:
-                program.defines[name] = own[name]
-            else:
-                program.defines.pop(name, None)
+        for one, kept in own.values():  # the island's off again, the add's own kept
+            made = {n: v for n, v in one.defines.items() if n not in defines}
+            one.defines = {**kept, **made}
+
+
+def one_an_island(program, islands):
+    """[the program of each island]: `program` on every one, or a list given so."""
+    if not isinstance(program, list | tuple):
+        return [program] * islands
+    if len(program) != islands:
+        raise added.AddError(
+            f"{len(program)} programs for {islands} islands: one an island, or one "
+            "program for all"
+        )
+    return list(program)
+
+
+def next_field(run):
+    """The program field the next added class takes: a removed one's, else a new one."""
+    return min(run._removed, default=len(run.programs))
 
 
 def _shift_of(runs, program):
     """The own overlays' shift: the one the load gave a class named ahead, else the
     lowest free on every run of `runs` (a run, or each island's)."""
     runs = list(runs) if isinstance(runs, list | tuple) else [runs]
-    field = len(runs[0].programs)
+    field = next_field(runs[0])
     shift = getattr(program, "added_own_shift", None)
     if shift is None or program.program_field != field:
         shift = _ahead_twin_shift(runs, program, field)
@@ -625,12 +647,12 @@ def _prepared(run, program, shift, island=False):
     if why:
         raise added.AddError(why)
     run._check_alive()
-    field = len(run.programs)
+    field = next_field(run)
     if field not in run._switch.get("spare", {}):
-        raise added.AddError(
-            f"{program.name}: field {field} is past the record rows the load reserved "
-            f"(fields to {len(run.programs) + len(run._switch.get('spare', {})) - 1}; "
-            "a program's own overlays take the numbers above them)"
+        raise added.RoomError(
+            f"{program.name}: the run holds {field} programs, as many as its command "
+            "words can name beside its overlays: remove an added class "
+            "(run.remove(program))"
         )
     backend, started = run.backend, time.perf_counter()
     card = backend.card
@@ -661,8 +683,7 @@ def _prepared(run, program, shift, island=False):
         )
     images, cached = {}, True
     group = _own_group(run, program, room.groups[0])
-    for kernel, part in made.parts():
-        linked, hit = added._part(card, group, made, kernel, part)
+    for kernel, part, linked, hit in added._parts(card, group, made):
         _check_included(group.recipes[part], made, kernel, part)
         images[part], cached = linked.image, cached and hit
     own = _own_parts(run, program, group)
@@ -692,6 +713,10 @@ def _commit(run, program, p):
     placed = added._place(run, p.made, [p.images])[0]
     table = [placed.get(part, (0, 0)) for part in overlay.PARTS]
     words = programs.record_words(field, p.layout, table)
+    # the classes removed before it: a core that has not seen so many empties the slots
+    # where parts of the field's class before may be (program_switch)
+    words[overlay.constants()["kRecordField"]] |= run._switch.get("removals", 0) << 8
+    tensors = []
     if (
         p.rows
     ):  # the per-core rows: a DRAM page a core, copied by the load (kRecordArgs)
@@ -699,6 +724,7 @@ def _commit(run, program, p):
         table = args_rows(p.rows, run.cores, p.row_bytes, card.dram_banks)
         rows_tensor = programs.words_tensor(card, table)
         backend.io.append(rows_tensor)
+        tensors.append(rows_tensor)
         if rows_tensor.aligned_page_bytes != p.row_bytes:
             raise added.AddError(
                 f"{program.name}: rows of {p.row_bytes} B are not pages"
@@ -707,19 +733,28 @@ def _commit(run, program, p):
         words[c["kRecordArgsBytes"]] = p.row_bytes
         words[c["kRecordArgsL1"]] = p.at
     address, row = run._switch["spare"].pop(field)
-    copies = overlay.copies_in(card.dram_banks)  # banks 0 to 7 of the row's period
-    tensor = run._switch["tensor"]
-    page = np.zeros((copies, tensor.page_bytes), np.uint8)
-    page[:, : words.nbytes] = np.frombuffer(words.tobytes(), np.uint8)
-    card.write(tensor, page, first=card.dram_banks * row)  # a copy a bank, as loaded
+    _write_record(run, row, words)
     backend.switch_layouts[field] = p.layout
     run._switch["records"][field] = address
-    entries_s = _own_entries(run, p.own)
-    run.programs.append(program)
+    entries_s, own = _own_entries(run, p.own)
+    if field < len(run.programs):
+        run.programs[field] = program
+        run._removed.discard(field)
+    else:
+        run.programs.append(program)
+        if run._holds is not None:  # over the cores the loaded programs' holds cover
+            cores = len(run._holds[0]) if run._holds else run.cores
+            run._holds.append(np.zeros(cores, bool))
     program.added_live = True  # a refusal naming the class's programs tells it
-    if run._holds is not None:  # over the cores the loaded programs' holds cover
-        cores = len(run._holds[0]) if run._holds else run.cores
-        run._holds.append(np.zeros(cores, bool))
+    parts = [placed, *own]
+    run._switch.setdefault("held", {})[field] = SimpleNamespace(
+        row=row,
+        tensors=tensors,
+        offsets={
+            a - backend.room.address(0) for each in parts for a, _ in each.values()
+        },
+        numbers={number for number, _, _ in p.own},
+    )
     for thread in run.threads.values():  # kmx_load reaches it
         thread.write_records(run._switch)
     card.log(
@@ -738,29 +773,64 @@ def _commit(run, program, p):
     return field
 
 
-def _check_room(room, program, builds):
-    """Refuses, before anything is written, an add whose parts (the class's and its
-    own overlays', each different image in whole rows, as added._place puts them) do
-    not fit the room the load reserved."""
-    width, seen, rows = room.row_bytes, set(), 0
-    for images in builds:
-        for image in images.values():
-            if image not in seen:
-                seen.add(image)
-                rows += -(-len(image) // width)
-    if room.next + rows > room.end:
+def _write_record(run, row, words):
+    """A program's record into its row: a copy in each bank a core reads, as loaded."""
+    card, tensor = run.backend.card, run._switch["tensor"]
+    page = np.zeros((overlay.copies_in(card.dram_banks), tensor.page_bytes), np.uint8)
+    page[:, : words.nbytes] = np.frombuffer(words.tobytes(), np.uint8)
+    card.write(tensor, page, first=card.dram_banks * row)
+
+
+def remove(run, program):
+    """run.remove(program): takes an added class out of the live run once the run's
+    commands have ended. Its field, its parts' room and its own overlays' numbers go to
+    the next one; a load of it, by a thread's or a graph's old words, gives up."""
+    field = run.program_field(program)
+    if field not in run._switch.get("held", {}):
         raise added.AddError(
-            f"{program.name}: its parts and its own overlays' take {rows * width:,} B "
-            f"of the room the load reserved ({rows} rows of {width:,} B, a part in "
-            f"whole rows) and {room.left():,} B are left (session.load(reserve=))"
+            f"{program.name}: loaded with the run; run.remove takes out a class added "
+            "by run.addon"
         )
+    getattr(run, "stands_in", run).drain(threads=False)  # a prebuild's own run
+    backend, held = run.backend, run._switch["held"].pop(field)
+    c = overlay.constants()
+    words = np.zeros(c["kRecordBytes"] // 4, np.uint32)
+    words[c["kRecordField"]] = 0xFF  # no field: a load of the record gives up
+    _write_record(run, held.row, words)
+    run._switch["spare"][field] = (run._switch["records"][field], held.row)
+    run._switch["removals"] = run._switch.get("removals", 0) + 1
+    for offset in held.offsets:
+        del backend.room.taken[offset]
+    for group in backend.room.groups:
+        group.numbers -= held.numbers
+    backend.added_own -= held.numbers
+    for tensor in held.tensors:
+        backend.io.remove(tensor)
+        tensor.free()
+    if run._holds is not None:
+        run._holds[field][:] = False
+    run._removed.add(field)
+    program.added_live = False
+    backend.card.log(
+        f"removed program {program.name}, field {field}: {backend.room.left():,} B of "
+        f"{backend.room.bytes:,} of the room are free"
+    )
+
+
+def _check_room(room, program, builds):
+    """Refuses, before anything is written, an add whose parts (the class's, then its
+    own overlays', as they are placed) do not fit the room the load reserved."""
+    trial = dataclasses.replace(room, taken=dict(room.taken))
+    for images in builds:
+        places = added._places(trial, program, [images])
+        trial.taken |= {at: len(image) for image, at in places.items()}
 
 
 def _own_shift(runs, program, field):
     """The shift of an added class's own overlays (each declared number + shift): the
     lowest that leaves every number free (the run's overlays, added code, earlier added
     classes' own) on every run of `runs` (a run, or each island's) and below every
-    program field's overlay up to `field`."""
+    program field's overlay up to `field` and the last one given."""
     if not program.overlays:
         return 0
     service = overlay.constants()["kOverlayService"]
@@ -771,7 +841,9 @@ def _own_shift(runs, program, field):
             n for each in (room.groups if room else ()) for n in each.numbers
         }
         taken |= {each.number for each in (room.added.values() if room else ())}
-    lowest = service - 1 - field  # field p is overlay service - 1 - p
+    first = runs[0] if isinstance(runs, list | tuple) else runs
+    # field p is overlay service - 1 - p
+    lowest = service - 1 - max(field, len(first.programs) - 1)
     numbers = [each.number for each in program.overlays.values()]
     for shift in range(lowest):
         mine = {number + shift for number in numbers}
@@ -798,7 +870,7 @@ def _own_parts(run, program, group):
                     f"and the load gave the {kernel} one slot; name the class with "
                     "Program.ahead(...) before the load, or Program.slots(count=2)"
                 )
-            linked, _ = added._part(run.backend.card, group, made, kernel, part)
+        for kernel, part, linked, _ in added._parts(run.backend.card, group, made):
             _check_included(group.recipes[part], made, kernel, part)
             images[part] = linked.image
         out.append((made.number, made.name, images))
@@ -808,15 +880,18 @@ def _own_parts(run, program, group):
 def _own_entries(run, own):
     """Places an added class's own overlays' parts into the room and sends each group
     the entry command of each (the service overlay writes the table entry, each part's
-    bank address and bytes, in every core's overlay area); returns its seconds."""
+    bank address and bytes, in every core's overlay area); returns its seconds and
+    where the parts are."""
+    where = []
     if not own:
-        return 0.0
+        return 0.0, where
     backend, started = run.backend, time.perf_counter()
     entry = abi.headers()["KM_HANDLER_ENTRY"]
     sender = getattr(run, "stands_in", run)  # a prebuild's: the mock run
     for number, name, images in own:
         made = SimpleNamespace(name=name, number=number)
         placed = added._place(run, made, [images])[0]
+        where.append(placed)
         words = added.entry_words(number, False, placed)
         part = run._flag_part if run.island_ranks != run._workers else 0
         handles = [  # the groups in flat ranks; an island's run sends its part only
@@ -836,4 +911,4 @@ def _own_entries(run, own):
             added._mirror(run, each, number, words)
             each.numbers.add(number)
         backend.added_own.add(number)
-    return time.perf_counter() - started
+    return time.perf_counter() - started, where

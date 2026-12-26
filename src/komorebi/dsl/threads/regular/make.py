@@ -42,13 +42,13 @@ def make(
     log=None,
     form="kernel",
     compute=None,
+    ranks=None,
     **given,
 ):
-    """Makes the class for its tensors and constants (`given`, by name) on `session`:
-    `cores` ((columns, rows), or the most it may use) and `step`, the loop's turns a
-    cast, are the plan's own choice when not given; `chain`: its command may stand in
-    a chain; `form`, as any class's, and `compute`, its compute options: for a program
-    that joins a run of others (docs/reference/classes.md, the runtime's form)."""
+    """Makes the class for its tensors and constants (`given`) on `session`: `cores`
+    ((columns, rows), or the most) and `step`, a cast's turns of the loop, else the
+    plan's choice; `chain`: it may stand in one. To join a run of others: `form` and
+    `compute` as a class's, `ranks`, the card's first cores it may be laid on."""
     cls = type(self)
     tensors = {name: given.pop(name, None) for name in reader.tensors_of(cls)}
     missing = [name for name, tensor in tensors.items() if tensor is None]
@@ -68,14 +68,19 @@ def make(
         for access, own, count in zip((thread.left, thread.right), thread.own, counts)
     ]
     room = session.l1()[1] - SPARE
-    self.plan = plan = Plan(
-        *operands, session.grid, session.nocs(), fidelity, room, cores, step
-    )
     grid = session.grid
+    self.plan = plan = Plan(
+        *operands,
+        grid,
+        session.nocs(),
+        fidelity,
+        room,
+        cores,
+        step,
+        ranks or ranks_of(session),
+    )
     self.tables = {
-        name: session.tensor(
-            plan.tables(name, grid[0] * grid[1]), "uint32", shard_grid=grid
-        )
+        name: session.tensor(plan.tables(name), "uint32", shard_grid=plan.shape.cores)
         for name in plan.sides
     }
     self.source = source(thread, plan, tensors, fidelity, compute)
@@ -100,6 +105,19 @@ def make(
         table.address for table in self.tables.values()
     )
     self.report = lambda: made_report(self)
+    self.free = lambda: [table.free() for table in self.tables.values()]
+
+
+def ranks_of(session):
+    """How many of a card's cores, from its first on, run classes: not those that serve
+    the links to other cards."""
+    if hasattr(session, "graph"):  # over islands: the same rectangle on any of them
+        graph = session.graph
+        return min(graph.count(island) for island in range(len(graph.islands)))
+    if session.island is not None:  # one island's own session
+        graph, island = session.island
+        return graph.count(island)
+    return session.ranks
 
 
 def operand(thread, access, own, count, tensors, output):

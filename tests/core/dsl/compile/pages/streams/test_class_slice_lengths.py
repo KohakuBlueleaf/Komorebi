@@ -11,6 +11,7 @@ from komorebi.device.tensor import Tensor
 from komorebi.dsl.compile.records import Refused
 from komorebi.dsl.compiler import compile_class
 from komorebi.dsl.front.nodes import prune, render
+from komorebi.errors import ProgramError
 
 J = 2
 
@@ -55,3 +56,27 @@ def test_ends_of_two_parts_are_refused_by_the_form():
     assert "j : 2 * j have a length the build does not know ((2 * j) - (j) is not " in (
         message
     )
+
+
+class Parts(km.Program):
+    @km.handler
+    def h(self, x: km.Tensor, out: km.Tensor, n: int):
+        every = self.partition(out.pages)
+        some = self.partition(n)
+        whole = km.Stream(out[every], write=True)
+        for t in km.Stream(x[every]):
+            whole.push(t)
+        few = km.Stream(out[some], write=True)
+        for t in km.Stream(x[some]):
+            few.push(t)
+
+
+def test_a_part_past_the_tensor_is_refused_at_the_call():
+    x, out = tensor(), tensor()
+    program = Parts(l1=1 << 20, form="runtime", log=lambda line: None, x=x, out=out)
+    assert len(program.h.args(x, out, 4096)) == 4  # out's pages too
+    with pytest.raises(ProgramError, match=r"out\[some\]: .* 0 to 4096 .* holds 4096"):
+        program.h.args(x, out, 4097)
+    x.buffer.num_pages = 64
+    with pytest.raises(ProgramError, match=r"x\[every\]: .* 0 to 4095 .* x holds 64"):
+        program.h.args(x, out, 64)

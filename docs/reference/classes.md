@@ -495,9 +495,10 @@ it ([host](host.md#a-class-added-to-a-live-run)). The five things it needs are m
    the tables tt-metal gives a data-movement build, made without fp32 Dst or unpacking
    to Dst, so a class is added beside a loaded class with fp32 Dst (float32 tensors:
    2,000 commands exact on a Blackhole card). The loaded kernels are not rebuilt.
-5. **Its compute options** that are one a kernel (fidelity, `fp32_dest_acc_en`,
+5. **Its compute options** that are one a kernel (`fp32_dest_acc_en`,
    `dst_full_sync_en`, `math_approx_mode`, `bfp8_pack_precise`) equal the load's;
-   refused by name with both values.
+   refused by name with both values. Its products' fidelity is its own: a constant of
+   its parts' build, in the same copy as its formats.
 6. **Its per-core args** (a rectangle, a broadcast, `self.x`, `self.y`). A run's
    per-core args are set at the launch, so an added class's go in a DRAM table, one
    row per core (the reader's words, then the writer's, then compute's, padded to
