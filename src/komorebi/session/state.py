@@ -253,6 +253,8 @@ def gave_up(word, sequence, abi_headers=None):
         out["island"] = word >> 24
     if out["where"] == "putunsent":
         out["handler"] = word >> 24  # the command's handler (km_worker.hpp puts_sent)
+    if out["where"] == "programswitch" and word >> 24:
+        out["buffer"] = (word >> 24) - 1  # the one that still held pages
     if str(out["where"]).startswith("overlay"):
         out["overlay"] = word >> 16  # the overlay's number
     if out["where"] == "overlayslots":  # no free slot: the number, the kernel's slots

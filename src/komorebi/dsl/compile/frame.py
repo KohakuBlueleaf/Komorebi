@@ -94,6 +94,12 @@ class Frame:
     fill_loops: dict = field(default_factory=dict)
     # field -> the range loop its stream fill stands in
     fill_loop_of: dict = field(default_factory=dict)
+    # the statement lists of ifs (ids), and lines compute runs at the end of one
+    branches: set = field(default_factory=set)
+    branch_ends: dict = field(default_factory=dict)
+    # a product's field -> the lists of ifs its wait stands in
+    waited_under: dict = field(default_factory=dict)
+    cast_buffers: dict = field(default_factory=dict)  # a broadcast -> its buffer
     leader_condition: tuple | None = None  # the C++ of `self.rank == self.leader`, uses
     # fields last written from sums started from a row
     masked: set = field(default_factory=set)

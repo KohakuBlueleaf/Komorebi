@@ -1843,6 +1843,10 @@ for x in km.Stream(a.pages(first, TILES), block=8):
 
 Format: a float32 field is unpacked to DST (exact), a bfloat16 one through SrcB (exact).
 A field read whole in that call (`x * scale`) is refused, naming `.row()`.
+A row of n tiles read by `.row()` is walked with a stream of a rectangle n tiles wide
+(`a.tiles[r0:r1, 0:n]`, not repeated): the tile of column c takes the field's tile c. A
+field of several tiles beside any other stream is refused: the lines do not say which
+of its tiles goes with a tile of the stream.
 
 A call holds 4 DST tiles (half of the fp32 DST), so a function returns at most 4 tiles.
 Refused by name: the results pushed without a name (`out.push(decay(x, s))`), a result
@@ -3882,6 +3886,11 @@ The tests are [test_class_held_block.py](../../tests/core/dsl/compile/casts/test
 the card, every word equal to the same rows with the block cast each turn
 ([loop forms](../../experiments/language/loop_forms/README.md)).
 
+**A block two products take.** A block taken by two products or more of the same turn
+(`self.up += times(xs, ws)` and `self.gate += times(xs, vs)`, one cast of x) is held in
+the same way within the turn: waited for once, at its cast, and freed at the end of the
+cast's lines. A body takes a block once, as before.
+
 **A sum held across turns.** A reduce's sum made before a range loop and written in it
 under the leader's `if` (`out.pages(i, 1).write(whole)`, the same sum on page i each
 turn), or taken there by a body (`km.cxx(..., takes=[whole])`), is held. Each turn
@@ -3914,6 +3923,15 @@ for i in range(turns):
         acc += project(block, self.weight)
     y.pages(i * 2, 2).write(acc)
 ```
+
+**A field filled under an if.** A field filled under an if (`if self.rank < columns:`)
+and read by products under the same if is freed at the end of that if's lines, so a
+core that skips it frees nothing. A product outside the if is refused: a core that
+skipped the fill would wait for it. At the end of a handler every field it fills and
+every block it casts is compared with what frees it: under the same ifs, in the same
+loops, or the handler is refused, naming both lines ("is not filled as often as it is
+freed on every path"). A core that takes one path only would keep pages in its buffer,
+and the next program loaded on it would wait for them for good.
 
 A tile made inside a loop and written after it is refused the same way ("inside a loop
 that has ended"). Accumulating into a tile made before a range loop and writing it

@@ -50,6 +50,7 @@ def statements(frame, body):
             compute.append(Group(comment, c))
     compute += held_ends(frame, body)
     compute += held_block_ends(frame, body)
+    compute += frame.branch_ends.pop(id(body), [])
     frame.blocks.pop()
     return movement, compute
 
@@ -225,6 +226,7 @@ def branch(frame, node):
     before = set(frame.scope)
     held = unwritten(frame)
     entry = written_states(held)
+    frame.branches |= {id(node.body), id(node.orelse)}
     then_m, then_c = frame.statements(node.body)
     scope.scoped(frame, "if", node, before)
     frame.in_leader = leader
@@ -572,7 +574,30 @@ def returned(frame, node):
     ], []
 
 
+def not_of_a_function(frame, node):
+    """Refuses a call of a name of the function around the class: a handler knows the
+    names of its module and of its class."""
+    code = getattr(frame.method.function, "__code__", None)
+    heads = [getattr(node, part, None) for part in ("value", "iter", "test")]
+    for call in (n for head in heads if head is not None for n in ast.walk(head)):
+        if (
+            isinstance(call, ast.Call)
+            and isinstance(call.func, ast.Name)
+            and call.func.id in getattr(code, "co_freevars", ())
+        ):
+            name = call.func.id
+            refuse(
+                frame.where,
+                node,
+                f"{name} is a name of the function around {frame.where.cls}, and a "
+                "handler knows its module's names and its class's",
+                f"write {name} in the class's body and call self.{name}(...), or at "
+                "the module's top",
+            )
+
+
 def statement_lines(frame, node):
+    not_of_a_function(frame, node)
     if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
         return [], []  # a docstring
     if isinstance(node, ast.Pass):

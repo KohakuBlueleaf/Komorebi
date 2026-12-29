@@ -93,6 +93,23 @@ def row_written(frame, call):
     return bool(value) and value.kind == "streamed" and (value.width or 1) > 2
 
 
+def row_not_written(frame, node, field_, call):
+    """Refuses `self.f.write(g(row))` on a loop's tile, or a row of 2."""
+    first = call.args[0] if call.args else None
+    value = isinstance(first, ast.Name) and frame.scope.get(first.id)
+    if value and value.kind == "streamed":
+        width = value.width or 1
+        refuse(
+            frame.where,
+            node,
+            f"{first.id} is {'one tile' if width == 1 else f'a row of {width} tiles'}"
+            f", and a tile function's per-row value goes into self.{field_} from a "
+            "row of more than 2 tiles only",
+            "stream rows of 3 tiles or more (row=n), or use the value in the function "
+            f"that makes the row's result, `return {first.id} * s.col()`, and push it",
+        )
+
+
 def take_fed(frame, node, name, value, bound, before, after):
     """A write stream made outside the loops around a body on compute or pack:
     one block of it each time the body runs (compute counts them), reserved
@@ -452,6 +469,8 @@ def write_field(frame, node, call, field_, first=0, columns=None):
         frame, written
     ):
         return write_step_of_dst(frame, node, call, written)
+    if tile_lookup.tile_function_of(frame, written) is not None:
+        row_not_written(frame, node, field_, written)
     value = isinstance(written, ast.Name) and frame.scope.get(written.id)
     if not value or value.kind != "tile" or value.popped:
         refuse(
@@ -642,12 +661,8 @@ def write_function_of_field(frame, node, write_call, call):
     along = field_reads(frame, node, function, unit, parameters)
     buffer = f"kField{camel(field_)}"
     waited = ""
-    if field_ not in frame.waited_fields:  # once a handler
-        frame.waited_fields.add(field_)
-        wait(frame.where, frame.compiled.waits, node, "compute", WAIT_INPUT)
+    if products.field_waited(frame, node, field_):
         waited = f"km_ok = km_ok && compute.wait_front({buffer}, {buffer}Pages);\n"
-        if not field_fills.kept_field(frame, field_):
-            products.field_freed(frame, field_, buffer)
     if stored.format.dtype == "float32":
         frame.compiled.unpack_fp32.add(buffer)
     if along is None:

@@ -5,7 +5,7 @@ with the waits, blocks and puts its lines leave open."""
 import ast
 from functools import partial
 
-from komorebi.dsl.compile import handler_buffers, scope
+from komorebi.dsl.compile import balance, handler_buffers, scope
 from komorebi.dsl.compile.casts import messages
 from komorebi.dsl.compile.dst import dst_tiles
 from komorebi.dsl.compile.frame import Frame
@@ -173,6 +173,8 @@ def run(frame):
                 f"self.{spelling('leader')}:`",
             )
     page_streams.one_move(frame, movement)
+    if not frame.dynamic and frame.method.kernel is None:
+        balance.checked(frame, movement, compute + frame.closing)
     frame.compiled.movement[name] = handler_buffers.deferred_finishes(frame, movement)
     frame.compiled.compute[name] = compute + frame.closing
 

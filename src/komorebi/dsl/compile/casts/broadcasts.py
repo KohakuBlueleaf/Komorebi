@@ -323,6 +323,7 @@ def turn(frame, node, value, call):
     )
     buffer.block = pages
     broadcast.buffer, broadcast.loop = buffer, loops[0]
+    frame.cast_buffers[name] = buffer.name
     loops[0]["casts"].append(name)
     frame.compiled.turned.add(len(frame.compiled.broadcasts))
     frame.compiled.broadcasts.append(
@@ -404,6 +405,7 @@ def broadcast_branch(frame, node):
         )
         buffer.block = count
         broadcast.buffer = buffer
+        frame.cast_buffers[name] = buffer.name
         frame.compiled.broadcasts.append(
             (
                 broadcast.pattern,
@@ -492,8 +494,10 @@ def broadcast_branch(frame, node):
         parts=tuple(slot_part(part) for part in parts),
         made_at=(len(frame.loops), node.lineno),
     )
-    frame.scope[value].held = taken_by_field_products(frame, value) or taken_in_a_loop(
-        frame, node, value
+    frame.scope[value].held = (
+        taken_by_field_products(frame, value)
+        or taken_in_a_loop(frame, node, value)
+        or taken_again(frame, node, value)
     )
     frame.scope[value].sides = tuple(  # each part's rectangle (rows, columns)
         part["pages"].sides or ("1", part["pages"].count) for part in parts
@@ -821,7 +825,10 @@ def end_outside_loop(frame, name):
     (`closing`) after the block's last use: the finish pushes the padding only once
     compute popped the block, and the pop waits for it."""
     movement_end, compute_end = broadcast_end(frame, name, "1", set())
-    frame.closing += compute_end
+    if frame.blocks[-1] in frame.branches:  # cast under an if: ended there too
+        frame.branch_ends.setdefault(frame.blocks[-1], []).extend(compute_end)
+    else:
+        frame.closing += compute_end
     return movement_end
 
 
@@ -910,6 +917,30 @@ def taken_by_field_products(frame, name):
         ):
             return True
     return False
+
+
+def taken_again(frame, cast, name):
+    """Whether two products or more take block `name` between its cast at `cast` and
+    the next one in the cast's lines: it is then waited for at its cast and freed at
+    the end of the cast's lines, and each reads it in place."""
+    lists = (
+        body
+        for node in ast.walk(frame.definition)
+        for body in (getattr(node, "body", None), getattr(node, "orelse", None))
+        if id(body) == frame.blocks[-1]
+    )
+    takes, below = 0, False
+    for line in next(lists):
+        if not below:
+            below = any(n is cast for n in ast.walk(line))
+            continue
+        names = [n for n in ast.walk(line) if isinstance(n, ast.Name) and n.id == name]
+        if any(isinstance(n.ctx, ast.Store) for n in names):  # cast anew
+            break
+        for part in ast.walk(line):
+            if isinstance(part, ast.AugAssign):
+                takes += any(n in names for n in ast.walk(part.value))
+    return takes > 1
 
 
 def taken_in_a_loop(frame, cast, name):

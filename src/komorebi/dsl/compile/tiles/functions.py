@@ -5,6 +5,7 @@ traced call's operands stand."""
 import ast
 import inspect
 import linecache
+import math
 from pathlib import Path
 
 from komorebi.dsl.compile import layout, scope, tile_lookup
@@ -86,6 +87,32 @@ def fields_by_row(frame, node, function, unit, given):
                 f"write `{parameter}.row()` or `{parameter}.col()` in "
                 f"{function.name}, or call it on a row of a stream of rows",
             )
+
+
+def field_tile(frame, node, unit, field, parameter=None):
+    """The C++ index of a field's tile for a call on a stream's tiles: 0 for a field
+    of one tile; of a row of n read by `.row()`, the tile of the rectangle's column,
+    the stream a rectangle n tiles wide. Else refused: the lines do not say which."""
+    shape = frame.compiled.fields[field].shape[:-2]
+    tiles, state = math.prod(shape), frame.loop_states[-1]
+    if tiles == 1:
+        return "0"
+    by_row = parameter is None or parameter in {
+        unit.operands[dst] for dst in unit.row_operands
+    }
+    if by_row and shape[-1] == tiles == state["columns"]:
+        number = frame.stream_loops[-1]
+        at = f"km_block{number} * {state['buffer']}Block + km_tile{number}"
+        return f"({at}@) % {tiles}"  # @: the slot of a batched call, if any
+    refuse(
+        frame.where,
+        node,
+        f"self.{field} is {' x '.join(map(str, shape))} tiles, and the lines do not "
+        "say which of them goes with a tile of the stream",
+        f"stream a rectangle as wide as the field, t.{spelling('tiles')}[r0:r1, "
+        f"0:{tiles}], where self.{field}'s tile c goes with column c (one row of "
+        f"tiles, read by `.row()`), or declare self.{field} as one tile",
+    )
 
 
 def held_field(frame, node, field):
@@ -775,9 +802,11 @@ def tile_call(frame, node, call, name, pushed=False):
             + ("a matrix product (`@`)" if unit.products else "several results"),
             f"step {name} with a function of the vector unit and one result",
         )
+    walked = {}  # each field's tile for the loop's tile
     if width == 1 and fields:  # each field's parameter
         given = {f: names[i] for i, (_, f) in enumerate(operands) if f is not None}
         fields_by_row(frame, node, function, unit, given)
+        walked = {f: field_tile(frame, node, unit, f, given[f]) for f in fields}
     if unit.row_operands or unit.col_operands:  # unpacked broadcast (unary_bcast)
         frame.compiled.includes.add("bcast")
     if state["function"] not in (None, cxx):
@@ -864,7 +893,11 @@ def tile_call(frame, node, call, name, pushed=False):
     slots = DST_HALF // count if width == 1 and scanned is None else 1
     held = []  # the DST tiles of fields kept for the stream: a pushed call's alone
     if pushed and width == 1 and scanned is None and not products:
-        held = held_fields(unit, operands, parameters)
+        held = [  # one tile of a field, the same each call
+            dst
+            for dst in held_fields(unit, operands, parameters)
+            if walked[operands[parameters.index(unit.operands[dst])][1]] == "0"
+        ]
     if held:  # one call an acquire: its fields in the same DST tiles each call
         slots = 1
         frame.compiled.held_calls[(frame.method.name, node.lineno)] = len(held)
@@ -911,6 +944,7 @@ def tile_call(frame, node, call, name, pushed=False):
                         f"{count} * {slot} + {dst}",
                         copied,
                         "COL" if dst in unit.col_operands else "ROW",
+                        walked.get(field),
                     )
                 ]
                 continue
@@ -953,7 +987,8 @@ def tile_call(frame, node, call, name, pushed=False):
             item, field = operands[parameters.index(operand)]
             if dst in unit.row_operands or dst in unit.col_operands:
                 along = "COL" if dst in unit.col_operands else "ROW"
-                lines += row_broadcast(item, field, None, dst, copied, along)
+                tile = walked.get(field)
+                lines += row_broadcast(item, field, None, dst, copied, along, tile)
                 continue
             if item is scanned and item is not None:
                 lines += dst_tiles.scan_operand(
@@ -1622,13 +1657,14 @@ def held_fields(unit, operands, parameters):
     ]
 
 
-def row_broadcast(item, field, slot, dst, copied, along="ROW"):
+def row_broadcast(item, field, slot, dst, copied, along="ROW", walked=None):
     """The unpack of a per-column operand into DST tile `dst`: row 0 of its tile (a
     field's, or the loop tile of `item`) copied to every row (a per-row operand,
     `along` "COL": column 0 to every column), then the copy's setup again for the
-    call's next tiles."""
+    call's next tiles. `walked`: the field's tile (field_tile), 0 when not given."""
     if field is not None:
-        cb, tile = f"kField{camel(field)}", "0"
+        cb = f"kField{camel(field)}"
+        tile = (walked or "0").replace("@", "" if slot is None else f" + {slot}")
         formats = cb
     else:  # the block's half; the formats of half A (the pair's one format)
         cb, formats = item.cxx, f"{item.buffer.name}.mover_a"

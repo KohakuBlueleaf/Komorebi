@@ -442,7 +442,9 @@ def read_loop(frame, node, call, streams=None):
             "after": [],
             "block": reads[0]["block"],
             "first": reads[0]["half"],
+            "buffer": reads[0]["buffer"].name,
             "count": reads[0]["pages"].count,  # the loop's tiles, as written
+            "columns": columns_of(reads),
             "tensors": {r["buffer"].name: r["pages"].tensor for r in reads},
             "letters": [r["letters"] for r in reads],  # None: a pattern word
             "repeat": reads[0]["repeat"],
@@ -871,6 +873,17 @@ READ_PATTERN = "AAAB"
 
 
 WRITE_PATTERN = "B"
+
+
+def columns_of(reads):
+    """The tiles a row of the rectangles of tiles a loop's streams walk once, where all
+    have as many and the build knows it; else None."""
+    sides = {
+        read["pages"].sides[1] if read["pages"].tiles and read["repeat"] == "1" else ""
+        for read in reads
+    }
+    side = sides.pop()
+    return side if not sides and isinstance(side, int) else None
 
 
 def held_most(pages):

@@ -88,6 +88,19 @@ def test_core_state_and_gave_up_words():
     assert device_state.gave_up(0, 0) is None
 
 
+@pytest.mark.parametrize("top, buffer", [(0, None), (1, 0), (9, 8), (64, 63)])
+def test_a_load_that_waited_for_a_buffer_names_it(top, buffer):
+    word = CONSTANTS["kGaveStop"] | CONSTANTS["kWhereProgramSwitch"] << 8
+    gave = device_state.gave_up(word | (2 | top << 8) << 16, 7)
+    assert (gave["where"], gave["slot"], gave.get("buffer")) == (
+        "programswitch",
+        2,
+        buffer,
+    )
+    said = f"buffer {buffer} of the program before it was not freed as often"
+    assert (said in describe_core({"core": 1, "reader": gave})) == (buffer is not None)
+
+
 def test_not_reported_names_the_ranks_that_did_not_report():
     rows = state_rows(8)
     for core in (2, 3, 5):

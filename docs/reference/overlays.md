@@ -347,7 +347,8 @@ command returns after that command, 37 µs after the command was sent).
 
 A load to the program a core already holds sets its buffers up again (empty) and checks
 the host's layout against the live one: the session's start-up loads do this, and a
-mismatch gives up with where 39 (`ProgramSwitch`). A data command for a program whose
+mismatch gives up with where 39 (`ProgramSwitch`). So does a load on a core where a
+buffer of either program still holds pages; the give-up names the first such buffer. A data command for a program whose
 load did not run on a core gives up on compute with where 42 (`ProgramStart`).
 
 What it costs, cycles from the reader taking the load to its completion (medians,

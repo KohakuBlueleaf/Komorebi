@@ -528,6 +528,11 @@ def _core_parts(core):
             parts.append(f"{kernel} gave up ({gave['code']}) in {gave['where']}{at}")
             if gave["where"] == "overlayslots":
                 parts[-1] += _no_free_slot(gave)
+            if gave["where"] == "programswitch" and gave.get("buffer") is not None:
+                parts[-1] += (
+                    f": buffer {gave['buffer']} of the program before it was not "
+                    "freed as often as filled"
+                )
             if gave["where"] == "putunsent" and gave.get("handler") == 0:
                 parts[-1] += (
                     ": an earlier command left a put batch unsent (no km::put_wait), "

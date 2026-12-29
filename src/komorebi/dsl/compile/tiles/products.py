@@ -450,11 +450,8 @@ def field_field_product(
     h, w = f"kField{camel(field_)}", f"kField{camel(right)}"
     wait(frame.where, frame.compiled.waits, node, "compute", WAIT_INPUT)
     waited = ""
-    if right not in frame.waited_fields:  # once a handler
-        frame.waited_fields.add(right)
+    if field_waited(frame, node, right, told=False):
         waited = f"km_ok = km_ok && compute.wait_front({w}, {w}Pages);\n"
-        if not field_fills.kept_field(frame, right):
-            field_freed(frame, right, w)
     calls = "\n".join(
         f"    matmul_block({h}, {w}, {t}, {t * pitch + first}, {value.dst}, 0, "
         f"{width}, 1, {k});"
@@ -511,12 +508,8 @@ def from_window(frame, node, name, field_, first, count):
         "tile", name, dst=0, width=count, made_at=(len(frame.loops), node.lineno)
     )
     buffer, waited = f"kField{camel(field_)}", ""
-    if field_ not in frame.waited_fields:  # once a handler
-        frame.waited_fields.add(field_)
-        wait(frame.where, frame.compiled.waits, node, "compute", WAIT_INPUT)
+    if field_waited(frame, node, field_):
         waited = f"km_ok = km_ok && compute.wait_front({buffer}, {buffer}Pages);\n"
-        if not field_fills.kept_field(frame, field_):
-            field_freed(frame, field_, buffer)
     copies = "".join(
         f"    copy_tile({buffer}, {first + t}, {t});\n" for t in range(count)
     )
@@ -534,10 +527,14 @@ def from_window(frame, node, name, field_, first, count):
 
 def field_freed(frame, field, buffer):
     """A product's field freed once it is read: at the handler's end, or for a
-    field filled each turn at the end of that turn, so the next fill finds room."""
+    field filled each turn at the end of that turn, so the next fill finds room; one
+    filled under an if, at the end of that if's lines."""
     pop = f"cb_pop_front({buffer}, {buffer}Pages);"
-    loop = fill_turn_loop(frame, field)
-    if loop is None:
+    loop, stands = fill_turn_loop(frame, field), (frame.filled.get(field) or (0, 0))[1]
+    if stands in frame.branches:  # filled under an if: freed where it is filled
+        freed = f"// self.{field}, filled in these lines, freed at their end\n{pop}"
+        frame.branch_ends.setdefault(stands, []).append(Line(freed))
+    elif loop is None:
         frame.closing.append(Line(pop))
     else:
         freed = f"// self.{field}, this turn's fill, freed for the next\n{pop}"
@@ -615,13 +612,8 @@ def field_left_product(frame, node, value, function, field_, item):
     waited = f"km_ok = km_ok && compute.wait_front({buffer}, {buffer}Pages);\n"
     if not filled:
         wait(frame.where, frame.compiled.waits, node, "compute", WAIT_INPUT)
-    elif field_ in frame.waited_fields:
+    elif not field_waited(frame, node, field_):  # else freed once it is read
         waited = ""
-    else:  # once a handler, freed at its end unless another handler fills it
-        frame.waited_fields.add(field_)
-        wait(frame.where, frame.compiled.waits, node, "compute", WAIT_INPUT)
-        if not field_fills.kept_field(frame, field_):
-            field_freed(frame, field_, buffer)
     state["function"], state["step"] = "product", width
     state["inits"].append(
         Line(
@@ -651,6 +643,32 @@ def field_left_product(frame, node, value, function, field_, item):
         f"{width}, 1, {k});"
     )
     return [], [Line(text)]
+
+
+def field_waited(frame, node, field_, told=True):
+    """Whether this product is to wait for its field: the first of the handler (which
+    also says where the field is freed), and one after an if whose lines alone
+    waited. `told`: the wait is not among the handler's waits yet."""
+    here = {block for block in frame.blocks if block in frame.branches}
+    filled, stands = frame.filled.get(field_) or (None, None)
+    if stands in frame.branches and stands not in here:
+        refuse(
+            frame.where,
+            node,
+            f"self.{field_} is filled under an if (line {filled.lineno}) and taken "
+            "outside it: a core that skips the if waits here for pages no one brings",
+            "take it under the same if, or fill it before the if",
+        )
+    first = field_ not in frame.waited_fields
+    if not first and frame.waited_under[field_] <= here:
+        return False
+    frame.waited_fields.add(field_)
+    frame.waited_under[field_] = here
+    if told:
+        wait(frame.where, frame.compiled.waits, node, "compute", WAIT_INPUT)
+    if first and not field_fills.kept_field(frame, field_):
+        field_freed(frame, field_, f"kField{camel(field_)}")
+    return True
 
 
 def filled_field(frame, node, field_, side="left"):
@@ -842,7 +860,7 @@ def field_product(frame, node, field_, call):
         and all(item and in_this_loop(frame, item) for item in items)
     ):
         return stream_field_product(frame, node, field_, function, *items)
-    blocks, casts = [], []
+    blocks, casts, taken = [], [], []  # taken: those this product waits for, frees
     for arg in call.args:
         item = isinstance(arg, ast.Name) and frame.scope.get(arg.id)
         if not item or item.kind != "arrived":
@@ -854,7 +872,10 @@ def field_product(frame, node, field_, call):
                 "write `if b.sender(): v = b.cast(t.tiles[...].read())`, `else: "
                 "v = b.arrive()` for each operand",
             )
-        broadcasts.arrived_loops(frame, node, arg.id, item)
+        held = getattr(item, "held", False)  # waited at its cast, freed after
+        if not held:
+            broadcasts.arrived_once(frame, node, arg.id, item)
+            taken.append(item.buffer.name)
         blocks.append(item.buffer)
         casts.append(item.tensor)
     if len(blocks) != 2 or call.keywords:
@@ -899,6 +920,11 @@ def field_product(frame, node, field_, call):
     )  # a subblock: height x width tiles of DST
     buffer = f"kField{camel(field_)}"
     row, column, k = (f"km_{n}{node.lineno}" for n in ("sub_row", "sub_column", "k"))
+    received = " &&\n    ".join(
+        f"km::broadcast_receive(compute, {name}, {name}Pages)" for name in taken
+    )
+    received = received and f"km_ok = km_ok && {received};\n"
+    done = "".join(f"    km::broadcast_done({name}, {name}Pages);\n" for name in taken)
     field_fills.producer(frame, node, field_, "product")
     sums = sums_count(frame, field_)
     frame.compiled.includes |= {"matmul", "pack"}
@@ -941,9 +967,7 @@ def field_product(frame, node, field_, call):
         + "\n            }"
     )
     text = (
-        "km_ok = km_ok && km::broadcast_receive(compute, "
-        f"{a.name}, {a.name}Pages) &&\n"
-        f"    km::broadcast_receive(compute, {b.name}, {b.name}Pages);\n"
+        f"{received}"
         f"{sums_reserve(sums, room, buffer)}"
         "if (km_ok) {\n"
         f"{init}"
@@ -969,8 +993,7 @@ def field_product(frame, node, field_, call):
         "        pack_reconfig_l1_acc(0);\n"
         "    }\n"
         f"    {sums}++;\n"
-        f"    km::broadcast_done({a.name}, {a.name}Pages);\n"
-        f"    km::broadcast_done({b.name}, {b.name}Pages);\n"
+        f"{done}"
         "}"
     )
     return [], [Line(text, {"km_ok"})]
@@ -1221,8 +1244,11 @@ def product(frame, node, value, call):
             node,
             f"acc += f(...) adds a product, and the tile function {function.name} "
             f"({where}) is neither `return a @ b` nor `return b @ a`",
-            f"write {function.name} as `return a @ b`, a the stream's block, b a "
-            "field (or `return b @ a`, the field on the left)",
+            f"for a product write {function.name} as `return a @ b`, a the stream's "
+            "block, b a field (or `return b @ a`, the field on the left); for a sum "
+            "of what a function makes of each tile, step it: "
+            f"{ast.unparse(node.target)} = f(tile, {ast.unparse(node.target)}) with "
+            f"`def f(tile, s): return s + ...`, {function.name}'s arithmetic in it",
         )
     no_expressions(frame, node, call)
     held = len(call.args) == 2 and page_streams.held_row(frame, call.args[0])
@@ -1315,6 +1341,17 @@ def product(frame, node, value, call):
             f"write self.{field_}.fill(km.{spelling('stream')}(...)) before, or in "
             "a handler of its own",
         )
+    if state["function"] == "product" and field_ not in frame.waited_fields:
+        refuse(
+            frame.where,
+            node,
+            "this loop adds a product with another field already, and a loop over a "
+            "stream waits for one field for its products into DST sums: nothing "
+            f"would wait for self.{field_}",
+            f"add this product in a loop of its own over the stream, after "
+            f"{ast.unparse(node.target)} = km.{spelling('tile')}."
+            f"{spelling('zeros')}(...)",
+        )
     filled_in = frame.fill_loops.get(field_, (0, 0))
     if filled_in[0] > 0 and fill_turn_loop(frame, field_) is None:
         refuse(
@@ -1348,15 +1385,11 @@ def product(frame, node, value, call):
     if state["function"] is None:
         state["function"] = "product"
         waited = ""
-        if field_ not in frame.waited_fields:  # once a handler
-            frame.waited_fields.add(field_)
-            wait(frame.where, frame.compiled.waits, node, "compute", WAIT_INPUT)
+        if field_waited(frame, node, field_):
             waited = (
                 f"if (!compute.wait_front({buffer}, {buffer}Pages)) {{\n"
                 "    return;\n}\n"
             )
-            if not field_fills.kept_field(frame, field_):
-                field_freed(frame, field_, buffer)
         state["inits"].append(
             Line(
                 f"{waited}"
@@ -1677,15 +1710,11 @@ def turned_product(frame, node, value, function, item, field_, columns):
     if state["function"] is None:
         state["function"] = "product"
         waited = ""
-        if field_ not in frame.waited_fields:  # once a handler
-            frame.waited_fields.add(field_)
-            wait(frame.where, frame.compiled.waits, node, "compute", WAIT_INPUT)
+        if field_waited(frame, node, field_):
             waited = (
                 f"if (!compute.wait_front({buffer}, {buffer}Pages)) {{\n"
                 "    return;\n}\n"
             )
-            if not field_fills.kept_field(frame, field_):
-                field_freed(frame, field_, buffer)
         state["inits"].append(
             Line(
                 f"{waited}"

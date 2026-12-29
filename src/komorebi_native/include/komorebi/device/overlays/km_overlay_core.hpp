@@ -348,6 +348,23 @@ namespace km {
         return true;
     }
 
+    // The first buffer of `mask` that holds pages, or was freed more often than filled;
+    // kCoreBuffers: none.
+    inline uint32_t uneven_buffer(const Buffers& mask) {
+        for (uint32_t cb = 0; cb < kCoreBuffers; cb++) {
+            if (
+                mask.has(cb) &&
+                (
+                    (*get_cb_tiles_received_ptr(cb) ^ *get_cb_tiles_acked_ptr(cb)) &
+                    0xFFFFu
+                ) != 0
+            ) {
+                return cb;
+            }
+        }
+        return kCoreBuffers;
+    }
+
     // A load of a program (KM_HANDLER_LOAD) on the reader, all five cores parked: every
     // buffer of either program empty, counters zeroed, its own set-up, the table, go.
     template <typename Kernel>
@@ -412,6 +429,7 @@ namespace km {
         );
         const uint32_t removed = record[kRecordField] >> 8;
         const bool anew = removed > *removals;
+        uint32_t buffer = 0;
         if (
             code == kGaveNone && !anew && line[kSwitchHolding] == field &&
             !program_layout_live(program_buffers(control), mask)
@@ -422,28 +440,21 @@ namespace km {
             code = reader.poll_at(
                 kWhereProgramSwitch,
                 [&] {
-                    for (uint32_t cb = 0; cb < kCoreBuffers; cb++) {
-                        if (
-                            both.has(cb) &&
-                            (
-                                (
-                                    *get_cb_tiles_received_ptr(cb) ^
-                                    *get_cb_tiles_acked_ptr(cb)
-                                ) &
-                                0xFFFFu
-                            ) != 0
-                        ) {
-                            return false;
-                        }
-                    }
-                    return true;
+                    return uneven_buffer(both) == kCoreBuffers;
                 },
                 limit
             );
+            if (code != kGaveNone) {  // named in the word's top byte, 0: none
+                buffer = (uneven_buffer(both) + 1) % (kCoreBuffers + 1);
+            }
         }
         if (code != kGaveNone) {
             reader.gave_up(
-                kStReader, code, kWhereProgramSwitch, slot(command), command.sequence
+                kStReader,
+                code,
+                kWhereProgramSwitch,
+                slot(command) | buffer << 8,
+                command.sequence
             );
             return false;
         }
