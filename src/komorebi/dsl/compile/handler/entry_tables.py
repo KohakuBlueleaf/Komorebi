@@ -80,6 +80,7 @@ def entries_loop(frame, node):
     for word in cls.words:  # generated: read by text_uses in ranges' C++
         frame.scope[f"km_{name}_{word}"] = Value("int", f"km_{name}_{word}")
     loop = {"name": index, "first": low, "end": high, "casts": []}
+    loop["depth"] = len(frame.blocks)
     frame.loops.append(loop)
     before = set(frame.scope)
     body_m, body_c = frame.statements(node.body)

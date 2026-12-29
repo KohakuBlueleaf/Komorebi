@@ -7,7 +7,7 @@ from broadcast_product_fixture import project, tensors
 import komorebi as km
 from komorebi.dsl.compile.records import Refused
 from komorebi.dsl.compiler import compile_class
-from komorebi.dsl.program import compute_source
+from komorebi.dsl.program import compute_source, movement_source
 
 STEP, HIGH, WIDE = 2, 2, 3
 
@@ -35,6 +35,24 @@ class Twice(km.Program):
             self.gate += project(xs, ws)
         y.tiles[0:HIGH, 0:WIDE].write(self.up)
         y.tiles[0:HIGH, WIDE : 2 * WIDE].write(self.gate)
+
+
+class SomeTurns(km.Program):
+    """A block cast in the turns an if picks."""
+
+    @km.handler
+    def run(self, x: km.Tensor, w: km.Tensor, wt: km.Tensor, y: km.Tensor, n: int):
+        down = km.Broadcast(self, along="column", window=2)
+        for i in range(n):
+            acc = km.tile.zeros(km.fp32, 2)
+            if i > 0:
+                if down.sender():
+                    ws = down.cast(w.tiles[i : i + 1, 0:2].read())
+                else:
+                    ws = down.arrive()
+                for xb in km.Stream(x.tiles[self.rank : self.rank + 1, 0:1], block=1):
+                    acc += project(xb, ws)
+            y.tiles[self.rank : self.rank + 1, 0:2].write(acc)
 
 
 class Skipped(km.Program):
@@ -73,3 +91,14 @@ def test_a_block_some_turns_skip_is_refused():
     with pytest.raises(Refused, match=said) as error:
         compile_class(Skipped, {}, tensors())
     assert "under `line" in str(error.value) and "if i < self.rank:" in str(error.value)
+
+
+def test_a_cast_under_an_if_of_its_loop_counts_the_blocks_it_cast():
+    """Compute ends on the mover's count: the loop's own would wait for good."""
+    built = compile_class(SomeTurns, {}, tensors())
+    movement, compute = movement_source(built), compute_source(built)
+    assert "down.reserve(km_blocks_down)" in movement
+    assert "!down.cast(km_blocks_down)" in movement
+    under = compute[compute.index("if (i > 0) {") :]
+    assert under.index("km_blocks_down++") < under.index("tile_regs_commit")
+    assert "kBroadcast0Window, km_blocks_down);" in compute

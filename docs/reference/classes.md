@@ -634,7 +634,7 @@ class loaded and called four times by a thread's `kmx_load` and commands (the lo
 | `b = km.Broadcast(self, along="row", window=2, turns=plan)` and `v = b.turn(t, self.made, self.rows)` | the line's cores cast in turn, block k by rank k mod the ranks, each making its next block in the field `made` while the others cast (`rows`: the tensor's tiles it takes rows from, left out when every tile is whole); `plan` a word, the L1 address of each core's list of reads and copies ([casts in turns](broadcast.md#casts-in-turns)) | the block received, as `b.arrive()` |
 | `km.Broadcast(self, ..., unread=word)` | when the word is not 0, each core's mover takes each block's slot and pushes it as it is (no read, cast or arrival), padding to the window at the end | the blocks taken as cast ones |
 | `if b.sender():` `v = b.cast(t.pages(first, n).read())` `else:` `v = b.arrive()` | the sender's reserve, read and cast, the others' arrival, block by block of the loop around it; the last block's finish | |
-| the same inside more than one loop, or a loop not from 0 | the blocks counted over every loop around the cast (`km_blocks_b`, on the mover and compute), the finish after the outermost loop by the count | the padding by the count |
+| the same inside more than one loop, a loop not from 0, or an if of its loop | the blocks counted over every loop around the cast (`km_blocks_b`, on the mover and compute), the finish after the outermost loop by the count | the padding by the count |
 | the same outside every loop | one block (block 0), its finish at the cast (at the handler's end when a stream, a page write or a fill on its mover follows a product's block) | the padding (the window's other pages) after the block's last use, at the end of compute's handler |
 | `v = b.cast(k.tiles[k0:k1, 0:D].T, w.tiles[k0:k1, 0:E])` | several parts into one block, in order, each at its most's place (Several ranges into one block) | |
 | `for tile in v:` | | the block received, each page of it, then freed; the padding after the last |
@@ -712,7 +712,7 @@ class's broadcasts and their lines. Make it a class of its own.
 
 A cast inside one loop from 0 numbers its blocks by the loop's name and finishes after
 that loop, as before. Inside more than one loop (a job loop around a chunk loop whose
-count is the job's), or in a loop not from 0, the blocks are counted over every loop
+count is the job's), in a loop not from 0, or under an if of its loop, the blocks are counted over every loop
 around it: a word `km_blocks_b` on the broadcast's mover and on compute, from 0 at the
 handler's top, the block's number at each cast or arrival and one more after it; the
 finish and compute's padding (`km::broadcast_end`) come after the outermost loop, by

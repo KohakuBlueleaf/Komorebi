@@ -512,6 +512,7 @@ def range_loop(frame, node, call):
     frame.scope[name] = Value("int", name)
     loop = {"name": name, "first": first, "end": end, "casts": []}
     loop["body"] = node.body  # a running total's line stands in it (carries)
+    loop["depth"] = len(frame.blocks)  # its body's place in frame.blocks
     frame.loops.append(loop)
     before = set(frame.scope)
     if first.isdigit() and end.isdigit() and int(first) < int(end):

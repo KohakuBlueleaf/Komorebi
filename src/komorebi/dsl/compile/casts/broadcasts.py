@@ -787,12 +787,15 @@ def class_mover(frame, node, mover, along):
 
 
 def counted_cast(frame, node, name, broadcast):
-    """A cast inside more than one loop, or a loop not from 0: its blocks counted
-    over every loop around it by a word of its mover and of compute, the finish
-    after the outermost loop with the count (None: one loop from 0 counts them)."""
-    if not frame.loops or len(frame.loops) == 1 and frame.loops[0]["first"] == "0":
+    """A cast inside more than one loop, a loop not from 0, or an if of its loop: its
+    blocks counted over every loop around it by a word of its mover and of compute, the
+    finish after the outermost loop with the count (None: the one loop counts them)."""
+    if not frame.loops:
         return None
     outer = frame.loops[0]
+    skips = not frame.branches.isdisjoint(frame.blocks[outer["depth"] + 1 :])
+    if len(frame.loops) == 1 and outer["first"] == "0" and not skips:
+        return None
     if broadcast.loop is not None and broadcast.loop is not outer:
         refuse(
             frame.where,
