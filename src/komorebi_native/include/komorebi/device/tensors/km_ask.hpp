@@ -3125,9 +3125,8 @@ namespace km {
         );
     }
 
-    // The leader's release of a whole island: `marker` into every other core's go word,
-    // a multicast a rectangle of `layout` (KM_ISLAND_GO), each acknowledged before the
-    // next (hazards.md).
+    // Releases a whole island: `marker` into every other core's go word, a multicast a
+    // rectangle of `layout` (KM_ISLAND_GO), each acknowledged before the next.
     template <typename Kernel>
     __attribute__((noinline)) bool team_cast(
         const Kernel& core,
