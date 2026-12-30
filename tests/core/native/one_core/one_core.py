@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[4]
 NATIVE = ROOT / "src" / "komorebi_native"
 
 # `shared` is what all CPUs see beside L1; CPU 0 to 2 compute, 3 reader, 4 writer.
@@ -210,9 +210,9 @@ NAMES = ("UNPACK", "MATH", "PACK", "reader", "writer")
 ROLES = ("COMPILE_FOR_BRISC", "COMPILE_FOR_NCRISC")  # the movers' CPUs
 
 
-def built(folder, overlay, main, cpus, defines=()):
-    """[the program `main`, a library a CPU of the first `cpus`]: a run's kernels, with
-    `overlay` (C++) in the place of the overlays' header."""
+def stood_in(folder):
+    """`folder` with the stand-in for tt-metal's headers and a copy of Komorebi's, which
+    it returns with the compiler."""
     compiler = shutil.which("g++") or shutil.which("clang++")
     if compiler is None:
         pytest.skip("no C++ compiler")
@@ -230,6 +230,26 @@ def built(folder, overlay, main, cpus, defines=()):
     (folder / "metal.h").write_text(METAL)
     include = folder / "include" / "komorebi"
     shutil.copytree(NATIVE / "include" / "komorebi", include)
+    return compiler, include
+
+
+def mover(folder, source, *defines):
+    """[the program `source`]: C++ with main(), built as mover A's code with Komorebi's
+    device headers; it sets `shared` itself."""
+    compiler, _ = stood_in(folder)
+    (folder / "main.cpp").write_text(source)
+    flags = ["-std=c++17", "-O1", "-w", "-fpermissive", "-pthread", "-DCPU=3"]
+    flags += ["-DCOMPILE_FOR_BRISC", *(f"-D{define}" for define in defines)]
+    flags += [f"-I{folder}", f"-I{folder / 'include'}"]
+    program = folder / "mover"
+    subprocess.run([compiler, *flags, folder / "main.cpp", "-o", program], check=True)
+    return [program]
+
+
+def built(folder, overlay, main, cpus, defines=()):
+    """[the program `main`, a library a CPU of the first `cpus`]: a run's kernels, with
+    `overlay` (C++) in the place of the overlays' header."""
+    compiler, include = stood_in(folder)
     (include / "device" / "overlays" / "km_overlay.hpp").write_text(overlay)
     (folder / "main.cpp").write_text(main)
     flags = [compiler, "-std=c++17", "-O1", "-w", "-fpermissive", "-pthread"]

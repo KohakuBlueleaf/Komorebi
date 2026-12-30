@@ -32,4 +32,17 @@ namespace km {
 #endif
     }
 
+    // The place of the lowest set bit of `x`, which is not 0.
+    constexpr uint32_t lowest_bit(uint32_t x) {
+#if defined(ARCH_WORMHOLE)
+        uint32_t place = 0;
+        for (; (x & 1u) == 0; x >>= 1) {
+            place++;
+        }
+        return place;
+#else
+        return static_cast<uint32_t>(__builtin_ctz(x));
+#endif
+    }
+
 }  // namespace km

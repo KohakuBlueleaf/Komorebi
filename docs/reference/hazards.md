@@ -486,7 +486,7 @@ kernels clear the buffers they know; with those of the program before among them
 count of before the switch was taken for pages left, and the core stopped, math and pack
 waiting for unpack for good, which only a reset of the card ended. Unpack now tells them
 too when it ends. The test is
-[test_give_up_after_switch.py](../../tests/core/native/test_give_up_after_switch.py):
+[test_give_up_after_switch.py](../../tests/core/native/one_core/test_give_up_after_switch.py):
 the runtime's compute kernel, its three CPUs as threads.
 
 Another way to the same stop was a command that was only slow, with the next one queued.
@@ -495,7 +495,7 @@ buffer; compute, busy until then, found pages at its next wait and took them for
 The clear then counted more pages taken than sent. A consumer's wait now looks at the
 abort word after it has found its pages: the next command's can be there only once that
 word is set. The test is
-[test_give_up_whole_core.py](../../tests/core/native/test_give_up_whole_core.py): all five
+[test_give_up_whole_core.py](../../tests/core/native/one_core/test_give_up_whole_core.py): all five
 kernels of a core as threads, each way to be stuck, and the values of the commands after.
 
 Described in [Host API, a group switches program](host.md#a-group-switches-program) and

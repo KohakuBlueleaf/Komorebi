@@ -14,6 +14,7 @@
 #else
 #include "api/dataflow/dataflow_api.h"
 #endif
+#include "km_bits.hpp"
 #include "km_command.hpp"
 #include "km_island.hpp"
 
@@ -974,10 +975,9 @@ namespace km {
     ) {
         if (produces != 0) {
             volatile tt_l1_ptr uint16_t* table = ends(control, producer, index);
-            for (uint32_t cb = 0; cb < kClearBuffers; cb++) {
-                if ((produces >> cb) & 1) {
-                    table[cb] = static_cast<uint16_t>(count(cb));
-                }
+            for (uint32_t rest = produces; rest != 0; rest &= rest - 1) {
+                const uint32_t cb = lowest_bit(rest);
+                table[cb] = static_cast<uint16_t>(count(cb));
             }
         }
         volatile tt_l1_ptr uint32_t* live = l1(control + KM_CONTROL_LIVE);
