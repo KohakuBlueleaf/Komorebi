@@ -71,8 +71,12 @@ namespace km {
                         return false;
                     }
                     invalidate_l1_cache();
-                    if (!newer(sequence, got[kDoneAll])) {
-                        *mine = got[kDoneAll];
+                    const uint32_t said = got[kDoneAll];
+                    // of this slot: the answer to a wait that ended without it lands
+                    // here too, last perhaps, and says nothing of `sequence`
+                    const bool ours = (said - sequence) % arguments.depth == 0;
+                    if (ours && !newer(sequence, said)) {
+                        *mine = said;
                         return true;
                     }
                 }

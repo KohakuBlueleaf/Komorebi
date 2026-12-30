@@ -109,7 +109,10 @@ inline bool cb_pages_reservable_at_back(uint32_t cb, uint32_t pages) {
 inline uint32_t get_write_ptr(uint32_t cb) { return interfaces[cb].fifo_wr_ptr; }
 inline uint32_t get_read_ptr(uint32_t cb) { return interfaces[cb].fifo_rd_ptr; }
 inline volatile uint32_t* at(uint64_t address) { return (volatile uint32_t*)address; }
-inline uint64_t get_noc_addr(uint32_t, uint32_t, uint32_t address) { return address; }
+constexpr uint64_t kApart = 0x200000;  // from one core's memory to the next, by its y
+inline uint64_t get_noc_addr(uint32_t, uint32_t y, uint32_t address) {
+    return address + y * kApart;
+}
 template <bool> uint64_t get_noc_addr_from_bank_id(uint32_t, uint32_t address) {
     return address;
 }
@@ -249,10 +252,12 @@ def stood_in(folder):
     return compiler, include
 
 
-def mover(folder, source, *defines):
+def mover(folder, source, *defines, leave_out=None):
     """[the program `source`]: C++ with main(), built as mover A's code with Komorebi's
-    device headers; it sets `shared` itself."""
-    compiler, _ = stood_in(folder)
+    device headers (`leave_out` as in built); it sets `shared` itself."""
+    compiler, include = stood_in(folder)
+    if leave_out is not None:
+        without(include, *leave_out)
     (folder / "main.cpp").write_text(source)
     flags = ["-std=c++17", "-O1", "-w", "-fpermissive", "-pthread", "-DCPU=3"]
     flags += ["-DCOMPILE_FOR_BRISC", *(f"-D{define}" for define in defines)]
