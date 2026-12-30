@@ -916,6 +916,20 @@ namespace km {
         );
     }
 
+    // A consumer's wait ended in `code`: with its command given up, the pages found may
+    // be the next one's (its producer left first) and are not taken.
+    inline uint32_t own_pages(
+        uint32_t code, uint32_t control, uint32_t slot, uint32_t sequence
+    ) {
+#if KM_GUARD
+        if (code == kGaveNone && given_up(control, slot, sequence)) {
+            return kGaveDeadline;
+        }
+#endif
+        static_cast<void>(control + slot + sequence);
+        return code;
+    }
+
     // Producer p's page counts (16 bits a buffer) at the end of its command number
     // `index`: two tables, by the count's parity (a producer runs one command ahead).
     inline volatile tt_l1_ptr uint16_t* ends(

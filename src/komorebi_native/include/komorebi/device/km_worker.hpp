@@ -728,7 +728,7 @@ namespace km {
                 return false;
             }
             consume(cb);
-            const uint32_t code = poll_at(
+            const uint32_t found = poll_at(
                 kWhereData,
                 [&] {
 #if defined(KM_RING_PADDED)
@@ -744,6 +744,9 @@ namespace km {
                     return cb_pages_available_at_front(cb, pages);
                 },
                 args().wait_limit * times
+            );
+            const uint32_t code = (
+                own_pages(found, args().control, running_slot(), running_sequence())
             );
             if (code != kGaveNone) {
                 gave_up(
@@ -844,7 +847,7 @@ namespace km {
                     !item || pad != 0 ||
                     (item_fits(cb, get_local_cb_interface(cb).fifo_rd_ptr, pages))
                 );
-                const uint32_t code = !fits
+                const uint32_t found = !fits
                     ? kGaveBadItem
                     : poll_live(
                         control_,
@@ -878,6 +881,7 @@ namespace km {
                         wait_ * times,
                         0
                     );
+                const uint32_t code = own_pages(found, control_, slot_, sequence_);
                 ok = code == kGaveNone;
                 if (ok) {
                     cb_wait_front(cb, pages);
