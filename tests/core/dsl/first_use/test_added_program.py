@@ -269,7 +269,8 @@ def test_the_added_class_s_parts_get_its_formats_in_a_copy_of_the_tables(tmp_pat
     sizes = {name: [1088] * 64 for name in added_program.SIZES}
     line = "constexpr ckernel::MathFidelity MATH_FIDELITY = static_cast<{}>({});\n"
     written = line.format("ckernel::MathFidelity", 4) + descriptors_text(base, sizes)
-    (tmp_path / "chlkc_descriptors.h").write_text(written)
+    mode = "#define DST_SYNC_MODE DstSync::Sync{}\n"
+    (tmp_path / "chlkc_descriptors.h").write_text(written + mode.format("Half"))
     (tmp_path / "trisc0").mkdir()
     other.compute["math_fidelity"] = "HiFi2"  # its own, beside loaded ones at HiFi4
     recipe = Recipe(("-I..",), tmp_path / "trisc0" / "kernel.elf")
@@ -282,6 +283,12 @@ def test_the_added_class_s_parts_get_its_formats_in_a_copy_of_the_tables(tmp_pat
         size = added_program._table(text, "unpack_tile_size")[buffer.index]
         assert size == formats.tile_bytes(buffer.format)
         assert added_program._table(text, "unpack_src_format")[buffer.index] != 255
+    assert text.endswith(mode.format("Half"))
+    other.compute["dst_full_sync_en"] = True  # a row of tiles held in Dst: its own too
+    assert added_program.refused(run, other) == ""
+    whole = added_program.own_recipes(run, other, {"unpack": recipe})["unpack"]
+    whole = (Path(whole.includes[0][2:]) / "chlkc_descriptors.h").read_text()
+    assert whole == text.replace(mode.format("Half"), mode.format("Full"))
     fp32_field = [b.index for b in other.buffers if b.format == "float32"]
     assert fp32_field and all(
         added_program._table(text, "unpack_dst_format")[index] == 0  # Float32 in Dst
@@ -295,6 +302,9 @@ def test_the_added_class_s_parts_get_its_formats_in_a_copy_of_the_tables(tmp_pat
     wrong = dict(base, unpack_dst_format=[7] * 64)
     (tmp_path / "chlkc_descriptors.h").write_text(descriptors_text(wrong, sizes))
     with pytest.raises(added.AddError, match=r"unpack_dst_format .* is not the one"):
+        added_program.own_recipes(run, other, {"unpack": recipe})
+    (tmp_path / "chlkc_descriptors.h").write_text(written)  # no line of the mode
+    with pytest.raises(added.AddError, match=r"name no Dst mode"):
         added_program.own_recipes(run, other, {"unpack": recipe})
 
 

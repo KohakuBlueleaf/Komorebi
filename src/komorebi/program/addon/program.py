@@ -38,6 +38,8 @@ DESCRIPTORS = "chlkc_descriptors.h"
 # The file's line of the products' fidelity, a number tt-metal gives each name.
 FIDELITY = re.compile(r"(MATH_FIDELITY = static_cast<ckernel::MathFidelity>\()\d+")
 FIDELITIES = {"LoFi": 0, "HiFi2": 2, "HiFi3": 3, "HiFi4": 4}
+# Its line of the Dst register's mode: two halves in turn, or one whole.
+DST_MODE = re.compile(r"(#define DST_SYNC_MODE DstSync::Sync)\w+")
 # Parts of tt-metal's data-movement builds: their tables take its default options (no
 # fp32 Dst, no unpack to Dst) whatever the compute's (kernel.cpp, set_build_options)
 MOVERS = ("reader", "writer")
@@ -313,10 +315,9 @@ def _format_indices(run):
 
 def own_recipes(run, program, recipes):
     """{part: Recipe}: `recipes` compiling with a copy of the kernel's descriptors file
-    holding the class's buffer formats and unpack modes at its indices and its
-    products' fidelity, whatever the load's are (first among the includes). Refused when
-    the load's tables are not made alike, or its formats change another index's entry.
-    """
+    with the class's formats and unpack modes at its indices, its Dst mode and its
+    products' fidelity (first among the includes). Refused when the load's tables are
+    not made alike, or its formats change another index's entry."""
     module = run.backend.card.module
     arch = run.backend.card.device.arch()  # the open device's, not the runtime's
     compute = run.programs[0].compute
@@ -387,6 +388,13 @@ def own_recipes(run, program, recipes):
                 text = _with_table(text, name, have)
         fidelity = program.compute.get("math_fidelity") or "HiFi4"  # tt-metal's own
         text = FIDELITY.sub(rf"\g<1>{FIDELITIES[fidelity]}", text)
+        whole = program.compute.get("dst_full_sync_en")  # its start-up sets it
+        text, set_ = DST_MODE.subn(rf"\g<1>{'Full' if whole else 'Half'}", text)
+        if whole and not mover and not set_:
+            raise added.AddError(
+                f"{program.name}: the loaded kernels' descriptors ({part}) name no Dst "
+                "mode, and the class needs the whole Dst"
+            )
         digest = hashlib.sha256(text.encode()).hexdigest()[:16]
         made = cache / digest
         made.mkdir(parents=True, exist_ok=True)
@@ -444,10 +452,11 @@ def grow_area(backend, descriptor, rows, placed):
 
 def _kernel_wide(compute):
     """{option: value} of the compute options that are one a kernel (all but the
-    unpack modes and the fidelity, which a part has of its own: own_recipes), unset
-    ones left out."""
+    unpack modes, the fidelity and Dst's mode, which a part has of its own:
+    own_recipes), unset ones left out."""
     flags = programs.compute_config(compute)["flags"]
-    return {name: value for name, value in flags if value}
+    own = programs.OWN_OPTIONS
+    return {name: value for name, value in flags if value and name not in own}
 
 
 def refused(run, program, island=False):
@@ -676,8 +685,9 @@ def _prepared(run, program, shift, island=False):
     if end > top:
         raise added.AddError(
             f"{program.name}: its buffers take {end - start:,} B and the switch area "
-            f"holds {top - start:,} B (session.load(..., buffers=N), or "
-            "Program.ahead(program) at the load)"
+            f"holds {top - start:,} B{largest(program)}: give smaller blocks or "
+            "fields, or a larger area at the load (session.load(..., buffers=N), or "
+            "Program.ahead(program))"
         )
     made = programs.program_overlay(program, True)
     room = backend.room
@@ -697,6 +707,16 @@ def _prepared(run, program, shift, island=False):
         start=start, made=made, images=images, cached=cached, own=own,
         started=started, built_s=time.perf_counter() - started,
     )  # fmt: skip
+
+
+def largest(program):
+    """The largest buffers of a class, each with the line that holds it, for the refusal
+    of one that does not fit; "" for a program without a build's report."""
+    report = getattr(getattr(program, "built", None), "report", [])
+    sizes = [re.fullmatch(r"  (k\w+) \(.* (\d+) B; (.*)", line) for line in report]
+    sizes = sorted((m for m in sizes if m), key=lambda m: -int(m[2]))[:2]
+    each = [f"{m[1]} {int(m[2]):,} B ({m[3]})" for m in sizes]
+    return f", the largest {'; '.join(each)}" if each else ""
 
 
 def args_rows(rows, cores, row_bytes, device_banks):
