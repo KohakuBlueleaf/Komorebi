@@ -916,8 +916,8 @@ namespace km {
             }));
         }
 
-        // A change of pages at shared indices (km_shared_indices.hpp): the buffers of
-        // `mask` set up anew, filled and drained by no one yet.
+        // A change of pages at shared indices (km_shared_indices.hpp) or of program:
+        // the buffers of `mask` set up anew, filled and drained by no one yet.
         void forget(uint32_t mask) const {
             consumes_ &= ~mask;
             PACK(({
@@ -1048,7 +1048,12 @@ namespace km {
                 UNPACK((
                     l1(control_ + KM_CONTROL_DONE + slot_ * 16)[kDoneCompute] = sequence
                 ));
-                if (!finish()) {
+                if (!finish()) {  // unpack's alone: the others wait in take() for its
+                                  // ok
+                    UNPACK(({
+                        ckernel::mailbox_write(ckernel::ThreadId::MathThreadId, 0);
+                        ckernel::mailbox_write(ckernel::ThreadId::PackThreadId, 0);
+                    }));
                     end = kEndGaveUp;
                     break;
                 }

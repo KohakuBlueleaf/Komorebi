@@ -1449,8 +1449,8 @@ namespace km {
             consumes_ |= cb < kClearBuffers ? 1u << cb : 0;
         }
 
-        // A change of pages at shared indices (km_shared_indices.hpp): the buffers of
-        // `mask` set up anew, filled and drained by no one yet.
+        // A change of pages at shared indices (km_shared_indices.hpp) or of program:
+        // the buffers of `mask` set up anew, filled and drained by no one yet.
         void forget(uint32_t mask) const {
             consumes_ &= ~mask;
             if ((produces_ & mask) != 0) {

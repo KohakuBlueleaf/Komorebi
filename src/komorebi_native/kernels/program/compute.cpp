@@ -43,6 +43,7 @@ void kernel_main() {
             PACK((km::set_up_buffers<false, true, true>(
                 km::program_buffers(control), mask
             )));
+            compute.forget(~0u);  // a clear looks at this program's buffers alone
             km::fields_held &= ~mask.low;  // the buffers set up anew hold no fill
         } else if (km::handler(command) - 1u >= KM_HANDLER_USER_MAX) {
             return;  // NOP: no program's

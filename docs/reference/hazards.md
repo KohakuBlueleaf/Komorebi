@@ -481,6 +481,14 @@ before anything is sent); in a run loaded with a dict, the dispatcher refuses th
 from any source (`CommandRejected`, reason 13), and a run whose thread loads has the
 host's check off. The contents of the buffers are not saved or checked.
 
+Every CPU also forgets which buffers it filled and drained. After a command given up its
+kernels clear the buffers they know; with those of the program before among them, a page
+count of before the switch was taken for pages left, and the core stopped, math and pack
+waiting for unpack for good, which only a reset of the card ended. Unpack now tells them
+too when it ends. The test is
+[test_give_up_after_switch.py](../../tests/core/native/test_give_up_after_switch.py):
+the runtime's compute kernel, its three CPUs as threads.
+
 Described in [Host API, a group switches program](host.md#a-group-switches-program) and
 [Overlays, a group switches program](overlays.md#a-group-switches-program).
 

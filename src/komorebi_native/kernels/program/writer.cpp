@@ -20,6 +20,7 @@ void kernel_main() {
             km::set_up_buffers<true, true, false>(
                 km::program_buffers(control), km::program_mask(control)
             );
+            writer.forget(~0u);
         } else if (km::handler(command) - 1u >= KM_HANDLER_USER_MAX) {
             return true;  // NOP: no program's
         }

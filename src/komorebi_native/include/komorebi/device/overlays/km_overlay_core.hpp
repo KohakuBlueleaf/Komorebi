@@ -465,7 +465,8 @@ namespace km {
             }
         }
         set_up_buffers<true, true, false>(program_buffers(control), mask);
-        if (anew) {  // a slot may hold a removed class's part under this number
+        reader.forget(~0u);  // the program before drained all it filled
+        if (anew) {          // a slot may hold a removed class's part under this number
             for (uint32_t part = 0; part < kOverlayParts; part++) {
                 const uint32_t slots = overlay_area(control)[kOverlaySlots + part];
                 for (
