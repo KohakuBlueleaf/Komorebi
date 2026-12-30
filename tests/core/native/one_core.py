@@ -11,8 +11,7 @@ ROOT = Path(__file__).resolve().parents[3]
 NATIVE = ROOT / "src" / "komorebi_native"
 
 # `shared` is what all CPUs see beside L1; CPU 0 to 2 compute, 3 reader, 4 writer.
-# The NoC has one core and one memory: an address is itself, a transfer lands at once
-# (a read not while `shared->lost`: DRAM that does not answer).
+# The NoC has one core and one memory: a transfer lands at once, no read under `lost`.
 METAL = r"""
 #pragma once
 #include <stdint.h>
@@ -40,7 +39,7 @@ struct Shared {
     std::atomic<uint32_t> mail[3][3][4], sent[3][3], read[3][3];
     uint32_t arguments[2][32];  // compute's, the movers'
     uint32_t tokens[2][4];      // buffers 29 and 30: address, bytes, pages, page bytes
-    std::atomic<bool> lost;     // no read lands
+    std::atomic<bool> lost;     // no read lands: DRAM that does not answer
 };
 extern "C" Shared* shared;
 inline LocalCBInterface interfaces[32];

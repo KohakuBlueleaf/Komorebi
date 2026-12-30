@@ -61,7 +61,7 @@ namespace km {
                 return 1;
             }
             // a2, a3, a4: the pages of the reader, compute and the writer; a5: the
-            // kernel (role + 1) that then waits for what never comes, a mover as a6 says
+            // kernel (role + 1) that then waits for what never comes; a6: a mover's how
 #if CPU == 3
             for (uint32_t i = 0; i < command.a2; i++) {
                 if (!kernel.reserve(command.a0, 1)) {
@@ -256,8 +256,11 @@ struct Case {
 int ended_by(const Case& one, bool stop, std::atomic<int>& gone) {
     now = one.name;
     const uint32_t number = give(1, 0, one.pages);
+    if (one.read && !within([] { return shared->lost.load(); })) {
+        return said("it does not come to its read");
+    }
     usleep(3000);
-    if (one.pages.how == kBarrier) {  // no limit, no stop: it is held until DRAM answers
+    if (one.pages.how == kBarrier) {  // held until DRAM answers, whatever is said
         in(KM_CONTROL_ABORT)[number % kDepth] = number;
         *in(KM_CONTROL_STOP) = 1;
         if (!within([&] { return gone == 4; })) {
