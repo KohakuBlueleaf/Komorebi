@@ -13,6 +13,9 @@ OVERLAY = r"""
 #define Overlay LoadedOverlay
 #include "../km_worker.hpp"
 #include "km_overlay_core.hpp"
+#if CPU > 2
+#include "../movement/km_port.hpp"
+#endif
 #undef Overlay
 namespace km {
     inline uint32_t page_word(uint32_t sequence, uint32_t i) {
@@ -28,6 +31,26 @@ namespace km {
         }
         usleep(5000);
     }
+#if CPU > 2
+    // A mover's waits: of its own, for a port no core counts up, and for a DRAM read
+    // that does not land: the runtime's timed wait, or tt-metal's plain barrier.
+    enum { kOwn, kPort, kRead, kBarrier };
+    template <class Kernel>
+    bool waited(Kernel& kernel, const km_command_t& command) {
+        if (command.a6 == kOwn) {
+            return kernel.wait([] { return false; });
+        }
+        if (command.a6 == kPort) {
+            return port_wait_at(kernel, command, 0, 1, kWherePort, 0);
+        }
+        shared->lost = true;
+        if (command.a6 == kRead) {
+            return kernel.flushed(kFlushReads, CPU == 3 ? kStReader : kStWriter);
+        }
+        noc_async_read_barrier();
+        return true;
+    }
+#endif
     template <class Kernel>
     struct Overlay {
         Kernel& kernel;
@@ -38,8 +61,7 @@ namespace km {
                 return 1;
             }
             // a2, a3, a4: the pages of the reader, compute and the writer; a5: the
-            // kernel (role + 1) that then waits for what never comes
-            const auto never = [] { return false; };
+            // kernel (role + 1) that then waits for what never comes, a mover as a6 says
 #if CPU == 3
             for (uint32_t i = 0; i < command.a2; i++) {
                 if (!kernel.reserve(command.a0, 1)) {
@@ -48,7 +70,7 @@ namespace km {
                 *l1(get_write_ptr(command.a0)) = page_word(command.sequence, i);
                 cb_push_back(command.a0, 1);
             }
-            return command.a5 != kRoleReader + 1 || kernel.wait(never);
+            return command.a5 != kRoleReader + 1 || waited(kernel, command);
 #elif CPU == 4
             uint32_t sum = 0;
             for (uint32_t i = 0; i < command.a4; i++) {
@@ -59,7 +81,7 @@ namespace km {
                 cb_pop_front(command.a1, 1);
             }
             kernel.result(sum);
-            return command.a5 != kRoleWriter + 1 || kernel.wait(never);
+            return command.a5 != kRoleWriter + 1 || waited(kernel, command);
 #else
             bool room = true;  // pack's: it still takes every word sent to it
             for (uint32_t i = 0; i < command.a3; i++) {
@@ -98,6 +120,7 @@ MAIN = r"""
 #include <unistd.h>
 #include <algorithm>
 #include <cstdio>
+#include <string>
 #include "komorebi/device/overlays/km_overlay.hpp"
 #include "km_dispatch.h"
 using namespace km;
@@ -139,7 +162,8 @@ int said(const char* what) {
     _exit(1);
 }
 
-struct Pages { uint32_t reader, compute, writer, stuck; };
+enum { kOwn, kPort, kRead, kBarrier };  // a mover's waits, as the kernels' part
+struct Pages { uint32_t reader, compute, writer, stuck, how; };
 
 uint32_t give(uint32_t handler, uint32_t program, Pages pages = {}) {
     const uint32_t slot = ++sequence % kDepth;
@@ -151,7 +175,7 @@ uint32_t give(uint32_t handler, uint32_t program, Pages pages = {}) {
                                          : 3 + 5 * program;
     line.a1 = 4 + 5 * program;
     line.a2 = pages.reader, line.a3 = pages.compute, line.a4 = pages.writer;
-    line.a5 = pages.stuck;
+    line.a5 = pages.stuck, line.a6 = pages.how;
     if (KM_ORDERED) {  // grid_store_left
         *in(KM_CONTROL_DONE + 16 * slot) = 0;
     }
@@ -221,12 +245,49 @@ void given_up_and_on(uint32_t program, Pages stuck, bool queued, uint32_t pause)
     }
 }
 
+// Case `one` under the run's stop, or its own abort (`stop` false): who leaves.
+struct Case {
+    const char* name;
+    Pages pages;
+    bool fewer = false;  // a wrong program: the command behind it would make up for it
+    bool read = false;   // stuck in a DRAM read: an abort does not end it
+};
+
+int ended_by(const Case& one, bool stop, std::atomic<int>& gone) {
+    now = one.name;
+    const uint32_t number = give(1, 0, one.pages);
+    usleep(3000);
+    if (one.pages.how == kBarrier) {  // no limit, no stop: it is held until DRAM answers
+        in(KM_CONTROL_ABORT)[number % kDepth] = number;
+        *in(KM_CONTROL_STOP) = 1;
+        if (!within([&] { return gone == 4; })) {
+            return said("the others stay");
+        }
+        usleep(1500000);  // two wait limits
+        if (gone != 4) {
+            return said("a plain barrier was left");
+        }
+        shared->lost = false;
+    } else if (stop) {
+        *in(KM_CONTROL_STOP) = 1;
+    } else {  // its limit ends it, and the run with it
+        in(KM_CONTROL_ABORT)[number % kDepth] = number;
+        usleep(100000);
+        if (left(number) || *in(KM_CONTROL_STOP) != 0) {
+            return said("the abort ended it");
+        }
+        if (!within([] { return *in(KM_CONTROL_STOP) != 0; })) {
+            return said("its limit did not end it");
+        }
+    }
+    return within([&] { return gone == 5; }) ? 0 : said("they stay");
+}
+
 int main(int, char** given) {
     if (mmap((void*)(uintptr_t)kBlock, 1 << 20, PROT_READ | PROT_WRITE,
              MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0) == MAP_FAILED) {
         return puts("no memory at the block's address"), 77;
     }
-    const bool stopped = given[6] != nullptr;  // the run's stop finds a command stuck
     shared = new ((void*)0x10090000u) Shared();
     Args movers = {};
     movers.control = kBlock, movers.cores = kCores, movers.dispatcher_coordinates = 1;
@@ -271,8 +332,7 @@ int main(int, char** given) {
     if (!within([] { return *l1(kReady) == KM_READY; })) {
         return said("the core is not ready");
     }
-    // `fewer`: a wrong program, whose pages the command behind it would make up for
-    const struct { const char* name; Pages pages; bool fewer = false; } cases[] = {
+    const Case cases[] = {
         {"the reader waits, all pages taken", {2, 2, 2, kRoleReader + 1}},
         {"the reader waits, compute for its next page", {1, 2, 2, kRoleReader + 1}},
         {"the writer waits, all pages taken", {2, 2, 2, kRoleWriter + 1}},
@@ -284,7 +344,24 @@ int main(int, char** given) {
         {"compute is slow, the reader finds no room", {7, 7, 7, kRoleMath + 1}},
         {"pack finds no room", {6, 6, 1, kRoleWriter + 1}},
         {"nothing was sent", {0, 1, 1, 0}, true},
+        {"the reader waits at a port", {2, 2, 2, kRoleReader + 1, kPort}},
+        {"the writer waits at a port", {2, 2, 2, kRoleWriter + 1, kPort}},
+        {"the reader waits for DRAM", {1, 2, 2, kRoleReader + 1, kRead}, true, true},
+        {"the writer waits for DRAM", {2, 2, 2, kRoleWriter + 1, kRead}, true, true},
+        {"the reader in a barrier", {1, 2, 2, kRoleReader + 1, kBarrier}, true, true},
+        {"the writer in a barrier", {2, 2, 2, kRoleWriter + 1, kBarrier}, true, true},
     };
+    if (given[6] != nullptr) {  // case given[7] alone, then given[6]: stop or abort
+        now = "a load";
+        ended(give(KM_HANDLER_LOAD, 0), 0);
+        const bool stop = given[6] == std::string("stop");
+        for (const auto& one : cases) {
+            if (one.name == std::string(given[7])) {
+                _exit(ended_by(one, stop, gone));
+            }
+        }
+        return puts("no such case"), 3;
+    }
     for (uint32_t round = 0; round < 12; round++) {
         const uint32_t program = round % 2;  // from round 1 on, after a switch
         now = "a load";
@@ -293,15 +370,8 @@ int main(int, char** given) {
         for (const auto& one : cases) {
             now = one.name;
             const bool queued = round % 4 >= 2;
-            if (queued && one.fewer) {
+            if (one.read || (queued && one.fewer)) {
                 continue;
-            }
-            if (stopped) {
-                give(1, program, one.pages);
-                usleep(3000);
-                *in(KM_CONTROL_STOP) = 1;
-                return within([&] { return gone == 5; }) ? (_exit(0), 0)
-                                                         : said("they stay");
             }
             given_up_and_on(program, one.pages, queued, round < 4 ? 3000 : round * 20);
         }
@@ -324,6 +394,33 @@ def test_a_command_given_up_is_left_by_every_kernel(core):
     ran(core)
 
 
-def test_a_stop_ends_every_kernel(core):
+STOPPED = [
+    "the reader waits, all pages taken",
+    "the writer waits, all pages taken",
+    "compute waits for a page never sent",
+    "the writer waits for a page never sent",
+    "the reader finds no room",
+    "pack finds no room",
+    "the reader waits at a port",
+    "the writer waits at a port",
+    "the reader waits for DRAM",
+    "the writer waits for DRAM",
+]
+
+
+@pytest.mark.parametrize("case", STOPPED)
+def test_a_stop_ends_every_kernel(core, case):
     """The run's stop, with a command stuck: all five end."""
-    ran(core, "stopped")
+    ran(core, "stop", case)
+
+
+@pytest.mark.parametrize("mover", ("reader", "writer"))
+def test_a_dram_read_that_does_not_land_ends_the_run_not_the_command(core, mover):
+    """The command's abort leaves a mover in it, whose limit then stops the run."""
+    ran(core, "abort", f"the {mover} waits for DRAM")
+
+
+@pytest.mark.parametrize("mover", ("reader", "writer"))
+def test_a_plain_barrier_is_left_by_nothing_but_its_landing(core, mover):
+    """Neither the abort nor the stop: such a core is the host's to reset."""
+    ran(core, "stop", f"the {mover} in a barrier")

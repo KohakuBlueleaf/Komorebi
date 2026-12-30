@@ -656,7 +656,7 @@ wait names is sent by some core of the same command, on every path.
 
 **The guard.** A switch, `guard` of `km.Program` (and the same keyword at a class's
 making), on by default. On, the kernels keep live words, poll each command's abort word
-in every runtime wait and time their NoC barriers: at a command's deadline the
+in every runtime wait and time the runtime's NoC barriers: at a command's deadline the
 dispatcher reads the group (`run.inspect` does the same on request), the waits return,
 the cores leave, clear their pages and take the next command, and a core that cannot
 leave is reset. Its cost on one p150a, example 16's empty command in the kernel form: 373
@@ -682,7 +682,11 @@ Described in [giving up one command](runtime.md#giving-up-one-command),
 without a limit never ends. A core that is still in a command 20 ms after the dispatcher
 gave it up cannot be reached by the give-up; without the dispatcher's reset list the
 core ends the run with `KMD_ERROR_DEADLINE`, and a core stuck inside a compute unit needs
-a card reset.
+a card reset. The runtime's timed wait for transfers to land does not look at the abort:
+its wait limit, or the run's stop, ends it, and the run with it. The plain barriers the
+compiler writes itself (after the read of a field, a table's page or a word, and before
+a written page's place is given back) are ended by nothing but the landing. Waits for
+pages, for room in a buffer and for a message leave at the abort and at the stop.
 
 **The rule.** Every wait of the program's own goes through `poll` with the wait limit and
 checks the stop flag, every loop has a limit, and a program never waits on a NoC barrier

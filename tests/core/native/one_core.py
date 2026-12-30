@@ -11,7 +11,8 @@ ROOT = Path(__file__).resolve().parents[3]
 NATIVE = ROOT / "src" / "komorebi_native"
 
 # `shared` is what all CPUs see beside L1; CPU 0 to 2 compute, 3 reader, 4 writer.
-# The NoC has one core and one memory: an address is itself, a transfer lands at once.
+# The NoC has one core and one memory: an address is itself, a transfer lands at once
+# (a read not while `shared->lost`: DRAM that does not answer).
 METAL = r"""
 #pragma once
 #include <stdint.h>
@@ -39,6 +40,7 @@ struct Shared {
     std::atomic<uint32_t> mail[3][3][4], sent[3][3], read[3][3];
     uint32_t arguments[2][32];  // compute's, the movers'
     uint32_t tokens[2][4];      // buffers 29 and 30: address, bytes, pages, page bytes
+    std::atomic<bool> lost;     // no read lands
 };
 extern "C" Shared* shared;
 inline LocalCBInterface interfaces[32];
@@ -91,6 +93,7 @@ void setup_local_cb_read_write_interfaces(uint32_t* words, uint32_t, uint32_t ma
 }
 #if CPU > 2
 #define NUM_NOCS 2
+#define MEM_L1_SIZE (1536 * 1024)
 inline uint32_t noc_reads_num_issued[NUM_NOCS], noc_posted_writes_num_issued[NUM_NOCS];
 inline uint32_t noc_nonposted_writes_num_issued[NUM_NOCS];
 inline uint32_t noc_nonposted_writes_acked[NUM_NOCS];
@@ -144,7 +147,12 @@ inline uint32_t NOC_CMD_BUF_READ_REG(uint32_t, uint32_t, uint32_t) { return 0; }
 inline void NOC_CMD_BUF_WRITE_REG(uint32_t, uint32_t, uint32_t, uint32_t) {}
 inline uint64_t NOC_XY_ADDR(uint32_t, uint32_t, uint32_t address) { return address; }
 #define LANDED(name) inline bool name(uint32_t) { return true; }
-LANDED(ncrisc_noc_reads_flushed)
+inline bool ncrisc_noc_reads_flushed(uint32_t) { return !shared->lost; }
+inline void noc_async_read_barrier() {
+    while (!ncrisc_noc_reads_flushed(0)) {
+        std::this_thread::yield();
+    }
+}
 LANDED(ncrisc_noc_nonposted_writes_sent)
 LANDED(ncrisc_noc_nonposted_writes_flushed)
 LANDED(ncrisc_noc_nonposted_atomics_flushed)
