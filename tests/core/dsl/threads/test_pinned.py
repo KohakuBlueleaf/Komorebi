@@ -11,6 +11,7 @@ from komorebi.dsl.threads.owner import Owner
 from komorebi.dsl.threads.pinned.order import order
 from komorebi.dsl.threads.pinned.place import Placed, root
 from komorebi.dsl.threads.pinned.record import Value, record, recording
+from komorebi.dsl.threads.pinned.source import Source
 
 
 def lists_of(cls, starts, ranks, *args):
@@ -69,6 +70,33 @@ def test_values_held_at_once_share_no_slot(ranks, direct):
                 together = first < end and start < last
                 apart = slot + count <= other or other + tiles <= slot
                 assert apart or not together
+
+
+@km.tile_function
+def shaded(a, b):
+    return a * b + a
+
+
+class Shades(km.Program):
+    paint: km.Everywhere[km.Tiles[1], 4]
+    shade: km.Everywhere[km.Tiles[1], 4]
+    out: km.Home[km.Tiles[1], 4]
+
+    @km.thread
+    def one(self, t: km.u32):
+        part = shaded(self.paint[t], self.shade[t])
+        km.emit(self.out[t], shaded(part, self.shade[t]))
+
+
+@pytest.mark.parametrize("shade, sets", [("bfloat16", 2), ("float32", 0)])
+def test_a_tile_function_s_operands_are_each_read_in_their_own_format(shade, sets):
+    dtypes = {"paint": "float32", "shade": shade, "out": "float32"}
+    lists = lists_of(Shades, {"one": 4}, 2)
+    placed = Placed(lists, lambda thread: thread[1] % 2, dtypes)
+    source = Source(Owner(Shades), placed, list(dtypes), 8, "shades.py")
+    text = source.files["compute.hpp"]
+    again = r"reconfig_data_format_srca\(kFieldRing1\);\s*copy_init\(kFieldRing1\);\s*"
+    assert len(re.findall(again + r"copy_tile\(kFieldRing1", text)) == sets
 
 
 class Lonely(km.Program):

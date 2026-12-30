@@ -5,8 +5,9 @@ with the waits, blocks and puts its lines leave open."""
 import ast
 from functools import partial
 
-from komorebi.dsl.compile import balance, handler_buffers, scope
+from komorebi.dsl.compile import handler_buffers, scope
 from komorebi.dsl.compile.casts import messages
+from komorebi.dsl.compile.checks import balance
 from komorebi.dsl.compile.dst import dst_tiles
 from komorebi.dsl.compile.frame import Frame
 from komorebi.dsl.compile.handler import kernel_handler, statements

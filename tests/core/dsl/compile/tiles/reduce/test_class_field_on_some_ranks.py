@@ -8,7 +8,7 @@ import pytest
 
 import komorebi as km
 from komorebi.device.tensor import Tensor
-from komorebi.dsl.compile.balance import written
+from komorebi.dsl.compile.checks.balance import written
 from komorebi.dsl.compile.records import Refused
 from komorebi.dsl.compiler import compile_class
 from komorebi.dsl.program import compute_source

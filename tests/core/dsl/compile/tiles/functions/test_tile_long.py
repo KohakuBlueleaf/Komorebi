@@ -8,6 +8,7 @@ from class_lines_fixture import Pages
 
 import komorebi as km
 from komorebi.device.tensor import Tensor
+from komorebi.dsl import program
 from komorebi.dsl.compile.records import Refused
 from komorebi.dsl.compile.tiles.functions import known_count
 from komorebi.dsl.compiler import compile_class
@@ -256,6 +257,15 @@ def test_the_per_row_values_beside_a_bf16_result_set_the_packer():
     source = compute_source(compiled)
     values = source.index("KM_PACK_FORMAT(kChunkRowsScaled);")
     assert source.index("KM_PACK_FORMAT(km_out0);") > values
+
+
+def test_a_build_that_would_not_set_the_packer_is_refused(monkeypatch):
+    """The values' page not counted among the packed ones: every setting line of the
+    packer is then nothing, and their float32 page was written as bfloat16."""
+    monkeypatch.setattr(program, "mixed_formats", lambda compiled: (True, False))
+    said = r"line \d+: pack_tile takes kChunkRowsScaled \(float32\) where the packer"
+    with pytest.raises(Refused, match=said):
+        program.write(Whole, built(Whole), None, "unset", "kernel")
 
 
 def test_what_the_passes_do_not_take_is_refused():

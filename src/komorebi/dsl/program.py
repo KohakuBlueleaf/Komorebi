@@ -16,6 +16,7 @@ from komorebi.device import extents
 from komorebi.dsl import compiler, first_use, padding
 from komorebi.dsl.chain import chain_calls
 from komorebi.dsl.compile import shared
+from komorebi.dsl.compile.checks import formats_held
 from komorebi.dsl.compile.handler import kernel_handler
 from komorebi.dsl.compile.layout import INDICES, make_room, padded_rings
 from komorebi.dsl.compile.records import Buffer, Unfit
@@ -1407,6 +1408,7 @@ def write(cls, compiled, l1, make, form="kernel", key=None, thread=None):
         del files["movement.cpp"]
         files["compute.cpp"] = dynamic_source(compiled)
     walk_refused(compiled, files, form)
+    formats_held.checked(compiled, files, mixed_formats(compiled))
     if thread is not None:
         files[thread_header_name(compiled)] = thread
     for name, text in files.items():

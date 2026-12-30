@@ -4,6 +4,7 @@ lists' readers, one case an operation the threads' lines use."""
 import inspect
 from pathlib import Path
 
+from komorebi.dsl.compile.checks import formats_held
 from komorebi.dsl.compile.tiles.functions import traced_results
 from komorebi.dsl.files import camel
 from komorebi.dsl.front import front
@@ -325,6 +326,9 @@ class Source:
         self.name = f"{owner.cls.__name__}Threads"
         self.space = f"{owner.cls.__name__.lower()}_threads"
         self.units = {}  # a tile function's key: (its C++ name, its unit program)
+        self.formats = {"kFieldValues": "float32", "kFieldOut": "float32"} | {
+            f"kFieldRing{n}": ring.dtype for n, ring in enumerate(placed.rings)
+        }
         self.title = f"{owner.cls.__name__}'s pinned threads"
         most = max(len(core.arrivals) for core in placed.cores.values())
         tokens = max(core.tokens for core in placed.cores.values())
@@ -409,6 +413,8 @@ class Source:
         cases = []
         for number, case in enumerate(self.placed.cases):
             text = self.case(case).strip("\n")
+            packs = text.replace("packed(", "pack_tile(0, kFieldValues, ")
+            formats_held.checked_part(self.title, packs, self.formats)
             cases.append(
                 f"case {number}: {{  // {self.said(case)}\n{indented(text, 4)}\n"
                 "    break;\n}"
@@ -473,10 +479,13 @@ class Source:
     def tile_case(self, case):
         name, _ = self.unit(case)
         buffers = [self.buffer(ring) for ring in case.takes]
-        copies = [
-            f"    copy_tile({buffer}, entry[{4 + n}] + tile, {n});"
-            for n, buffer in enumerate(buffers)
-        ]
+        mixed = len({self.formats[buffer] for buffer in buffers}) > 1
+        copies = []
+        for n, buffer in enumerate(buffers):
+            if mixed:  # unpack reads every tile as the format set last
+                copies.append(f"    reconfig_data_format_srca({buffer});")
+                copies.append(f"    copy_init({buffer});")
+            copies.append(f"    copy_tile({buffer}, entry[{4 + n}] + tile, {n});")
         return TILE.format(first=buffers[0], name=name, copies="\n".join(copies))
 
     def product_case(self, case):
