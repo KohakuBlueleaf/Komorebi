@@ -3933,6 +3933,13 @@ loops, or the handler is refused, naming both lines ("is not filled as often as 
 freed on every path"). A core that takes one path only would keep pages in its buffer,
 and the next program loaded on it would wait for them for good.
 
+A field that compute writes (`self.total.write(squares(row))`, then
+`km.all_reduce(self.total)`) carries a flag of its own that says whether there is
+something to free, so it may be written under an if. A line that takes it must follow a
+write on every path that reaches it, a loop counted as one that runs a turn; else the
+handler is refused, naming both lines ("is taken here also by a core that did not write
+it").
+
 A tile made inside a loop and written after it is refused the same way ("inside a loop
 that has ended"). Accumulating into a tile made before a range loop and writing it
 after the loop, a tile made in the loop that writes it, a cast in the loop that takes
@@ -3944,7 +3951,9 @@ a tensor under `if b.sender():`, and `Run.chain` raises `ChainRefused` for a rea
 if on the command's words ("a read or write under an if on the command's words", from
 `komorebi.dsl.chain.chain_calls`), so no such chain holds a core the broadcast's rectangle
 leaves out. The tests are
-[test_class_depth_mismatch.py](../../tests/core/dsl/compile/handler/test_class_depth_mismatch.py).
+[test_class_depth_mismatch.py](../../tests/core/dsl/compile/handler/test_class_depth_mismatch.py)
+and
+[test_class_field_on_some_ranks.py](../../tests/core/dsl/compile/tiles/reduce/test_class_field_on_some_ranks.py).
 
 A range of items where a line moves whole pages (a fill, a page write, a word read, a
 partition, a cast) is refused at its line, and so is `compute={"unpack_to_dest_mode":
