@@ -274,6 +274,7 @@ class Run(EventsMixin, StopMixin):
         )
         self._flag_exclusive = constants["KM_FLAG_EXCLUSIVE"]
         self._flag_part = constants["KM_FLAG_PART"]
+        self._flag_block = constants["KM_FLAG_BLOCK"]
         # a command to the dispatcher itself (INSPECT, RESET): its flag, not its number
         self._flag_dispatcher = constants["KMD_FLAG_DISPATCHER"]
         # a group from this first core on names a work cluster's thread
@@ -508,6 +509,7 @@ class Run(EventsMixin, StopMixin):
             handler, group, args, flags, program_field, ports, kept = checked
             if block is not None:
                 args, kept = self._block_words(block, args, cluster)
+                flags |= self._flag_block
         written = None
         if not queued and cluster is None:
             written = self._check_order(handler, args, program_field, group, exclusive)
@@ -626,6 +628,7 @@ class Run(EventsMixin, StopMixin):
             (self._flag_result if result else 0)
             | (self._flag_queue if queued else 0)
             | (self._flag_part if part else 0)
+            | (self._flag_block if block is not None else 0)
         )
         return handler, group, args, flags, program_field, ports, kept
 

@@ -133,9 +133,19 @@ command reads the block (whole 64-byte lines) and waits for it; later calls for 
 same command return it at once. `bytes` is 0 for a command without a block (`a8` 0),
 and also for one over 1,024 bytes, an address off a 64-byte line or a field over 8:
 the handler decides what that means. Compute has no block; the reader passes what it
-needs through a buffer. A read costs about 1 microsecond per command (64 words, a
-command alone on 2 to 120 cores: 2.7 to 3.0 against 1.8 to 2.0 microseconds from
-submit to acknowledgement).
+needs through a buffer.
+
+In an ordered program the reader asks for the block as it takes the command, before the
+handler runs, if the command says that it has one (`KM_FLAG_BLOCK`, which `block=` sets);
+`reader.block(command)` then waits only for what is still under way. The flag is a hint:
+without it, as from an X280 thread that did not set it, the block is read when the
+handler asks. A handler that leaves its block unread, because it refuses the command or
+because the command is given up, need not care: the reader waits for that read before it
+takes the next command.
+
+A block read at its call costs about 1 microsecond per command (64 words, a command
+alone on 2 to 120 cores: 2.7 to 3.0 against 1.8 to 2.0 microseconds from submit to
+acknowledgement).
 
 ## The three kernels
 

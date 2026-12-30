@@ -2,11 +2,13 @@
 it, whichever of them waits and whatever pages it leaves, and the commands after it give
 their own values. The kernels are the real ones (one_core.py)."""
 
+import subprocess
+
 import pytest
 from one_core import built, ran
 
-# Every program's part: the reader fills buffer a0, compute hands its pages on to a1,
-# the writer adds them up. A kernel that does not wait takes every page, as it must.
+# Every program's part: the reader fills buffer a0 (a9: with its block's number, else it
+# leaves the block unread), compute hands the pages on to a1, the writer adds them up.
 OVERLAY = r"""
 #pragma once
 #include <unistd.h>
@@ -18,6 +20,7 @@ OVERLAY = r"""
 #endif
 #undef Overlay
 namespace km {
+    constexpr uint32_t kBlockBytes = 192;
     inline uint32_t page_word(uint32_t sequence, uint32_t i) {
         return sequence * 100 + i;
     }
@@ -63,11 +66,19 @@ namespace km {
             // a2, a3, a4: the pages of the reader, compute and the writer; a5: the
             // kernel (role + 1) that then waits for what never comes; a6: a mover's how
 #if CPU == 3
+            uint32_t number = command.sequence;
+            if (command.a9 != 0) {
+                const Block block = kernel.block(command);
+                if (block.bytes != kBlockBytes) {
+                    return 0;
+                }
+                number = block.words[kBlockBytes / 4 - 1];
+            }
             for (uint32_t i = 0; i < command.a2; i++) {
                 if (!kernel.reserve(command.a0, 1)) {
                     return 0;
                 }
-                *l1(get_write_ptr(command.a0)) = page_word(command.sequence, i);
+                *l1(get_write_ptr(command.a0)) = page_word(number, i);
                 cb_push_back(command.a0, 1);
             }
             return command.a5 != kRoleReader + 1 || waited(kernel, command);
@@ -126,7 +137,8 @@ MAIN = r"""
 using namespace km;
 constexpr uint32_t kBlock = 0x10000000u, kBuffers = 0x10040000u, kTokens = 0x10050000u;
 constexpr uint32_t kRecords = 0x10060000u, kAcks = 0x10070000u, kReady = 0x10071000u;
-constexpr uint32_t kCores = 0x10072000u, kDepth = 4, kTag = 0x6543, kPages = 4;
+constexpr uint32_t kCores = 0x10072000u, kBlocks = 0x10074000u;
+constexpr uint32_t kDepth = 4, kTag = 0x6543, kPages = 4;
 Shared* shared;
 uint32_t sequence = 0;
 const char* now = "the start";
@@ -176,6 +188,16 @@ uint32_t give(uint32_t handler, uint32_t program, Pages pages = {}) {
     line.a1 = 4 + 5 * program;
     line.a2 = pages.reader, line.a3 = pages.compute, line.a4 = pages.writer;
     line.a5 = pages.stuck, line.a6 = pages.how;
+    if (handler == 1) {
+        line.a7 = kBlocks + slot * 256, line.a8 = kBlockBytes | 1u << 16;
+        line.a9 = sequence % 5 % 2;
+        if (sequence % 7 % 2 != 0) {  // else an older sender's: read as it is asked for
+            line.hdr |= KM_FLAG_BLOCK << 8;
+        }
+        for (uint32_t word = 0; word < kBlockBytes / 4; word++) {
+            l1(line.a7)[word] = sequence;
+        }
+    }
     if (KM_ORDERED) {  // grid_store_left
         *in(KM_CONTROL_DONE + 16 * slot) = 0;
     }
@@ -427,3 +449,21 @@ def test_a_dram_read_that_does_not_land_ends_the_run_not_the_command(core, mover
 def test_a_plain_barrier_is_left_by_nothing_but_its_landing(core, mover):
     """Neither the abort nor the stop: such a core is the host's to reset."""
     ran(core, "stop", f"the {mover} in a barrier")
+
+
+UNREAD = """            if (!block_landed(0)) {
+                hand_off_exit();
+                return nullptr;
+            }
+"""
+
+
+def test_an_unread_block_lands_on_the_next_one_if_no_one_waits_for_it(tmp_path):
+    """Without the reader's wait before its next command: a block a handler left unread
+    lands last, and the command behind it takes the wrong one's words."""
+    core = built(
+        tmp_path, OVERLAY, MAIN, 5, ["KM_ORDERED=1"], ("km_worker.hpp", UNREAD)
+    )
+    done = subprocess.run(core, capture_output=True, text=True, timeout=60)
+    assert done.returncode != 0
+    assert "a command gave another's values" in done.stdout

@@ -1,5 +1,7 @@
 """Run: handles, batches, events and stopping, against a fake dispatcher."""
 
+from types import SimpleNamespace
+
 import fake_port
 import numpy as np
 import pytest
@@ -862,3 +864,20 @@ def test_wait_any_returns_the_first_event_of_a_set_and_forgets_only_it():
     assert run.wait_any([second]).handle == second
     with pytest.raises(ValueError, match="returned or forgotten"):
         run.wait_any([first])
+
+
+def test_a_command_with_a_block_says_so_and_no_other_does():
+    """The flag the reader goes by, whatever the plain arguments look like."""
+    program = Program("o", kernels="k", handlers={"go": 5}, ordered=True)
+    run, port, backend = make_run(program=program)
+    backend.block = lambda data: SimpleNamespace(address=4096, free=lambda: None)
+    backend.fence = lambda: None
+    looks = [0] * 7 + [4096, 200]
+    run.wait(run.submit("go", (0, 1), looks))
+    run.wait(list(run.submit_many("go", [0, 1], [1, 1], np.array([looks, looks]))))
+    with_one = run.submit("go", (0, 1), [3], block=np.arange(50, dtype=np.uint32))
+    run.wait(with_one)
+    flags = {number: words[1] >> 8 & 0xFF for number, words in port.ring.items()}
+    assert flags.pop(with_one) == abi.headers()["KM_FLAG_BLOCK"]
+    assert len(flags) == 3 and not any(flags.values())
+    assert port.ring[with_one][13:15] == [4096, 200]

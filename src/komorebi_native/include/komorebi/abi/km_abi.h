@@ -385,6 +385,9 @@
 /* dispatcher: one island's part of a group split over islands (the host sends the flat
  * line to each island): run here, never crossed. A spanning line crosses. */
 #define KM_FLAG_PART 16u
+/* a hint: a7 and a8 name a block (below), which an ordered program's reader then reads
+ * before the handler asks; without it, as it asks (32 is KMD_FLAG_DISPATCHER) */
+#define KM_FLAG_BLOCK 64u
 #define KM_GROUP_ALL(n) ((uint32_t)(n) << 16) /* first 0, count n */
 /* A command to the X280 thread of work cluster c (1 to 3): first is
    KM_GROUP_CLUSTER_BASE + c, count 1. No core has such a first. */

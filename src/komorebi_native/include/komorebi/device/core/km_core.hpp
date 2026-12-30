@@ -1537,33 +1537,54 @@ namespace km {
         // The command's block in copy area `area` (0 reader, 1 writer), read once per
         // command; 0 bytes for none, one over KM_BLOCK_BYTES, a bad address or bank.
         Block block_in(const km_command_t& command, uint32_t area) const {
-            const uint32_t bytes = command.a8 & KM_BLOCK_BYTES_MASK;
-            const uint32_t field = command.a8 >> KM_BLOCK_BANK_SHIFT;
-            if (
-                bytes == 0 || bytes > KM_BLOCK_BYTES || command.a7 % 64 != 0 ||
-                field > KM_BLOCK_BANKS
-            ) {
+            if (!names_block(command)) {
                 return {nullptr, 0};
             }
-            const uint32_t at = (
-                args_.control + KM_CONTROL_BLOCK + area * KM_BLOCK_AREA_BYTES
-            );
-            volatile tt_l1_ptr uint32_t* line = l1(at);
+            volatile tt_l1_ptr uint32_t* line = block_area(area);
             if (line[0] != command.sequence) {
-                const uint32_t bank = (
-                    field != 0 ? field - 1 : args_.me % KM_BLOCK_BANKS
-                );
-                noc_async_read(
-                    get_noc_addr_from_bank_id<true>(bank, command.a7),
-                    at + 64,
-                    (bytes + 63) / 64 * 64
-                );
-                if (!flushed(kFlushReads, area == 0 ? kStReader : kStWriter)) {
+                if (asked_ != command.sequence) {
+                    ask_block(command, area);
+                }
+                if (!block_landed(area)) {
                     return {nullptr, 0};
                 }
-                line[0] = command.sequence;
             }
-            return {line + 16, bytes};
+            return {line + 16, command.a8 & KM_BLOCK_BYTES_MASK};
+        }
+
+        // The block asked for and not waited for: block_in or block_landed does.
+        void ask_block(const km_command_t& command, uint32_t area) const {
+            const uint32_t field = command.a8 >> KM_BLOCK_BANK_SHIFT;
+            const uint32_t bank = field != 0 ? field - 1 : args_.me % KM_BLOCK_BANKS;
+            noc_async_read(
+                get_noc_addr_from_bank_id<true>(bank, command.a7),
+                reinterpret_cast<uint32_t>(block_area(area) + 16),
+                ((command.a8 & KM_BLOCK_BYTES_MASK) + 63) / 64 * 64
+            );
+            asked_ = command.sequence;
+        }
+
+        // The block asked for last is in its area: before that, another read into it
+        // could land first and be overwritten. False: gave up (recorded).
+        bool block_landed(uint32_t area) const {
+            if (asked_ == 0) {
+                return true;
+            }
+            if (!flushed(kFlushReads, area == 0 ? kStReader : kStWriter)) {
+                return false;
+            }
+            block_area(area)[0] = asked_;
+            asked_ = 0;
+            return true;
+        }
+
+        // Whether a7 and a8 can be read as a block's: its size, address and bank.
+        static bool names_block(const km_command_t& command) {
+            const uint32_t bytes = command.a8 & KM_BLOCK_BYTES_MASK;
+            return (
+                bytes != 0 && bytes <= KM_BLOCK_BYTES && command.a7 % 64 == 0 &&
+                command.a8 >> KM_BLOCK_BANK_SHIFT <= KM_BLOCK_BANKS
+            );
         }
 
         // command_gave_up for this tile (kStReader or kStWriter).
@@ -1578,12 +1599,18 @@ namespace km {
         }
 
     private:
+        // Copy area `area`: a line, word 0 the sequence read in, then the block.
+        volatile tt_l1_ptr uint32_t* block_area(uint32_t area) const {
+            return control(KM_CONTROL_BLOCK + area * KM_BLOCK_AREA_BYTES);
+        }
+
         Args args_;
         uint32_t rank_offset_;  // rank of core 0: the island's first rank less its base
         uint32_t role_;
         uint32_t index_ = 0;             // commands this kernel took (EXIT aside)
         mutable uint32_t produces_ = 0;  // bit cb: filled through a timed wait
         mutable uint32_t consumes_ = 0;  // bit cb: drained through a timed wait
+        mutable uint32_t asked_ = 0;     // the command whose block is under way, or 0
     };
 
 }  // namespace km

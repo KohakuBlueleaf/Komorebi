@@ -495,8 +495,9 @@ buffer; compute, busy until then, found pages at its next wait and took them for
 The clear then counted more pages taken than sent. A consumer's wait now looks at the
 abort word after it has found its pages: the next command's can be there only once that
 word is set. The test is
-[test_give_up_whole_core.py](../../tests/core/native/one_core/test_give_up_whole_core.py): all five
-kernels of a core as threads, each way to be stuck, and the values of the commands after.
+[test_give_up_whole_core.py](../../tests/core/native/one_core/test_give_up_whole_core.py):
+all five kernels of a core as threads, each way to be stuck, and the values of the
+commands after.
 
 Described in [Host API, a group switches program](host.md#a-group-switches-program) and
 [Overlays, a group switches program](overlays.md#a-group-switches-program).

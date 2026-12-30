@@ -548,11 +548,23 @@ namespace km {
                 return nullptr;
             }
 #endif
+#if KM_ORDERED  // a handler may have left its block unread: refused, given up
+            if (!block_landed(0)) {
+                hand_off_exit();
+                return nullptr;
+            }
+#endif
             trace_.put(sequence, kTraceSeen, taken);
             trace_.put(sequence, kTraceExtra, passes);
             add_sat(state() + kStRuns, 1);
             hand_off(sequence);
-            return const_cast<const km_command_t*>(job);
+            const km_command_t* command = const_cast<const km_command_t*>(job);
+#if KM_ORDERED  // the block meanwhile: Reader::block waits for it
+            if ((flags(*command) & KM_FLAG_BLOCK) != 0 && names_block(*command)) {
+                ask_block(*command, 0);
+            }
+#endif
+            return command;
         }
 
         // False when the bound changed in the pass: it may cover a line written before

@@ -89,8 +89,10 @@ Ring calls, `kmx_spawn`, `kmx_join`, `kmx_parallel`, `kmx_parallel_all`, `kmx_po
 program), `group = first | count << 16`, arguments `a0` to `a9`; the
 library writes `sequence` and the landing words. Flags: `KM_FLAG_EXCLUSIVE` (submitted only when no
 group in flight overlaps it), `KM_FLAG_RESULT` (the group leader's `writer.result(value)`
-is returned in the event's `ticks`), `KM_FLAG_QUEUE` (the kernel chooses `first`). A
-command that cannot be submitted now is rejected at once (`KM_EVENT_REJECTED`, auxiliary 11) and the
+is returned in the event's `ticks`), `KM_FLAG_QUEUE` (the kernel chooses `first`),
+`KM_FLAG_BLOCK` (a hint beside `kmx_block`, which does not set it: an ordered program's
+reader may read the block before the handler asks; not for a chain, whose `a7` and `a8`
+name its records). A command that cannot be submitted now is rejected at once (`KM_EVENT_REJECTED`, auxiliary 11) and the
 kernel then sends one `KMX_EVENT_WAKE` (handle 0) when a slot frees or the queue submits a
 job: the command may be submitted again after it. The kernel's other rejections are its README's ("Rejected commands"), and STOP, EXIT, RUN and
 CANCEL from a thread are rejected with auxiliary 1.

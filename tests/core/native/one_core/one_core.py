@@ -10,14 +10,15 @@ import pytest
 ROOT = Path(__file__).resolve().parents[4]
 NATIVE = ROOT / "src" / "komorebi_native"
 
-# `shared` is what all CPUs see beside L1; CPU 0 to 2 compute, 3 reader, 4 writer.
-# The NoC has one core and one memory: a transfer lands at once, no read under `lost`.
+# `shared` is what all see beside L1; CPU 0 to 2 compute, 3 and 4 the movers. A write
+# lands at once; a read at its CPU's next look for its reads, the latest first.
 METAL = r"""
 #pragma once
 #include <stdint.h>
 #include <atomic>
 #include <thread>
 #include <type_traits>
+#include <vector>
 typedef unsigned int uint;
 #define tt_l1_ptr
 #define tt_reg_ptr
@@ -118,10 +119,13 @@ template <bool> struct InterleavedAddrGen {
         return bank_base_address + page * page_size;
     }
 };
+struct Read {
+    uint64_t from;
+    uint32_t to, bytes;
+};
+inline std::vector<Read> under_way;  // this CPU's
 inline void noc_async_read(uint64_t from, uint32_t to, uint32_t bytes) {
-    for (uint32_t i = 0; i < bytes; i += 4) {
-        *at(to + i) = *at(from + i);
-    }
+    under_way.push_back({from, to, bytes});
 }
 inline void noc_async_write(uint32_t from, uint64_t to, uint32_t bytes) {
     for (uint32_t i = bytes; i > 0; i -= 4) {  // an acknowledgement's word 0 last
@@ -146,7 +150,19 @@ inline uint32_t NOC_CMD_BUF_READ_REG(uint32_t, uint32_t, uint32_t) { return 0; }
 inline void NOC_CMD_BUF_WRITE_REG(uint32_t, uint32_t, uint32_t, uint32_t) {}
 inline uint64_t NOC_XY_ADDR(uint32_t, uint32_t, uint32_t address) { return address; }
 #define LANDED(name) inline bool name(uint32_t) { return true; }
-inline bool ncrisc_noc_reads_flushed(uint32_t) { return !shared->lost; }
+inline bool ncrisc_noc_reads_flushed(uint32_t) {
+    if (shared->lost) {
+        return false;
+    }
+    if (!under_way.empty()) {
+        const Read read = under_way.back();
+        under_way.pop_back();
+        for (uint32_t i = 0; i < read.bytes; i += 4) {
+            *at(read.to + i) = *at(read.from + i);
+        }
+    }
+    return under_way.empty();
+}
 inline void noc_async_read_barrier() {
     while (!ncrisc_noc_reads_flushed(0)) {
         std::this_thread::yield();
@@ -246,10 +262,22 @@ def mover(folder, source, *defines):
     return [program]
 
 
-def built(folder, overlay, main, cpus, defines=()):
+def without(include, header, text):
+    """Takes `text`, which `header` holds once, out of the copy in `include`: a test of
+    what the kernels do without it."""
+    path = include / "device" / header
+    source = path.read_text()
+    assert source.count(text) == 1, f"{header}: {text}"
+    path.write_text(source.replace(text, ""))
+
+
+def built(folder, overlay, main, cpus, defines=(), leave_out=None):
     """[the program `main`, a library a CPU of the first `cpus`]: a run's kernels, with
-    `overlay` (C++) in the place of the overlays' header."""
+    `overlay` (C++) in the place of the overlays' header; `leave_out`: (header, text)
+    for without()."""
     compiler, include = stood_in(folder)
+    if leave_out is not None:
+        without(include, *leave_out)
     (include / "device" / "overlays" / "km_overlay.hpp").write_text(overlay)
     (folder / "main.cpp").write_text(main)
     flags = [compiler, "-std=c++17", "-O1", "-w", "-fpermissive", "-pthread"]
