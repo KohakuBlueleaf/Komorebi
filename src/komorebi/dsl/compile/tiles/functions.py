@@ -1636,6 +1636,7 @@ def chunk_rows_buffer(compiled, cxx, node, pages=1):
             ),
         )
         compiled.unpack_fp32.add(name)
+        compiled.summed_fields.add(name)  # pack writes it: one of its formats
     return name
 
 

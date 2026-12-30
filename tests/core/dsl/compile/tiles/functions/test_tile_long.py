@@ -11,7 +11,8 @@ from komorebi.device.tensor import Tensor
 from komorebi.dsl.compile.records import Refused
 from komorebi.dsl.compile.tiles.functions import known_count
 from komorebi.dsl.compiler import compile_class
-from komorebi.dsl.program import movement_source
+from komorebi.dsl.program import compute_source, movement_source
+from komorebi.dsl.program_sources import mixed_formats
 
 W = 32  # tiles a row
 
@@ -22,6 +23,11 @@ def layer(row, weight, bias):
     d = row - mean.col()
     var = km.reduce_sum(d * d, exact=True) * (1.0 / (32 * W))
     return d * km.rsqrt(var + 1e-5).col() * weight.row() + bias.row()
+
+
+@km.tile_function
+def scaled(row):
+    return row * km.rsqrt(km.reduce_sum(row * row, exact=True) + 1e-6).col()
 
 
 @km.tile_function
@@ -48,6 +54,16 @@ class Plain(km.Program):
         results = km.Stream(out.pages(0, 2 * W), write=True, block=8)
         for t in km.Stream(x.pages(0, 2 * W), block=8, row=W):
             results.push(t)
+
+
+class Whole(km.Program):
+    """Wide rows of a block each, the result in the stream's own format."""
+
+    @km.handler
+    def rows(self, x: km.Tensor, out: km.Tensor):
+        results = km.Stream(out.pages(0, 2 * W), write=True, block=W)
+        for row in km.Stream(x.pages(0, 2 * W), block=W, row=W):
+            results.push(scaled(row))
 
 
 class Counted(km.Program):
@@ -217,6 +233,11 @@ def built(cls):
         tensors["b"] = Tensor(Pages(4096), (64, 32 * W), "float32", "tile")
     if cls is Plain:
         tensors = {n: tensors[n] for n in ("x", "out")}
+    if cls is Whole:
+        tensors = {
+            n: Tensor(Pages(2048), (64, 32 * W), "bfloat16", "tile")
+            for n in ("x", "out")
+        }
     return compile_class(cls, {}, tensors)
 
 
@@ -226,6 +247,15 @@ def test_the_row_is_read_once_a_pass_and_written_in_the_last():
     assert pages["kChunkRowsLayer"] == (4,)  # a pair a row, 2 rows
     # one read of the row a pass (3 passes), not one a use: values cannot show it
     assert ", 3, kRead0, kRead0Pattern" in movement_source(compiled)
+
+
+def test_the_per_row_values_beside_a_bf16_result_set_the_packer():
+    """Their page is float32 whatever the result is: the pack CPU writes both."""
+    compiled = built(Whole)
+    assert mixed_formats(compiled) == (True, True)
+    source = compute_source(compiled)
+    values = source.index("KM_PACK_FORMAT(kChunkRowsScaled);")
+    assert source.index("KM_PACK_FORMAT(km_out0);") > values
 
 
 def test_what_the_passes_do_not_take_is_refused():
