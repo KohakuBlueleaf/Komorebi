@@ -29,11 +29,13 @@ def down(x):
 
 def cls_for(fn):
     class G(km.Program):
+        step = fn
+
         @km.handler
         def run(self, x: km.Tensor, out: km.Tensor):
             results = km.Stream(out.pages(0, 2), write=True)
             for t in km.Stream(x.pages(0, 2)):
-                results.push(fn(t))
+                results.push(self.step(t))
 
     return G
 
