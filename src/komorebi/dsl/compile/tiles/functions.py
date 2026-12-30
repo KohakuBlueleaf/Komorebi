@@ -767,7 +767,8 @@ def tile_call(frame, node, call, name, pushed=False):
             node,
             f"{', '.join(scalars.values())}: a run-time scalar of a tile function "
             "called on a row: the row form's numbers are immediates",
-            "call it on a stream's tiles, one tile a side",
+            f"give a number the build knows, a km.{spelling('constant')} of the "
+            "class, or call it on a stream's tiles, one tile a side",
         )
     formats = []
     for item, field in operands:

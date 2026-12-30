@@ -1608,6 +1608,23 @@ as that call alone holds it (filled before the loop, read by `.row()` or `.col()
 alone). A tile function called outside a handler's tile line or a tile function raises
 by name.
 
+**A number given to a tile function.** An argument the build knows as a number is no
+tile: a literal, a constant of the class (`self.WIDE`) or of the module, or arithmetic of
+them (`+ - * / // % **`), by place or by name; a parameter with a number as its default
+may be left out. The function is traced with that number, an immediate of its code, so
+that it costs nothing a tile; `out.push(self.norm(row, 32 * self.WIDE))` serves rows of
+every width the class is built for:
+
+```python
+@km.tile_function
+def norm(row, columns, eps=1e-6):
+    mean = km.reduce_sum(row * row, exact=True) * (1 / columns)
+    return row * km.rsqrt(mean + eps).col()
+```
+
+A number that differs from command to command is a float word, below. The test is
+[test_numbers_given.py](../../tests/core/dsl/compile/tiles/functions/test_numbers_given.py).
+
 **A float word in tile arithmetic.** A handler parameter `scale: float` is one command
 word, the value's float32 bits (the host packs it at submit and in a chain's calls). In
 a tile expression (`results.push(x * scale)`) or as a tile function's argument

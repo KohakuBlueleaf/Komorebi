@@ -4,6 +4,7 @@ Python: calling one outside a class's handler raises ProgramError.
 """
 
 import ast
+import functools
 import inspect
 import numbers
 import operator
@@ -1302,9 +1303,27 @@ class TileFunction:
         self.tolerance = tolerance
         self.fidelity = fidelity
         self.name = function.__name__
+        self.bound = {}  # {the numbers given, as text: the function with them bound}
 
     def __get__(self, program, owner=None):
         return self
+
+    def given(self, values):
+        """The tile function with `values` {parameter: number} bound: the others are
+        its parameters, and the same numbers give the same function."""
+        key = repr(sorted(values.items()))
+        if key not in self.bound:
+            signature = inspect.signature(self.function)
+            left = [p for p in signature.parameters.values() if p.name not in values]
+            names = [p.name for p in left]
+
+            @functools.wraps(self.function)
+            def function(*tiles):
+                return self.function(**dict(zip(names, tiles, strict=True)), **values)
+
+            function.__signature__ = signature.replace(parameters=left)
+            self.bound[key] = TileFunction(function, self.tolerance, self.fidelity)
+        return self.bound[key]
 
     def __call__(self, *args, **kwargs):
         if trace.tracing():  # called in a tile function or a tile expression

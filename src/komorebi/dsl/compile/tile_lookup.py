@@ -32,6 +32,8 @@ def tile_function_of(frame, node):
     module's), or None."""
     if not isinstance(node, ast.Call):
         return None
+    if hasattr(node, "km_function"):  # with its numbers bound (numbers_given)
+        return node.km_function
     if id(node) in frame.expression_calls:
         return frame.expression_calls[id(node)][1]
     func = node.func

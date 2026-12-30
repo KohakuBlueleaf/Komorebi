@@ -21,7 +21,7 @@ from komorebi.dsl.compile.source import (
     refuse,
     source_of,
 )
-from komorebi.dsl.compile.tiles import wholes
+from komorebi.dsl.compile.tiles import numbers_given, wholes
 from komorebi.dsl.front import front
 from komorebi.dsl.front.names import kind_of, spelling
 from komorebi.dsl.front.nodes import Glue, Line
@@ -40,6 +40,7 @@ def frame_of(compiled, method, names, plan, tensors):
     file = file_of(method.function)
     frame.where = Where(compiled.name, method.name, lines, first, file)
     compiled.handler_files[method.name] = file
+    numbers_given.lower(frame)
     frame.assigned = scope.assigned_names(frame)
     frame.dynamic = messages.arrives(frame)
     frame.statements = partial(statements.statements, frame)
