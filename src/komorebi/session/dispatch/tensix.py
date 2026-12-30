@@ -4,8 +4,8 @@ native port (TensixPort) that writes its host ring and reads its events."""
 
 import functools
 import hashlib
-import random
 import re
+import secrets
 import struct
 import time
 from pathlib import Path
@@ -204,7 +204,7 @@ def thread_kernel(thread, programs=()):
     out = native.cache_directory() / "td-thread" / f"thread-{key}.cpp"
     if not out.is_file():
         out.parent.mkdir(parents=True, exist_ok=True)
-        part = out.with_suffix(f".{random.getrandbits(32):08x}")
+        part = out.with_suffix(f".{secrets.token_hex(4)}")
         part.write_text(text)
         part.replace(out)
     return out
@@ -462,7 +462,7 @@ class TensixDispatch:
             # its link line (link_area.line): commands across islands, td_link.hpp
             "link": link_words(bytes(options.get("link") or b"")),
         }
-        self.tag = random.randrange(1, 0xFFFF, 2)
+        self.tag = 2 * secrets.randbelow(0x7FFF) + 1  # odd, below 0xFFFF
         return self.tag
 
     def start_words(self, control):

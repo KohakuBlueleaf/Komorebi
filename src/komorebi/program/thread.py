@@ -5,7 +5,7 @@ regions through `regions` (see ThreadRun).
 """
 
 import functools
-import random
+import secrets
 import struct
 import time
 from collections.abc import Callable
@@ -512,7 +512,7 @@ def ports_area(ports):
 
 def new_check_value():
     """A random nonzero 64-bit value for the check line."""
-    return random.getrandbits(64) | 1
+    return secrets.randbits(64) | 1
 
 
 class ThreadResult(NamedTuple):

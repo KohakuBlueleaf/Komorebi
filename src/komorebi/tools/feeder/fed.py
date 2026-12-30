@@ -3,7 +3,7 @@
 The host writes inputs and zeroed control blocks before the launch and reads results
 only after every kernel returned."""
 
-import random
+import secrets
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -141,7 +141,7 @@ class Fed:
         queue_bytes), status lines on the feeder, its arguments before the program's."""
         session, mhz = self.session, self.mhz
         command_count = len(commands)
-        tag = (random.getrandbits(16) | 1) & 0xFFFF
+        tag = secrets.randbits(16) | 1
         control = self.control_blocks()
         control_addr = control.address
         core_table = np.zeros((1, CONSTANTS["KM_CORES_MAX"]), dtype=np.uint64)
