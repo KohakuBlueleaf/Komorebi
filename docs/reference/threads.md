@@ -544,7 +544,7 @@ prefix sum on an input fetched from bank 7, which cluster 1 cannot read.
 | stack | 32 KiB per core |
 | libraries | none: a struct assignment or a large zero initialiser may become a `memset` call that does not link |
 | start-up | floating point and vector on; the L2 prefetchers set to the documented values unless `prefetch="keep"`; argument block, regions and bank checked; then `kmx_main` on core 0, spawns served on cores 1 to 3; after it, every region given back |
-| build | `Thread.sources` with `Thread.includes` and `Thread.defines`, compiled with the dispatcher's toolchain into the build cache |
+| build | `Thread.sources` with `Thread.includes` and `Thread.defines`, compiled with the dispatcher's toolchain into the build cache; built again when a file that the last build read has changed: a source, or a header it includes at any depth |
 
 ## Memory
 

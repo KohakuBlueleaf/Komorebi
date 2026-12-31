@@ -29,6 +29,18 @@ def package_directory():
     return Path(__file__).resolve().parent
 
 
+def file_digest(path):
+    """The sha256 of a file, hashed once a process while its size and time stay (the
+    parts of a load include the same headers)."""
+    found = os.stat(path)
+    return _digest(str(path), found.st_size, found.st_mtime_ns, found.st_ctime_ns)
+
+
+@functools.cache
+def _digest(path, *stamp):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
 @functools.cache
 def code_key(*names):
     """A short hash of the package's Python source: the files or folders `names`

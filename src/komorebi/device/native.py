@@ -5,10 +5,13 @@ package, else built once against the tt-metal tree into a cache directory.
 """
 
 import argparse
+import contextlib
 import hashlib
 import importlib.machinery
 import importlib.util
+import json
 import os
+import re
 import shutil
 import socket
 import sys
@@ -102,16 +105,24 @@ def inputs_key(commands, sources):
     return digest.hexdigest()[:16]
 
 
+@contextlib.contextmanager
+def scratch(name):
+    """A temporary directory in the cache, on the disk of what is moved out of it."""
+    cache_directory().mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix=f".{name}-", dir=cache_directory()))
+    try:
+        yield work
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
 def build_whole(out, make):
     """Builds `out` with make(path) into a temporary directory beside it, then moves
     it into place: an interrupted or concurrent build never leaves a partial file."""
-    out.parent.mkdir(parents=True, exist_ok=True)
-    work = Path(tempfile.mkdtemp(prefix=f".{out.parent.name}-", dir=out.parent.parent))
-    try:
+    with scratch(out.parent.name) as work:
         make(work / out.name)
+        out.parent.mkdir(exist_ok=True)
         os.replace(work / out.name, out)
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
 
 
 def _require_native():
@@ -162,11 +173,29 @@ def image_path(tree=None, defines=()):
     return out
 
 
+def compiled_from(work):
+    """Every file that the compiles in `work` read, as the compiler's -MD lists them."""
+    found = set()
+    for listed in work.glob("*.d"):
+        text = listed.read_text().replace("\\\n", " ").partition(":")[2]
+        names = re.split(r"(?<!\\)\s+", text.strip())
+        found |= {re.sub(r"\\([ #])", r"\1", name) for name in names if name}
+    return sorted({str(Path(name).resolve()) for name in found})
+
+
+def image_of(key, files):
+    """Where a thread's image lies: named by its build's key and what `files` hold."""
+    digest = hashlib.sha256(key.encode())
+    for path in files:
+        digest.update(f"{path} {_env.file_digest(path)}\n".encode())
+    return cache_directory() / f"thread-{digest.hexdigest()[:16]}" / "thread.bin"
+
+
 def thread_image(thread, tree=None, programs=(), check=None):
-    """The image of a program's X280 thread (`komorebi.program.thread.Thread`): its
-    sources linked with the kmx library, built once into the cache; `programs`: the
-    run's programs when it has several (their numbers and handlers defined for the C).
-    `check`: called before a build only; false: nothing is built, None."""
+    """The image of a program's X280 thread (program.thread.Thread), linked with kmx,
+    built once into the cache for the files its build read; `programs`: the run's when
+    it has several (their numbers and handlers defined for the C). `check`: called
+    before a build only; false: nothing is built, None."""
     tree = _tree(tree)
     sources = [*thread.source_paths(), kmx_directory() / "kmx.c"]
     extra = [Path(i) for i in thread.includes]
@@ -179,21 +208,33 @@ def thread_image(thread, tree=None, programs=(), check=None):
         [kmx_directory(), *includes(), *extra],
         defines,
     )
-    key = inputs_key(commands, [*sources, kmx_directory(), *includes(), *extra])
-    out = cache_directory() / f"thread-{key}" / "thread.bin"
-    if not out.is_file():
-        if check is not None and not check():
-            return None
-        build_whole(
-            out,
-            lambda path: build.build_image(
-                tree,
-                path,
-                sources,
-                includes=[kmx_directory(), *includes(), *extra],
-                defines=defines,
-            ),
+    key = inputs_key(commands, sources)
+    # the files its last build read, with which another of the same commands is found
+    read = cache_directory() / "thread-files" / f"{key}.json"
+    if read.is_file():
+        files = json.loads(read.read_text())
+        if all(Path(path).is_file() for path in files):
+            out = image_of(key, files)
+            if out.is_file():
+                return out
+    if check is not None and not check():
+        return None
+    with scratch("thread") as work:
+        build.build_image(
+            tree,
+            work / "thread.bin",
+            sources,
+            includes=[kmx_directory(), *includes(), *extra],
+            defines=defines,
+            listed=True,
         )
+        files = compiled_from(work)
+        out = image_of(key, files)
+        for folder in (out.parent, read.parent):
+            folder.mkdir(exist_ok=True)
+        (work / read.name).write_text(json.dumps(files))
+        os.replace(work / "thread.bin", out)
+        os.replace(work / read.name, read)
     return out
 
 

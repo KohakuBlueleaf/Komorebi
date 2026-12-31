@@ -96,6 +96,72 @@ def test_the_key_follows_the_build_inputs(tmp_path, monkeypatch):
     assert native.image_path(tree) != image
 
 
+class Thread:
+    """What native.thread_image reads of a thread."""
+
+    def __init__(self, source, defines=None):
+        self.source, self.defines, self.includes = source, defines or {}, ()
+
+    def source_paths(self):
+        return [self.source]
+
+    def all_defines(self, programs=()):
+        return self.defines
+
+
+@pytest.fixture
+def threads(tmp_path, monkeypatch):
+    """(a thread whose source includes words.h beside it, that includes deep/er.h; the
+    builds made); a build reads those three, and its image holds what they say."""
+    tree = make_tree(tmp_path / "tree")
+    monkeypatch.setenv(native.CACHE_VARIABLE, str(tmp_path / "cache"))
+    folder = tmp_path / "a thread"
+    (folder / "deep").mkdir(parents=True)
+    source, words, deeper = names = [
+        folder / name for name in ("t.c", "words.h", "deep/er.h")
+    ]
+    for path in names:
+        path.write_text(path.name)
+    built = []
+
+    def fake(tree_, out, sources, includes=(), defines=(), listed=False):
+        assert listed and source in sources
+        built.append(out)
+        read = f"{source} {folder}/deep/../words.h \\\n {deeper}"
+        listed_as = read.replace("a thread", "a\\ thread")
+        out.with_name("t.x280.d").write_text(f"{out.parent}/t.x280.o: {listed_as}\n")
+        out.write_text("".join(p.read_text() for p in names) + str(defines))
+
+    monkeypatch.setattr(build, "build_image", fake)
+    return tree, source, words, deeper, built
+
+
+def test_a_threads_image_is_of_the_files_it_was_built_from(threads):
+    tree, source, words, deeper, built = threads
+    first = native.thread_image(Thread(source), tree)
+    assert native.thread_image(Thread(source), tree) == first and len(built) == 1
+    for header in (words, deeper):
+        before = header.read_text()
+        header.write_text("another")
+        changed = native.thread_image(Thread(source), tree)
+        assert changed != first and "another" in changed.read_text()
+        header.write_text(before)  # as at first: its image is there still
+        count = len(built)
+        assert native.thread_image(Thread(source), tree) == first
+        assert len(built) == count
+    other = native.thread_image(Thread(source, {"N": 2}), tree)
+    assert other != first and "N=2" in other.read_text()
+
+
+def test_a_threads_image_is_built_again_without_a_file_of_it(threads):
+    tree, source, words, _, built = threads
+    native.thread_image(Thread(source), tree, check=lambda: True)
+    assert native.thread_image(Thread(source), tree, check=lambda: False).is_file()
+    words.unlink()
+    assert native.thread_image(Thread(source), tree, check=lambda: False) is None
+    assert len(built) == 1
+
+
 def test_an_interrupted_build_leaves_no_entry(tmp_path, monkeypatch):
     tree = make_tree(tmp_path / "tree")
     monkeypatch.setenv(native.CACHE_VARIABLE, str(tmp_path / "cache"))

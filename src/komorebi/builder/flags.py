@@ -170,11 +170,11 @@ def cxx_commands(kind, tree, out, source, includes=(), defines=()):
     return compile_command, link_command
 
 
-def image_commands(tree, out, sources, includes=(), defines=()):
+def image_commands(tree, out, sources, includes=(), defines=(), listed=False):
     """The commands that build one X280 image: compile each source, link, objcopy.
 
     `includes` and `defines` go to every compile, ahead of the runtime's include
-    directory.
+    directory. `listed`: each compile lists the files it read in a .d beside its object.
     """
     gcc = _env.sfpi_bin(tree) / "riscv-tt-elf-gcc"
     objcopy = _env.sfpi_bin(tree) / "riscv-tt-elf-objcopy"
@@ -187,6 +187,7 @@ def image_commands(tree, out, sources, includes=(), defines=()):
         f"-I{include_path}" for include_path in includes
     ]
     cflags.append(f"-I{include}")
+    cflags += ["-MD"] if listed else []
     out = Path(out)
     commands, objects = [], []
     for source in sources:
@@ -228,7 +229,8 @@ def build_cxx(kind, tree, out, source, includes=(), defines=()):
     run(cxx_commands(kind, tree, out, source, includes, defines))
 
 
-def build_image(tree, out, sources, includes=(), defines=()):
-    """Compiles and links one X280 image into `out` (a .bin; the .elf is beside it)."""
+def build_image(tree, out, sources, includes=(), defines=(), listed=False):
+    """Compiles and links one X280 image into `out` (a .bin; the .elf is beside it, and
+    with `listed` image_commands' lists)."""
     Path(out).parent.mkdir(parents=True, exist_ok=True)
-    run(image_commands(tree, out, sources, includes, defines))
+    run(image_commands(tree, out, sources, includes, defines, listed))
