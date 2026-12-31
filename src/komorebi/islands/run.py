@@ -688,6 +688,10 @@ class IslandRun(TreeCalls, RunCalls):
                 ) from None
             raise self._error(error, island) from None
 
+    def added_l1(self):
+        """Run.added_l1 of the island that has the least: a class goes to all."""
+        return min(run.added_l1() for run in self.runs)
+
     def remove(self, program):
         """Run.remove on every island's run, their commands ended first."""
         if not hasattr(self.runs[0], "stands_in"):  # a prebuild's has none under way

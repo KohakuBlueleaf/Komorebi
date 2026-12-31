@@ -310,7 +310,8 @@ and its handler with the words `run.thread_words(handler, args)` gives
 ([threads](threads.md#a-class-added-to-the-live-run)). The refusals:
 [classes](classes.md#another-class-added-to-a-live-run).
 
-`run.added_l1()` is the bytes of a core's L1 that an added class's buffers may take.
+`run.added_l1()` is the bytes of a core's L1 that an added class's buffers may take (over
+several islands: of the one with the least).
 `run.remove(project)` takes an added class out again, so that a run may be given more
 classes in its life than it holds at once:
 
