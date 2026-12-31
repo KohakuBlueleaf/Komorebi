@@ -22,8 +22,11 @@ namespace km {
     // rows of tiles for itself. Of each, in words of the plan:
     constexpr uint32_t kTurnsJobs = 22;
     constexpr uint32_t kTurnsJobWords = 6;  // first read, reads, first copy, copies,
-    constexpr uint32_t kTurnsTiles = 4;     // the tiles it makes,
+    constexpr uint32_t kTurnsTiles = 4;     // the tiles it makes | kTurnsCleared,
     constexpr uint32_t kTurnsOwn = 5;       // 0: a block to cast; n: own buffer n - 1's
+
+    // Its last copies are zeros over rows of tiles that are read whole.
+    constexpr uint32_t kTurnsCleared = 1u << 31;
 
     // A read: a page, its tile of the block or its place among the staged rows (they
     // come first), then the copies possible once it and those before it have landed.
@@ -251,7 +254,7 @@ namespace km {
         // The block made here into every core's slot, this one's too, acknowledged,
         // then its VALID.
         bool spread_all(uint32_t block, uint32_t ranks) {
-            const uint32_t bytes = job()[kTurnsTiles] * tile_bytes_;
+            const uint32_t bytes = (job()[kTurnsTiles] & ~kTurnsCleared) * tile_bytes_;
             const auto line = [&](uint32_t address) {
                 return (
                     get_noc_multicast_addr(
@@ -331,7 +334,8 @@ namespace km {
             }
             const volatile tt_l1_ptr uint32_t* words = job();
             const uint32_t reads = words[1], copies = words[3];
-            const uint32_t tiles = words[kTurnsTiles], own = words[kTurnsOwn];
+            const uint32_t tiles = words[kTurnsTiles] & ~kTurnsCleared;
+            const uint32_t own = words[kTurnsOwn];
             if (to_ == 0 && ((own == 0 && !near()) || !begun(own, tiles))) {
                 return;
             }
@@ -357,7 +361,13 @@ namespace km {
                     ready_ = read[2];
                 }
             }
-            if (landed_ == reads) {
+            if (
+                landed_ == reads && ready_ != copies &&
+                (
+                    !(words[kTurnsTiles] & kTurnsCleared) ||
+                    ncrisc_noc_reads_flushed(noc_index)
+                )
+            ) {
                 ready_ = copies;
             }
             const uint32_t last = copied_ + most < ready_ ? copied_ + most : ready_;

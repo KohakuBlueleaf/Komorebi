@@ -10,13 +10,14 @@ from pathlib import Path
 
 import numpy as np
 
+from komorebi.dsl import padding
 from komorebi.dsl.files import builds, camel, put, text_key
 from komorebi.dsl.front import front
 from komorebi.dsl.front.names import spelling
 from komorebi.dsl.program import constants_given
 from komorebi.dsl.threads.owner import constants_known, no_host
 from komorebi.dsl.threads.regular import index, reader
-from komorebi.dsl.threads.regular.plan import MHZ, WINDOW, Operand, Plan, Work
+from komorebi.dsl.threads.regular.plan import MHZ, ROWS, WINDOW, Operand, Plan, Work
 from komorebi.errors import L1RoomError, ProgramError
 
 SPARE = 64 * 1024  # of a core's L1, left for the plan's words and the output's rows
@@ -97,6 +98,7 @@ def make(
         form=form,
         **{name: tensors[name] for name in parameters(thread)},
     )
+    padded(thread, getattr(lowered, thread.name), tensors)
     self.tables = {}  # last: a make refused before leaves no L1 taken
     try:
         for name in plan.sides:
@@ -114,6 +116,23 @@ def make(
     )
     self.report = lambda: made_report(self)
     self.free = lambda: [table.free() for table in self.tables.values()]
+
+
+def padded(thread, method, tensors):
+    """Refuses an end that reads along a padded axis, whatever the padding holds. The
+    loop's products are kept from it by edges(), but for block float weights: a submit
+    looks at the marks of those."""
+    if method.padding is None:
+        return
+    blocks = any(tensors[a.tensor].dtype.startswith("bfp") for a in thread.rights)
+    products, method.padding.products = method.padding.products, []
+    anything = {}
+    for name, tensor in tensors.items():
+        anything[name] = held = copy.copy(tensor)
+        held.padding, held.padding_by = "dirty", "whatever made it"
+    padding.checked(method.name, method.padding, anything)
+    if blocks:
+        method.padding.products = products
 
 
 def ranks_of(session):
@@ -155,6 +174,7 @@ def work(thread, tensors):
         len(thread.products),
         *thread.steps(),
     )
+    edges(thread, made, output)
     for ways, other in (
         (made.left + made.left_end, j),
         (made.right + made.right_end, i),
@@ -196,9 +216,18 @@ def operand(thread, access, names, counts, tensors, output):
     # an axis of one for the own index or the turn that it does not name
     sides = (*given.values(), 1, 1)[:2]
     rows, columns = (each.reshape(*sides, -1) for each in (rows, columns))
-    if thread.own[0] in names and rows.shape[-1] > 1:  # rows past the output's own
-        valid = (output.logical or output.shape)[-2]
-        past = np.arange(sides[0] * rows.shape[-1]).reshape(sides[0], 1, -1) >= valid
+    past = False  # rows past the output's own
+    if thread.own[0] in names and rows.shape[-1] > 1:
+        side, valid = output.shape[-2], (output.logical or output.shape)[-2]
+        if side < math.prod(output.shape[:-1]) and side != valid:
+            reader.refuse(
+                thread.where,
+                node,
+                f"it is asked for rows, and {thread.write.tensor}'s matrices of "
+                f"{valid} rows each end inside a tile",
+                "index the tile, (i, k), or give matrices of whole tiles",
+            )
+        past = np.arange(sides[0] * ROWS).reshape(sides[0], 1, -1) >= valid
         rows = np.where(past, -1, rows)
 
     def refuse(at, row, column, height, pitch):
@@ -214,7 +243,116 @@ def operand(thread, access, names, counts, tensors, output):
             "bound the tensor's",
         )
 
-    return Operand(access.tensor, tensor, rows, columns, refuse)
+    return Operand(access.tensor, tensor, rows, columns, refuse, past)
+
+
+def edges(thread, made, output):
+    """What the tensors' last tiles hold past their edges is kept out of the output:
+    rows of the loop's tiles are cleared, and a read whose padding would be a value of
+    the output is refused."""
+    i, j = (np.full(n, ROWS) for n in made.threads)  # the output's own, of each tile
+    side, across = output.shape[-2:]
+    high, wide = (output.logical or output.shape)[-2:]
+    i[side // ROWS - 1 :: side // ROWS] = high - side + ROWS
+    j[-1] = wide - across + ROWS
+
+    def refused(access, why, instead):
+        node = next(
+            n
+            for n in ast.walk(thread.definition)
+            if isinstance(n, ast.stmt)
+            and n.lineno == access.line
+            and not isinstance(n, ast.For)
+        )
+        reader.refuse(thread.where, node, why, instead)
+
+    known = {}
+    for product in thread.products:
+        left, right = made.left[product.left], made.right[product.right]
+        access = thread.lefts[product.left]
+        width = (access.tensor, (left.tensor.logical or left.tensor.shape)[-1])
+        met = np.where(left.row_tile >= 0, left.wide, ROWS).min(0)
+        if ((left.wide != met) & (left.row_tile >= 0)).any():
+            refused(
+                access,
+                f"at one turn of {thread.loop} some of its tiles end inside, the last "
+                f"of {width[0]}'s {width[1]} columns, and others do not",
+                f"let {thread.loop} alone say the column, or give whole tiles",
+            )
+        if (
+            met.min() == ROWS
+            and width[1] % ROWS
+            and left.column.max() == left.pitch - 2
+        ):
+            refused(
+                access,
+                f"the loop's {thread.turns} turns leave out the last {width[1] % ROWS} "
+                f"of {width[0]}'s {width[1]} columns",
+                "count the tiles begun, -(-columns // 32)",
+            )
+        if (known.setdefault(product.right, met) != met).any():
+            refused(
+                thread.rights[product.right],
+                "it meets tiles that end at different columns",
+                "give the left tensors one width",
+            )
+        clear = np.minimum(np.minimum(right.high, met), right.clear)
+        if not right.tensor.dtype.startswith("bfp"):  # see padded()
+            right.clear = np.where(right.row_tile >= 0, clear, ROWS)
+    short = "give the output as many {} as that"
+    for access, each in zip(thread.lefts, made.left, strict=True):
+        if (each.high < i[:, None]).any():
+            rows = each.tensor.logical[-2]
+            refused(
+                access,
+                f"{access.tensor} has {rows} rows, and {thread.write.tensor} {high}",
+                short.format("rows"),
+            )
+    for access, each in zip(thread.rights, made.right, strict=True):
+        if (each.wide < j[:, None]).any():
+            columns = each.tensor.logical[-1]
+            refused(
+                access,
+                f"{access.tensor} has {columns} columns, and {thread.write.tensor} "
+                f"{wide}",
+                short.format("columns"),
+            )
+    ends = (("left", made.left_end), ("right", made.right_end), ("own", made.own))
+    reads = [*zip(thread.lefts, made.left, strict=True)]
+    reads += zip(thread.rights, made.right, strict=True)
+    reads += [
+        pair for way, some in ends for pair in zip(thread.ends(way), some, strict=True)
+    ]
+    for access, each in reads:
+        *batch, side_, _ = each.tensor.shape
+        reached = each.row_tile.max() // (side_ // ROWS) + 1
+        if reached < math.prod(batch):
+            refused(
+                access,
+                f"it reads {reached} of the {math.prod(batch)} matrices of "
+                f"{access.tensor}: tiles[row, column] counts the rows of all of them",
+                "give it without its leading dims, or let the row reach them all",
+            )
+    for way, operands in ends:
+        for access, each in zip(thread.ends(way), operands, strict=True):
+            rows = i[:, None] if way != "right" else i.max()
+            columns = {"left": j.max(), "right": j[:, None], "own": j[None, :]}[way]
+            if way == "left" and len(each.whole) == 1:
+                rows = i.max()
+            taken = thread.taken(access)
+            for given, needed, name, call in (
+                (each.high, rows, "rows", "row"),
+                (each.wide, columns, "columns", "col"),
+            ):
+                if taken != {call} and (given < needed).any():
+                    size = each.tensor.logical[-2 if call == "row" else -1]
+                    refused(
+                        access,
+                        f"{access.tensor} has {size} {name}, and {thread.write.tensor} "
+                        f"has values past them",
+                        f"take its first one for all, {access.text}.{call}(), or give "
+                        f"it as many {name}",
+                    )
 
 
 def parameters(thread):

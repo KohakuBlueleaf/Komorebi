@@ -17,6 +17,8 @@ RANKS = 16  # km_turns.hpp: the words of a plan's core indices
 HEAD = 6 + RANKS  # ... and all words before its jobs
 STAGED, ZEROS = 1 << 31, 1 << 31  # a read into the staged rows; a copy of zeros
 TENSOR = 28  # the bit from which a read names its tensor of the line's
+CLEARED = 1 << 31  # a job's tiles: some of its whole ones have rows to clear
+ZEROS_BYTES = 512  # what a core has of zeros to copy
 STEP_MOST = 2047  # rows between two of a copy's
 WINDOW = 2  # blocks of a cast in flight
 OWN_ROWS = 4  # rows of a core's own tiles in its L1, at most
@@ -38,30 +40,44 @@ MHZ = 1350
 
 class Operand:
     """A read of the thread: its tile (own, k), for each own index and turn k of the
-    loop, is a whole tile of its tensor (`whole`, its page) or made of rows. A read
-    after the loop has one turn; of a thread's own tile, own is i and k is j."""
+    loop (one after it; of a thread's own tile, own is i and k is j), is a whole tile of
+    its tensor (`whole`, its page) or made of rows. Of a tile, `high` rows and `wide`
+    columns are the tensor's; it is made zeros from row `clear` on."""
 
-    def __init__(self, name, tensor, rows, columns, refuse):
+    # `free`: the rows that no one looks at, past the output's own.
+    def __init__(self, name, tensor, rows, columns, refuse, free=False):
         self.name, self.tensor, self.known = name, tensor, {}
         self.pitch = tensor.shape[-1] // ROWS  # tiles a row of the tensor
         self.tile_bytes = tensor.page_bytes
         first = rows[..., 0]
         height = math.prod(tensor.shape[:-1])
-        valid = (tensor.logical or tensor.shape)[-2]
+        side = tensor.shape[-2]  # a matrix, padded to whole tiles as each of a batch is
+        valid, wide = (tensor.logical or tensor.shape)[-2:]
         if rows.shape[-1] == 1:  # an index of whole tiles
             self.whole = first >= 0
             self.row_tile = first
             self.rows = None
             inside = rows * ROWS < height
+            last = first % (side // ROWS) == side // ROWS - 1
+            self.high = np.where(last & self.whole, valid - side + ROWS, ROWS)
+            self.clear = np.full(first.shape, ROWS)
         else:
+            inside = rows < height
+            rows = np.where(rows % side < valid, rows, -1)  # none past its own rows
+            first = rows[..., 0]
             aligned = np.where(first >= 0, first, 0)[..., None] + np.arange(ROWS)
-            padded = (rows < 0) & (aligned >= valid)  # past the tensor's rows: zeros
+            zeros = (rows < 0) & ~np.broadcast_to(free, rows.shape)
+            padded = (rows < 0) & ~(zeros & (aligned % side < valid))
             self.whole = (first >= 0) & (first % ROWS == 0)
             self.whole &= ((rows == aligned) | padded).all(-1)
             self.row_tile = np.where(first >= 0, first // ROWS, -1)
             self.rows = rows
-            inside = rows < height
+            self.high = np.full(first.shape, ROWS)
+            some = self.whole & zeros.any(-1)
+            self.clear = np.where(some, zeros.argmax(-1), ROWS)
         self.column = columns.max(-1)
+        last = (self.column == self.pitch - 1) & (first >= 0)
+        self.wide = np.where(last, wide - (self.pitch - 1) * ROWS, ROWS)
         inside &= columns < self.pitch
         if not inside.all():
             at = tuple(int(n) for n in np.argwhere(~inside)[0])
@@ -100,8 +116,11 @@ class Operand:
 
     @cached_property
     def copies(self):
-        """The copies that make each tile, 0 for a whole one."""
+        """The copies that make each tile, 0 for a whole one with no row cleared."""
         counts = np.zeros(self.whole.shape, np.int64)
+        for clear in np.unique(self.clear[self.whole]):
+            cleared = self.whole & (self.clear == clear)
+            counts[cleared] = 2 * len(zeros_from(clear, self.tile_bytes))
         for own, k in np.argwhere(self.made):
             rows = np.full(ROWS, -1) if self.rows is None else self.rows[own, k]
             counts[own, k] = sum(2 * copies_of(run) for run in runs(rows))
@@ -128,6 +147,17 @@ class Operand:
             return len(whole)
         keys = np.column_stack([need[:, 0] // block, need[:, 1] // step, need[:, 2:]])
         return len(np.unique(keys, axis=0))
+
+
+def zeros_from(row, tile_bytes):
+    """(first row, rows) of the runs that make a tile zeros from `row` on: each inside a
+    face, and no longer than the zeros there are to copy."""
+    most = min(FACE, ZEROS_BYTES * 2 * ROWS // tile_bytes)
+    runs_ = []
+    while row < ROWS:
+        runs_.append((row, most - row % most))
+        row += most - row % most
+    return runs_
 
 
 KNOWN_RUNS = {}
@@ -611,7 +641,7 @@ class Block:
         self.row_tiles = sorted({row for _, row, _ in self.staged})
         self.columns = sorted({(tensor, column) for tensor, _, column in self.staged})
         self.pitch = {part.tensor: part.operand.pitch for part in parts}
-        self.pages, self.tiles = [], []
+        self.pages, self.tiles, self.clears = [], [], []
         staged = set(self.staged)
         for part in parts:
             operand = part.operand
@@ -620,6 +650,8 @@ class Block:
                 if operand.whole[o, n] and (part.tensor, *source) not in staged:
                     page = source[0] * operand.pitch + source[1]
                     self.pages.append((page, part.tensor << TENSOR | at))
+                    if operand.clear[o, n] < ROWS:
+                        self.clears.append((at, operand, int(operand.clear[o, n])))
                 else:
                     self.tiles.append((at, part, o, n))
 
@@ -652,6 +684,7 @@ class Block:
                 rows = np.full(ROWS, -1)
             else:
                 rows = operand.rows[own, k]
+            rows = np.where(np.arange(ROWS) < operand.clear[own, k], rows, -1)
             start, column = 0, (part.tensor, int(operand.column[own, k]))
             if rows.max() >= 0:
                 start = 2 * self.columns.index(column) * plane * ROWS
@@ -674,7 +707,12 @@ class Block:
             where, source = copy
             return 1 if source >> 20 > 1 else where >> 16 & 31
 
-        return sorted(out, key=lambda each: (each[0], length(each[1])))
+        out.sort(key=lambda each: (each[0], length(each[1])))
+        for at, operand, clear in self.clears:  # once every read has landed
+            for row, count in zeros_from(clear, operand.tile_bytes):
+                where = at * 4 * FACE + row + row // FACE * FACE | count << 16
+                out.append((len(self.staged) + len(self.pages), (where | ZEROS, 0)))
+        return out
 
 
 def packed(head, jobs, plane):
@@ -692,7 +730,8 @@ def packed(head, jobs, plane):
                     words += [word for pair in pairs for word in pair]
                 made += [shared[key], len(pairs)]
         at = len(head) + 6 * number
-        words[at : at + 6] = *known[id(job)], job.count, job.own
+        tiles = job.count | (CLEARED if job.clears else 0)
+        words[at : at + 6] = *known[id(job)], tiles, job.own
     return words
 
 

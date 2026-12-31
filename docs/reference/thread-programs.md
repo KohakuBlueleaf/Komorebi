@@ -521,6 +521,24 @@ for some of its threads, stores them and goes on with the next. The report says 
 (`4 rounds, 2 of i by 2 of j`). A round of other columns casts `x` again, one of other rows
 `w`. A plan is refused only when one thread and one turn have no room, with the bytes.
 
+### Tensors that end inside a tile
+
+A tensor of any size lies in whole tiles, and what the last ones hold past its edge may be
+anything. The loop counts the tiles begun, `K = -(-columns // 32)`, and the sum over k ends
+where the tensors do: the last tile of the right side gets rows of zeros over its rest once
+it is read, in the reading core's L1. The output's own last tiles hold anything past its
+edge too.
+
+The matrices of a batch, `[.., rows, columns]`, are each padded by themselves and lie one
+after another: `tiles[i, k]` counts the rows of tiles of all of them, and i goes over
+those of the output. One `w` for every matrix has no leading dims.
+
+A read that would bring what lies past an edge into the output is refused with its sizes:
+a last tile the loop leaves out, a tensor with fewer rows or columns than the output has
+(one row or column for all is `.row()` or `.col()`), a reduction along a padded axis in the
+end, a batch of which only the first matrix is reached. Rows picked by a function of the
+index (`km.Row`) take one matrix, or a batch of matrices of whole tiles.
+
 ### What the plan chooses
 
 `program.report()` ends with the plan and the times it expects. It takes the cores, the
@@ -534,8 +552,8 @@ off: a strided convolution of 320 channels, 77 us with the plan's step of 6 and 
 yourself; another step adds in another order, and may round a last bit
 differently.
 
-A row's sum (a norm), several outputs, sizes that are not whole tiles and what stays from
-one command to the next are not this form: write them as a handler.
+A row's sum (a norm), several outputs and what stays from one command to the next are not
+this form: write them as a handler.
 
 ## What is refused
 
@@ -556,6 +574,8 @@ Each refusal names the line, the cause and what to write instead.
 | a word inside a longer line or a test | write it on a line of its own |
 | a regular thread's read that names both of its indices | leave one out; the left tile names the row's, the right one the column's |
 | tensors of two formats cast one way | make them of one format |
+| a loop that leaves out a tensor's last tile, `K = columns // 32` | the tiles begun, `-(-columns // 32)` |
+| a tile whose rest past the tensor's edge would be a value of the output | a tensor as large as the output, or its first row or column for all, `.row()`, `.col()` |
 | an end that is no expression of the sums, of tiles read after the loop and of tile functions | such an expression, or a handler |
 | its write that leaves an index out, or gives them in another order | write a tile a thread, `self.y.tiles[i, j]` |
 | its loop's length different between threads | one bound, and `km.outside` where there is no tile |

@@ -113,7 +113,7 @@ def product(rows, inner, columns, seed=1):
     rng = np.random.default_rng(seed)
     x = bf16(rng.uniform(-1, 1, (rows, inner)))
     w = bf16(rng.uniform(-1, 1, (inner, columns)) / 32)
-    return Product, inner // 32, x, w, x.astype(np.float64) @ w.astype(np.float64)
+    return Product, -(-inner // 32), x, w, x.astype(np.float64) @ w.astype(np.float64)
 
 
 CASES = {  # sizes; then channels in and out, taps, stride, padding, dilation

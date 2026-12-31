@@ -79,6 +79,17 @@ class Regular:
         ways = {(): "own", (i,): "right"}
         return [a for a in self.after if ways.get((*self.shared(a),), "left") == way]
 
+    def taken(self, access):
+        """How the end takes a tile: {"row"}, {"col"} by .row() or .col() alone, None
+        in it where it is taken whole."""
+        calls = {
+            id(n.func.value): n.func.attr
+            for n in ast.walk(self.end)
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+        }
+        names = [n for n in ast.walk(self.end) if isinstance(n, ast.Name)]
+        return {calls.get(id(n)) for n in names if n.id == access.name}
+
     def steps(self):
         """(tiles, functions) of the end: those it takes for one it stores, and those
         it calls."""

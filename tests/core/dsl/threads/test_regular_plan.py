@@ -46,6 +46,8 @@ def part_of_product():
 CASES = {
     "product": lambda: same.product(256, 128, 96),
     "product, odd rows": lambda: same.product(70, 64, 33),
+    "product, odd in the middle": lambda: same.product(70, 100, 33),
+    "product, less than a tile": lambda: same.product(1, 9, 3),
     "conv1d": lambda: same.convolution((100,), 40, 33, (3,), pad=(1,)),
     "conv1d, dilated": lambda: same.convolution(
         (77,), 64, 32, (4,), (2,), (3,), dilation=(5,)
@@ -97,7 +99,6 @@ def test_the_blocks_are_the_operands(case, cores):
                 part += (a @ b)[: part.shape[0], : part.shape[1]]
     got = sums[: y.shape[0], : y.shape[1]]
     assert np.abs(got - y).max() < 1e-6 * np.abs(y).max()
-    assert not sums[y.shape[0] :].any()
 
 
 class Gated(km.Program):
@@ -124,13 +125,12 @@ class Gated(km.Program):
 @pytest.mark.parametrize(
     "given", [{}, {"cores": (3, 2)}, {"cores": (2, 3), "room": 300_000}]
 )
-def test_a_thread_of_two_sums_and_an_end(given):
+@pytest.mark.parametrize("shape", [(1, 288, 128, 416), (3, 77, 100, 401)])
+def test_a_thread_of_two_sums_and_an_end(given, shape):
     draw = np.random.default_rng(1)
-    n, inner, m = 288, 128, 416
-    x, a, b, r, g = (
-        draw.normal(size=size).astype(np.float32)
-        for size in ((n, inner), (inner, m), (inner, m), (n, m), (32, m))
-    )
+    batch, n, inner, m = shape
+    sizes = (batch, n, inner), (inner, m), (inner, m), (batch, n, m), (1, m)
+    x, a, b, r, g = (draw.normal(size=size).astype(np.float32) for size in sizes)
     plan = plan_of(Gated, 4, [v.shape for v in (x, a, b, r, g, r)], **given)
     assert (plan.rounds > 1) == ("room" in given)
     left, right = plan.sides["left"], plan.sides["right"]
@@ -150,7 +150,8 @@ def test_a_thread_of_two_sums_and_an_end(given):
                 place = line.index(core) + casts * side.ranks
                 lines[name, at, place] = tiles
                 casts += 1
-    got = np.zeros((n, m))
+    down_, across_ = (-(-side // 32) * 32 for side in (n, m))
+    got = np.zeros((batch * down_, across_))
     for core in left.words:
         across, down = core % 12, core // 12
         i, j = (across, down) if plan.shape.along == "i" else (down, across)
@@ -174,6 +175,7 @@ def test_a_thread_of_two_sums_and_an_end(given):
             top, first = (top + i) * high * 32, (first + j) * wide * 32
             part = got[top : top + high * 32, first : first + wide * 32]
             part += y[: part.shape[0], : part.shape[1]]
+    got = got.reshape(batch, down_, across_)[:, :n, :m]
     want = r + (x @ a.astype(np.float64)) * (x @ b.astype(np.float64)) * g[:1]
     assert np.abs(got - want).max() < 1e-6 * np.abs(want).max()
 

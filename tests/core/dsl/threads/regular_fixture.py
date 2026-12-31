@@ -8,6 +8,7 @@ import numpy as np
 from komorebi import formats, layout
 from komorebi.dsl.threads.regular import make, reader
 from komorebi.dsl.threads.regular.plan import (
+    CLEARED,
     FACE,
     HEAD,
     ROWS,
@@ -44,9 +45,13 @@ def plan_of(cls, k, shapes, room=1_300_000, **given):
 
 
 def faces(array):
-    """[rows, columns] as the tiles of a tensor, each its four faces' rows."""
-    spare = [(0, -side % ROWS) for side in array.shape]
-    return formats.tilize(np.pad(array, spare)).reshape(-1, 4 * FACE, FACE)
+    """[.., rows, columns] as the tiles of a tensor, each its four faces' rows; past the
+    array's edges they hold what must not be seen."""
+    spare = [(0, 0)] * (array.ndim - 2) + [(0, -n % ROWS) for n in array.shape[-2:]]
+    held = np.pad(array, spare, constant_values=1e6)
+    return np.concatenate(
+        [formats.tilize(each) for each in held.reshape(-1, *held.shape[-2:])]
+    ).reshape(-1, 4 * FACE, FACE)
 
 
 def block_made(words, job, data, made, staged):
@@ -54,6 +59,7 @@ def block_made(words, job, data, made, staged):
     tensors as the words number them."""
     plane = words[2] // (FACE * 2)  # in rows of a face, bfloat16
     first_read, reads, first_copy, copies, tiles, own = words[HEAD + 6 * job :][:6]
+    tiles &= ~CLEARED
     assert tiles <= made or own  # its own tiles have a buffer of theirs
     made = max(made, tiles)
     copies = np.reshape(words[first_copy : first_copy + 2 * copies], (-1, 2))

@@ -155,3 +155,34 @@ def test_a_plan_keeps_off_the_cores_that_run_no_class():
     assert plan_of(Whole, 10, shapes).shape.cores == (10, 10)  # its last core is 117
     columns, rows = plan_of(Whole, 10, shapes, ranks=117).shape.cores
     assert (rows - 1) * 12 + columns <= 117
+
+
+class Ended(Whole):
+    @km.thread
+    def tile(self, i, j):
+        total = km.Held[km.fp32, 32, 32]()
+        for k in range(self.K):
+            total += self.x.tiles[i, k] @ self.w.tiles[k, j]
+        self.y.tiles[i, j] = total * self.w.tiles[0, j]
+
+
+def test_what_lies_past_a_tensors_edge_is_no_value_of_the_result():
+    with pytest.raises(km.KomorebiError, match="leave out the last 4 of x's 100"):
+        plan_of(Whole, 3, ((64, 100), (100, 32), (64, 32)))
+    with pytest.raises(km.KomorebiError, match="w has 30 columns, and y 32"):
+        plan_of(Whole, 2, ((64, 64), (64, 30), (64, 32)))
+    with pytest.raises(km.KomorebiError, match=r"(?s)w has 10 rows.*\.row\(\)"):
+        plan_of(Ended, 1, ((64, 10), (10, 32), (64, 32)))
+    plan_of(Ended, 1, ((10, 10), (10, 32), (10, 32)))
+
+
+def test_rows_of_matrices_that_end_inside_a_tile_are_refused():
+    with pytest.raises(km.KomorebiError, match="matrices of 40 rows each end inside"):
+        plan_of(ByRows, 2, ((2, 40, 64), (64, 32), (2, 40, 32)))
+
+
+def test_a_batch_read_in_its_first_matrix_alone_is_refused():
+    with pytest.raises(km.KomorebiError, match="reads 1 of the 2 matrices of w"):
+        plan_of(Whole, 1, ((2, 40, 20), (2, 20, 32), (2, 40, 32)))
+    with pytest.raises(km.KomorebiError, match="x has 40 rows, and y 50"):
+        plan_of(Whole, 1, ((2, 40, 20), (20, 32), (2, 50, 32)))
