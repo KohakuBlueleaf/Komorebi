@@ -1,6 +1,6 @@
-"""A regular thread on a card's cores: which threads a core holds, how much of the loop
-a step is, and for each core the tiles it reads, makes and casts in its turns, as the
-words km_turns.hpp follows."""
+"""A regular thread on a card's cores: which threads a core holds, in how many rounds,
+how much of the loop a step is, and for each core the tiles it reads, makes and casts in
+its turns, as the words km_turns.hpp follows."""
 
 import math
 from dataclasses import dataclass
@@ -14,24 +14,35 @@ from komorebi.errors import ProgramError
 ROWS = 32  # of a tile
 FACE = 16  # rows and columns of a tile's face
 RANKS = 16  # km_turns.hpp: the words of a plan's core indices
+HEAD = 6 + RANKS  # ... and all words before its jobs
 STAGED, ZEROS = 1 << 31, 1 << 31  # a read into the staged rows; a copy of zeros
+TENSOR = 28  # the bit from which a read names its tensor of the line's
 STEP_MOST = 2047  # rows between two of a copy's
 WINDOW = 2  # blocks of a cast in flight
+OWN_ROWS = 4  # rows of a core's own tiles in its L1, at most
 
-# In cycles: a tile product a fidelity phase, a cast's bytes a cycle and hand-shake, a
-# copy of a face's rows, a DRAM read's issue, the card's DRAM bytes, a tile's way out.
-PRODUCT, CAST_BYTES, CAST_START = 19, 34, 1500
-COPY, READ, DRAM_BYTES, WRITE = 45, 90, 300, 150
+AHEAD = 3  # blocks of a line that are being made at once, where they are only read
+
+# In cycles, fitted to about 160 timed plans of products and convolutions on one card.
+PRODUCT, PACK, STEP = 16.5, 47, 860  # a tile product a phase, a sum's tile, a step
+CAST_BYTES, CAST_START = 31, 1930  # a cast's bytes a cycle, and its hand-shake
+CAST_ROWS = 1160  # ... of a block that was made of rows, more
+MAKE, READ, COPY = 2940, 335, 27  # a block a core makes; its tiles read, rows copied
+DRAM_BYTES, BANKS = 260, 8  # a cycle, by all cores of all banks
+LINE = 69  # bytes a cycle to the cores of one line, over the NoC link they share
+WRITE, END_TILE, END_FUNCTION = 320, 135, 1315  # a tile's way out, and through an end
+ROUND, START = 1130, 1480  # a round's turn-round, and a command's
 PHASES = {"LoFi": 1, "HiFi2": 2, "HiFi3": 3, "HiFi4": 4}
 MHZ = 1350
 
 
 class Operand:
-    """One side of the product: its tile (own, k), for each own index and turn k of
-    the loop, is a whole tile of its tensor (`whole`, its page) or made of rows."""
+    """A read of the thread: its tile (own, k), for each own index and turn k of the
+    loop, is a whole tile of its tensor (`whole`, its page) or made of rows. A read
+    after the loop has one turn; of a thread's own tile, own is i and k is j."""
 
     def __init__(self, name, tensor, rows, columns, refuse):
-        self.name, self.tensor = name, tensor
+        self.name, self.tensor, self.known = name, tensor, {}
         self.pitch = tensor.shape[-1] // ROWS  # tiles a row of the tensor
         self.tile_bytes = tensor.page_bytes
         first = rows[..., 0]
@@ -98,6 +109,18 @@ class Operand:
 
     def reads(self, block, step):
         """The DRAM tiles read, `block` own indices a line, `step` turns a cast."""
+        if (block, step) not in self.known:
+            self.known[block, step] = self.counted(block, step)
+        return self.known[block, step]
+
+    def pages(self, turns):
+        """A page for every tile of the first `turns` turns: where it is read from."""
+        rows, columns = self.row_tile[:, :turns], self.column[:, :turns]
+        if self.rows is not None:
+            rows = self.rows[:, :turns].max(-1) // ROWS
+        return (rows * self.pitch + columns)[rows >= 0]
+
+    def counted(self, block, step):
         own, k = np.nonzero(self.whole)
         whole = np.column_stack([own, k, self.row_tile[own, k], self.column[own, k]])
         need = np.concatenate([self.sources, whole])
@@ -154,59 +177,93 @@ def copies_of(run):
 
 
 @dataclass
+class Work:
+    """What the threads need: the reads of the loop that go the left way (their index
+    names i) and the right way, those after the loop that do and `own`, a thread's own
+    tiles; `sums` a thread and the `products` of a turn; the tiles its end takes and the
+    functions it calls."""
+
+    left: list
+    right: list
+    left_end: list
+    right_end: list
+    own: list
+    sums: int
+    products: int
+    end_tiles: int
+    end_functions: int
+
+    @cached_property
+    def threads(self):
+        return len(self.left[0].whole), len(self.right[0].whole)
+
+    @cached_property
+    def turns(self):
+        return self.left[0].whole.shape[1]
+
+
+@dataclass
 class Shape:
     """A way to put the threads on cores: `along` the own index that goes along the
     rows of cores ("i" or "j"), `cores` (columns, rows), `block` (threads of i, of j) a
-    core, `step` turns of the loop a step."""
+    core and round, `step` turns of the loop a step, `rounds` (of i, of j)."""
 
     along: str
     cores: tuple
     block: tuple
     step: int
+    rounds: tuple = (1, 1)
     terms: dict = None  # cycles by what they go to
 
     @property
     def cycles(self):
-        return (
-            max(v for k, v in self.terms.items() if k != "write") + self.terms["write"]
-        )
+        waits = [v for k, v in self.terms.items() if k in self.SERIAL]
+        return max(self.beside().values()) + sum(waits)
+
+    SERIAL = ("first blocks", "write")  # terms that nothing goes beside
+
+    def beside(self):
+        """The terms that go beside each other: the longest is what the steps take."""
+        return {k: v for k, v in self.terms.items() if k not in self.SERIAL}
 
     @property
     def limit(self):
         """What takes the longest."""
-        return max((v, k) for k, v in self.terms.items() if k != "write")[1]
+        return max((v, k) for k, v in self.beside().items())[1]
+
+    @property
+    def counts(self):
+        """The cores that divide i, and those that divide j."""
+        return self.cores if self.along == "i" else self.cores[::-1]
 
     def lines(self, left):
         """How the left (or right) operand's blocks are cast: "row" or "column"."""
         return "column" if (self.along == "i") == left else "row"
 
+    def tops(self):
+        """Each round's first block of i and of j: the cores' blocks before it."""
+        down, across = self.rounds
+        return [
+            (n % down * self.counts[0], n // down * self.counts[1])
+            for n in range(down * across)
+        ]
+
 
 class Plan:
-    """The chosen Shape and every core's words for both operands."""
+    """The chosen Shape and every core's words for both ways of cast."""
 
     def __init__(
-        self,
-        left,
-        right,
-        grid,
-        nocs,
-        fidelity,
-        room,
-        cores=None,
-        step=None,
-        ranks=None,
+        self, work, grid, nocs, fidelity, room, cores=None, step=None, ranks=None
     ):
-        self.left, self.right, self.nocs = left, right, nocs
-        self.threads = left.whole.shape[0], right.whole.shape[0]
-        self.turns = left.whole.shape[1]
-        self.phases = PHASES[fidelity]
+        self.work, self.nocs = work, nocs
+        self.threads, self.turns = work.threads, work.turns
+        self.phases, self.known = PHASES[fidelity], {}
         self.ranks = ranks or grid[0] * grid[1]  # its first cores, those a class has
         self.shape = self.choose(grid, room, cores, step)
         self.blocks = self.turns // self.shape.step
-        self.sides = {
-            "left": self.side(left, True),
-            "right": self.side(right, False),
-        }
+        self.rounds = math.prod(self.shape.rounds)
+        self.own_rows = min(self.shape.block[0], OWN_ROWS)
+        self.sides = {"left": self.side(True), "right": self.side(False)}
 
     def choose(self, grid, room, cores, step):
         """The Shape of the least estimated time that fits a core's L1: on `cores`
@@ -221,7 +278,7 @@ class Plan:
                     f"steps of it; one of {', '.join(map(str, steps))}"
                 )
             steps = [step]
-        best, least = None, None
+        best, allowed = None, False
         for along in ("i", "j"):
             sides = self.threads if along == "i" else self.threads[::-1]
             for columns in distinct(sides[0], grid[0]):
@@ -232,20 +289,15 @@ class Plan:
                         continue
                     if (rows - 1) * grid[0] + columns > self.ranks:
                         continue  # its last core is a link's, or a dispatcher's
-                    counts = (columns, rows) if along == "i" else (rows, columns)
-                    block = tuple(
-                        math.ceil(n / c) for n, c in zip(self.threads, counts)
-                    )
+                    allowed = True
                     for each in steps:
-                        shape = Shape(along, (columns, rows), block, each)
-                        needs = self.l1(shape)
-                        least = min(needs, least or needs)
-                        if needs > room:
-                            continue
-                        self.estimate(shape, best)
-                        if shape.terms and (best is None or shape.cycles < best.cycles):
-                            best = shape
-        if best is None and least is None:
+                        for shape in self.rounded(along, (columns, rows), each, room):
+                            self.estimate(shape, best)
+                            if shape.terms and (
+                                best is None or shape.cycles < best.cycles
+                            ):
+                                best = shape
+        if not allowed:
             raise ProgramError(
                 f"cores={cores}: {self.threads[0]} x {self.threads[1]} threads "
                 f"do not go in equal blocks on it, or it is past the {self.ranks} "
@@ -253,88 +305,237 @@ class Plan:
                 "cores out for the plan's own choice"
             )
         if best is None:
+            least = self.l1(Shape("i", (1, 1), (1, 1), min(steps)))
             raise ProgramError(
-                f"{self.threads[0]} x {self.threads[1]} threads need {least:,} B of a "
-                f"core's L1 for their sums and one step, and {room:,} B are left: the "
-                "sums of a core's threads are kept whole; store a part of the output's "
-                "rows or columns a run, or give the program more cores"
+                f"one thread and a step of {min(steps)} turn(s) need {least:,} B of a "
+                f"core's L1, and {room:,} B are left: read fewer tensors, or a smaller "
+                "format"
             )
         return best
 
+    def rounded(self, along, cores, step, room):
+        """The Shapes on `cores` that fit `room`: the one of a single round, or those
+        with no round more than they need, of i, of j or of both."""
+        counts = cores if along == "i" else cores[::-1]
+        before = 0
+        for down in range(1, math.ceil(self.threads[0] / counts[0]) + 1):
+            high = math.ceil(self.threads[0] / (counts[0] * down))
+            if high == before:
+                continue  # as many rounds, no smaller
+            before = high
+
+            def needs(wide, high=high):
+                return self.l1(Shape(along, cores, (high, wide), step))
+
+            column = needs(2) - needs(1)  # each column of tiles takes as much
+            most = (room - needs(1)) // column + 1 if needs(1) <= room else 0
+            if most < 1:
+                continue
+            across = math.ceil(self.threads[1] / (counts[1] * most))
+            wide = math.ceil(self.threads[1] / (counts[1] * across))
+            yield Shape(along, cores, (high, wide), step, (down, across))
+            if across == 1:
+                return
+
+    def cast_tiles(self, shape, left):
+        """The tiles of a step's block of one way, and of a round's last one: what the
+        end shares that way."""
+        work = self.work
+        block = shape.block[0 if left else 1]
+        loop, end = (work.left, work.left_end) if left else (work.right, work.right_end)
+        last = sum(block if len(each.whole) > 1 else 1 for each in end)
+        return len(loop) * block * shape.step, last
+
     def l1(self, shape):
         """The bytes of a core's buffers: sums, casts in flight, a block being made with
-        its source rows, a row of tiles going out."""
+        its source rows, a core's own tiles, a row of tiles going out."""
         i, j = shape.block
         left, right = (
-            count * shape.step * side.tile_bytes
-            for count, side in ((i, self.left), (j, self.right))
+            max(self.cast_tiles(shape, way)) * side[0].tile_bytes
+            for way, side in ((True, self.work.left), (False, self.work.right))
         )
-        out = 2 * j * self.left.tile_bytes
-        return i * j * 4096 + (WINDOW + 1) * (left + right) + 2 * left + out
+        tile = self.work.left[0].tile_bytes
+        own = min(i, OWN_ROWS) * j * sum(each.tile_bytes for each in self.work.own)
+        sums = self.work.sums * i * j * 4096
+        rows = sum(  # a block of rows has their tiles beside it
+            2 * bytes_
+            for bytes_, side in ((left, self.work.left), (right, self.work.right))
+            if not all(each.whole.all() for each in side)
+        )
+        return sums + (WINDOW + 1) * (left + right) + rows + own + 2 * j * tile
 
     def estimate(self, shape, best):
-        """The shape's cycles by term; none when its products alone pass `best`."""
+        """The shape's cycles by term; none when its products alone pass `best`: those
+        that go beside each other in the steps, the first blocks' way here before them
+        and the result's way out after them."""
         i, j = shape.block
-        blocks = self.turns // shape.step
-        terms = {"products": i * j * self.turns * PRODUCT * self.phases}
+        blocks, work = self.turns // shape.step, self.work
+        rounds = math.prod(shape.rounds)
+        tiles = i * j * max(shape.step * PRODUCT * self.phases, PACK) + STEP
+        terms = {"products": tiles * blocks * work.products * rounds}
         if best is not None and terms["products"] >= best.cycles:
             return
-        dram = self.threads[0] * self.threads[1] * self.left.tile_bytes
-        for side, block, left in ((self.left, i, True), (self.right, j, False)):
-            ranks = shape.cores[0 if shape.lines(left) == "row" else 1]
-            lines = math.ceil(len(side.whole) / block)
-            size = block * shape.step * side.tile_bytes
-            cast = blocks * (size / CAST_BYTES + CAST_START)
-            terms[f"cast of {side.name}"] = cast if ranks > 1 else size * blocks / 64
-            reads = side.reads(block, shape.step)
-            making = side.copies.sum() * COPY + reads * READ
-            terms[f"making {side.name}"] = making / lines / ranks
-            dram += reads * side.tile_bytes
-        terms["DRAM"] = dram / DRAM_BYTES
-        terms["write"] = i * j * WRITE + 3000
+        out = self.threads[0] * self.threads[1] * work.left[0].tile_bytes
+        dram, links, first, alone = 0, 0, 0, 0
+        for way, side, end in (
+            (True, work.left, work.left_end),
+            (False, work.right, work.right_end),
+        ):
+            block, again = shape.block[not way], shape.rounds[way]
+            lines = shape.counts[not way]
+            ranks = shape.cores[0 if shape.lines(way) == "row" else 1]
+            name = " + ".join(dict.fromkeys(each.name for each in side))
+            tiles, last = self.cast_tiles(shape, way)
+            sizes = [tiles * side[0].tile_bytes] * blocks
+            sizes += [last * side[0].tile_bytes] * (last > 0)
+            rows = 0 if all(each.whole.all() for each in side) else CAST_ROWS
+            cast = sum(sizes) / CAST_BYTES + len(sizes) * (CAST_START + rows)
+            terms[f"cast of {name}"] = (cast if ranks > 1 else sum(sizes) / 64) * rounds
+            made = len(sizes) * again  # the blocks of a line
+            making, bytes_ = made * lines * MAKE, 0
+            for each in side + end:
+                reads = each.reads(block, shape.step) * again
+                making += each.copies.sum() * again * COPY + reads * READ
+                bytes_ += reads * each.tile_bytes
+            making /= lines * made  # one of them; a core's first is no step's
+            terms[f"making {name}"] = making * (math.ceil(made / ranks) - 1)
+            alone = max(alone, making)
+            # NoC0 comes to a core down its column, NoC1 along its row
+            links = max(links, bytes_ / shape.cores[0 if way else 1])
+            ahead = min(self.ahead(side + end, ranks), blocks)
+            bytes_ /= self.evenly(side, ahead * shape.step)
+            dram += bytes_
+            first += bytes_ * ahead / made
+        if work.own:
+            tiles = sum(each.whole.size for each in work.own)
+            out += sum(each.whole.size * each.tile_bytes for each in work.own)
+            terms["own tiles"] = tiles * READ / math.prod(shape.cores)
+        terms["DRAM"] = max(dram / DRAM_BYTES, links / LINE)
+        terms["first blocks"] = max(first / DRAM_BYTES, alone)
+        each = WRITE + END_TILE * work.end_tiles + END_FUNCTION * work.end_functions
+        terms["write"] = max(rounds * i * j * each, out / DRAM_BYTES)
+        terms["write"] += rounds * ROUND + START
         shape.terms = terms
 
-    def side(self, operand, left):
-        """The operand's part of the program: `made` tiles a block, `staged` tiles of
+    def evenly(self, reads, turns):
+        """How evenly the DRAM's banks serve what is read at once, the tiles of `turns`
+        turns: 1, or less where one bank has more of them than its share."""
+        key = (turns, *(each.name for each in reads))
+        if key not in self.known:
+            pages = np.concatenate([each.pages(turns) for each in reads])
+            banks = np.bincount(pages % BANKS, minlength=BANKS)
+            self.known[key] = banks.mean() / banks.max()
+        return self.known[key]
+
+    def ahead(self, reads, ranks):
+        """The blocks of a line of `ranks` cores that are being made at once: few, so
+        that the first of them have the DRAM to themselves; blocks of rows take their
+        cores longer than so many steps, and every core begins its next one at once."""
+        return min(ranks, AHEAD) if all(e.whole.all() for e in reads) else ranks
+
+    def side(self, left):
+        """One way's part of the program: `made` tiles a block, `staged` tiles of
         source rows, and each core's words."""
-        shape = self.shape
-        along = shape.lines(left)
-        block = shape.block[0 if left else 1]
+        work, shape = self.work, self.shape
+        loop, end = (work.left, work.left_end) if left else (work.right, work.right_end)
+        own = work.own if left else []  # a core's own tiles are mover A's to bring
+        along, block = shape.lines(left), shape.block[not left]
         rect = (0, 0, *shape.cores)
         noc = 0 if left else 1  # the left is cast by mover A, the right by mover B
         # a row is one line over the grid's panels: a caster inside a line goes round
         # the whole row, and would meet another line on it (hazards.md)
         lines = layout.broadcasts(self.nocs.grid, self.nocs.whole, rect, along, noc)
-        blocks = {}  # own block: the (reads, copies) of each block of the loop
-        staged, plane = 0, 0
-        for number in range(math.ceil(len(operand.whole) / block)):
-            made = [
-                Block(operand, number * block, block, n * shape.step, shape.step, left)
-                for n in range(self.blocks)
+        names = dict.fromkeys(each.name for each in (*loop, *end, *own))
+        number = {name: n for n, name in enumerate(names)}
+        known = {}
+
+        def made(parts, tiles, given=0):
+            """The Block of `parts` (operand, first own index, own indices, first turn,
+            turns, whether its rows are own indices), each once."""
+            key = (*((id(part[0]), *part[1:]) for part in parts), given)
+            if key not in known:
+                placed, first = [], 0
+                for operand, *rest in parts:
+                    placed.append(Part(operand, number[operand.name], first, *rest))
+                    first += rest[1] * rest[3]
+                known[key] = Block(placed, tiles, given)
+            return known[key]
+
+        def cast_blocks(place):
+            """The blocks cast to the cores at `place` of the other way, by round."""
+            for top in shape.tops():
+                first = (top[not left] + place) * block
+                tiles = len(loop) * block * shape.step
+                blocks = [
+                    made(
+                        [
+                            (e, first, block, n * shape.step, shape.step, left)
+                            for e in loop
+                        ],
+                        tiles,
+                    )
+                    for n in range(self.blocks)
+                ]
+                if end:
+                    parts = [
+                        (
+                            (e, first, block, 0, 1, left)
+                            if len(e.whole) > 1
+                            else (e, 0, 1, 0, 1, left)
+                        )
+                        for e in end
+                    ]
+                    blocks.append(made(parts, sum(part[2] for part in parts)))
+                yield blocks
+
+        def own_blocks(top, x, y):
+            """A core's own tiles of a round, a Block for each row of each tensor."""
+            i, j = (x, y) if shape.along == "i" else (y, x)
+            high, wide = shape.block
+            row, column = (top[0] + i) * high, (top[1] + j) * wide
+            return [
+                made([(each, row + n, 1, column, wide, True)], wide, 1 + at)
+                for n in range(high)
+                for at, each in enumerate(own)
             ]
-            blocks[number] = made
-            plane = max([plane] + [len(each.row_tiles) for each in made])
-            staged = max([staged] + [len(each.columns) for each in made])
-        size = plane * ROWS * operand.tile_bytes // (4 * FACE)
-        words, cast = {}, {}
+
+        jobs, cast = {}, {}
         for line in lines:
             x, y = line.cores[0]
-            mine = blocks[x if along == "column" else y]
+            ids = [cy * self.nocs.grid[0] + cx for cx, cy in line.cores]
+            for core in ids:
+                jobs[core], cast[core] = [], []
+            count = 0
+            rounds = cast_blocks(x if along == "column" else y)
+            for top, blocks in zip(shape.tops(), rounds, strict=True):
+                for each in blocks:
+                    core = ids[count % len(ids)]
+                    jobs[core].append(each)
+                    cast[core].append(each)
+                    count += 1
+                for core, place in zip(ids, line.cores, strict=True):
+                    jobs[core] += own_blocks(top, *place)
+        plane = max(len(each.row_tiles) for each in known.values())
+        staged = max(len(each.columns) for each in known.values())
+        size = plane * ROWS * loop[0].tile_bytes // (4 * FACE)
+        words = {}
+        for line in lines:
             corners = [self.nocs.noc_xy[line.cores[at]] for at in (0, -1)]
             ids = [cy * self.nocs.grid[0] + cx for cx, cy in line.cores]
-            head = [cx | cy << 16 for cx, cy in corners] + [size, self.blocks]
-            head += ids + [0] * (RANKS - len(ids))
-            for rank, core in enumerate(ids):
-                turns = mine[rank :: len(ids)]
-                words[core] = packed(head, turns, plane)
-                cast[core] = turns
+            for core in ids:
+                head = [cx | cy << 16 for cx, cy in corners]
+                head += [size, len(jobs[core]), shape.block[0] * len(own)]
+                head += ids + [0] * (RANKS - len(ids))
+                head.append(self.ahead(loop + end, len(ids)))
+                words[core] = packed(head, jobs[core], plane)
         return Side(
-            operand, along, len(lines[0].cores), block * shape.step, plane * staged,
-            words, cast,
+            loop, end, own, along, len(lines[0].cores),
+            max(self.cast_tiles(shape, left)), plane * staged, words, cast, jobs,
         )  # fmt: skip
 
     def tables(self, name):
-        """The words of the class's cores for operand `name`, a row a core."""
+        """The words of the class's cores for the "left" or the "right" way, a row a
+        core."""
         words, (columns, rows) = self.sides[name].words, self.shape.cores
         wide = max(len(each) for each in words.values())
         table = np.zeros((columns * rows, wide), np.uint32)
@@ -346,54 +547,91 @@ class Plan:
 
 @dataclass
 class Side:
-    """An operand in the plan: cast `along` lines of `ranks` cores in blocks of `made`
-    tiles, `staged` tiles of source rows a block, and by core its words and turns."""
+    """One way of cast in the plan: the reads of its steps, of a round's last block and
+    of its cores' own tiles; cast `along` lines of `ranks` cores in blocks of at most
+    `made` tiles, `staged` tiles of source rows a block, and by core its words, the
+    blocks it casts and all its jobs in their order."""
 
-    operand: Operand
+    loop: list
+    end: list
+    own: list
     along: str
     ranks: int
     made: int
     staged: int
     words: dict
     turns: dict
+    jobs: dict
+
+
+@dataclass(frozen=True)
+class Part:
+    """A rectangle of an operand's tiles in a Block, from tile `first` of it on: `count`
+    own indices from `own` and `step` turns from `k`; its rows the own indices (`left`)
+    or the turns; `tensor` the operand's number among the line's."""
+
+    operand: Operand
+    tensor: int
+    first: int
+    own: int
+    count: int
+    k: int
+    step: int
+    left: bool
+
+    def tiles(self):
+        """(its tile of the block, own index, turn) of every tile there is."""
+        owns, turns = self.operand.whole.shape
+        across = self.step if self.left else self.count  # tiles a row of it
+        for o in range(self.own, min(self.own + self.count, owns)):
+            for n in range(self.k, min(self.k + self.step, turns)):
+                row, column = (o - self.own, n - self.k)[:: 1 if self.left else -1]
+                yield self.first + row * across + column, o, n
+
+    def sources(self):
+        """(tensor, row tile, column) of every tile whose rows it is made of."""
+        need = self.operand.sources
+        mine = need[
+            (need[:, 0] >= self.own) & (need[:, 0] < self.own + self.count)
+            & (need[:, 1] >= self.k) & (need[:, 1] < self.k + self.step)
+        ]  # fmt: skip
+        return {
+            (self.tensor, *map(int, pair)) for pair in np.unique(mine[:, 2:], axis=0)
+        }
 
 
 class Block:
-    """One cast of an operand: own indices from `own`, turns of the loop from `k`. A
-    page that rows are taken from is staged once and every tile that needs it is copied
-    from there; the other pages are read whole into their tiles."""
+    """`count` tiles that one core makes at once: a cast's, or (`own` n) a row of its
+    own n-th tensor. A page that rows are taken from is staged once and every tile that
+    needs it is copied from there; the other pages are read whole into their tiles."""
 
-    def __init__(self, operand, own, count, k, step, left):
-        across = step if left else count  # tiles a row of the block
-        stop = min(own + count, len(operand.whole))
-        need = operand.sources
-        mine = need[
-            (need[:, 0] >= own) & (need[:, 0] < stop)
-            & (need[:, 1] >= k) & (need[:, 1] < k + step)
-        ]  # fmt: skip
-        self.staged = [tuple(map(int, pair)) for pair in np.unique(mine[:, 2:], axis=0)]
-        self.row_tiles = sorted({row for row, _ in self.staged})
-        self.columns = sorted({column for _, column in self.staged})
-        self.operand = operand
+    def __init__(self, parts, count, own=0):
+        self.count, self.own = count, own
+        self.staged = sorted(set().union(*(part.sources() for part in parts)))
+        self.row_tiles = sorted({row for _, row, _ in self.staged})
+        self.columns = sorted({(tensor, column) for tensor, _, column in self.staged})
+        self.pitch = {part.tensor: part.operand.pitch for part in parts}
         self.pages, self.tiles = [], []
         staged = set(self.staged)
-        for o in range(own, stop):
-            for n in range(k, k + step):
-                at = (o - own) * across + n - k if left else (n - k) * across + o - own
+        for part in parts:
+            operand = part.operand
+            for at, o, n in part.tiles():
                 source = int(operand.row_tile[o, n]), int(operand.column[o, n])
-                if operand.whole[o, n] and source not in staged:
-                    self.pages.append((source[0] * operand.pitch + source[1], at))
+                if operand.whole[o, n] and (part.tensor, *source) not in staged:
+                    page = source[0] * operand.pitch + source[1]
+                    self.pages.append((page, part.tensor << TENSOR | at))
                 else:
-                    self.tiles.append((at, o, n))
+                    self.tiles.append((at, part, o, n))
 
     def reads(self, plane):
         """(page, its tile, or its place among the staged rows, the copies that need no
         later page) of every read, the staged rows' first."""
         out, copies = [], self.copies_after(plane)
-        for number, (row, column) in enumerate(self.staged):
-            place = 2 * self.columns.index(column) << 16 | self.row_tiles.index(row)
+        for number, (tensor, row, column) in enumerate(self.staged):
+            place = 2 * self.columns.index((tensor, column)) << 16
+            place |= self.row_tiles.index(row) | tensor << TENSOR
             ready = sum(after <= number for after, _ in copies)
-            out.append((row * self.operand.pitch + column, STAGED | place, ready))
+            out.append((row * self.pitch[tensor] + column, STAGED | place, ready))
         return out + [(*each, 0) for each in self.pages]
 
     def copies(self, plane):
@@ -406,18 +644,17 @@ class Block:
         out, numbers = [], {page: n for n, page in enumerate(self.staged)}
         places = np.full(max(self.row_tiles, default=0) + 1, -1)
         places[self.row_tiles] = np.arange(len(self.row_tiles))
-        for at, own, k in self.tiles:
-            if self.operand.whole[own, k]:
-                rows = self.operand.row_tile[own, k] * ROWS + np.arange(ROWS)
-            elif self.operand.rows is None:
+        for at, part, own, k in self.tiles:
+            operand = part.operand
+            if operand.whole[own, k]:
+                rows = operand.row_tile[own, k] * ROWS + np.arange(ROWS)
+            elif operand.rows is None:
                 rows = np.full(ROWS, -1)
             else:
-                rows = self.operand.rows[own, k]
-            start = 0
+                rows = operand.rows[own, k]
+            start, column = 0, (part.tensor, int(operand.column[own, k]))
             if rows.max() >= 0:
-                start = (
-                    2 * self.columns.index(self.operand.column[own, k]) * plane * ROWS
-                )
+                start = 2 * self.columns.index(column) * plane * ROWS
             tiles = np.where(rows >= 0, rows // ROWS, 0)
             rows = np.where(rows >= 0, places[tiles] * ROWS + rows % ROWS, -1)
             for row, count, source, step in runs(rows):
@@ -427,8 +664,10 @@ class Block:
                     out.append((0, (where | ZEROS, 0)))
                     continue
                 ends = {source // ROWS, (source + (count - 1) * step) // ROWS}
-                column = int(self.operand.column[own, k])
-                after = max(numbers[self.row_tiles[at_], column] for at_ in ends)
+                tensor, column_ = column
+                after = max(
+                    numbers[tensor, self.row_tiles[at_], column_] for at_ in ends
+                )
                 out.append((after, (where, start + source | (step & 0xFFF) << 20)))
 
         def length(copy):
@@ -438,19 +677,22 @@ class Block:
         return sorted(out, key=lambda each: (each[0], length(each[1])))
 
 
-def packed(head, turns, plane):
-    """A core's words: the line, then each of its blocks' reads and copies; blocks with
-    the same copies (the same rows of other columns) share them."""
-    words = list(head) + [0] * (4 * len(turns))
-    shared = {}
-    for number, turn in enumerate(turns):
-        for part, pairs in enumerate((turn.reads(plane), turn.copies(plane))):
-            key = tuple(pairs)
-            if key not in shared:
-                shared[key] = len(words)
-                words += [word for pair in pairs for word in pair]
-            at = len(head) + 4 * number + 2 * part
-            words[at : at + 2] = shared[key], len(pairs)
+def packed(head, jobs, plane):
+    """A core's words: the line, then each of its jobs' reads and copies; jobs with the
+    same ones (the same rows of other columns, a round's blocks again) share them."""
+    words = list(head) + [0] * (6 * len(jobs))
+    shared, known = {}, {}
+    for number, job in enumerate(jobs):
+        if id(job) not in known:
+            known[id(job)] = made = []
+            for pairs in (job.reads(plane), job.copies(plane)):
+                key = tuple(pairs)
+                if key not in shared:
+                    shared[key] = len(words)
+                    words += [word for pair in pairs for word in pair]
+                made += [shared[key], len(pairs)]
+        at = len(head) + 6 * number
+        words[at : at + 6] = *known[id(job)], job.count, job.own
     return words
 
 

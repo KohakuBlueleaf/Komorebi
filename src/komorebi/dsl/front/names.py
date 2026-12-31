@@ -384,7 +384,18 @@ NAMES = {
     "turn": Name(
         "turn",
         "broadcast.turn(t, self.made, self.rows): the next block, made and cast by the "
-        "core whose turn it is",
+        "core whose turn it is; (t, u), a part of each",
+        None,
+    ),
+    "turn_shape": Name(
+        "shape",
+        "broadcast.turn(..., shape=(rows, columns)): the tiles of each tensor's part",
+        None,
+    ),
+    "own_tiles": Name(
+        "own_tiles",
+        "broadcast.own_tiles(t, self.f): a round's tiles of t for this core alone, "
+        "read beside the casts in turns",
         None,
     ),
     "sender": Name("sender", "broadcast.sender(): this core sends", "sender"),

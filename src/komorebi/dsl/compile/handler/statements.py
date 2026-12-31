@@ -334,6 +334,8 @@ def call_statement(frame, node, call):
         return writes.write(frame, node, call)
     if isinstance(func, ast.Attribute) and func.attr == spelling("put"):
         return puts.put_line(frame, node, call)
+    if broadcasts.is_own_tiles(frame, call):
+        return broadcasts.own_tiles(frame, node, call)
     if (
         isinstance(func, ast.Attribute)
         and func.attr == spelling("stream_end")

@@ -4,9 +4,10 @@ row or a field, a step's result, and the reads that feed a write."""
 import ast
 import inspect
 import math
+from dataclasses import dataclass
 
 from komorebi.dsl.compile import expressions, handler_buffers, scope, tile_lookup
-from komorebi.dsl.compile.casts import batches
+from komorebi.dsl.compile.casts import batches, broadcasts
 from komorebi.dsl.compile.cxx import camel, pattern_uses, range_uses
 from komorebi.dsl.compile.dst import dst_tiles
 from komorebi.dsl.compile.dst.dst_code import (
@@ -255,8 +256,8 @@ def write(frame, node, call):
         return write_sums(frame, node, pages, scope.field_name(frame, summed))
     if (
         tile_lookup.tile_function_of(frame, summed) is not None
-        and summed.args
-        and all(scope.field_name(frame, arg) in frame.summed for arg in summed.args)
+        and any(scope.field_name(frame, arg) in frame.summed for arg in summed.args)
+        and all(beside_sums(frame, arg) for arg in summed.args)
     ):
         return write_function_of_sums(frame, node, pages, summed)
     if tile_lookup.tile_function_of(frame, summed) is not None and dst_pair_of(
@@ -792,24 +793,113 @@ def write_function_of_pair(frame, node, write_call, call):
     return movement, [Line(body), *compute]
 
 
+def beside_sums(frame, arg):
+    """Whether a write's tile function takes `arg` tile by tile: a field of sums, own
+    tiles a broadcast's mover brings, or a block a broadcast brought or its part."""
+    field_ = scope.field_name(frame, arg)
+    if field_ is not None:
+        return field_ in frame.summed or field_ in frame.own_tiles
+    name = arg.value if isinstance(arg, ast.Subscript) else arg
+    value = isinstance(name, ast.Name) and frame.scope.get(name.id)
+    return bool(value) and value.kind == "arrived"
+
+
+@dataclass
+class Taken:
+    """An operand of a write's tile function: its buffer and format, and of the tile of
+    row `row` and column `column` its index there; `pops` what compute frees after each
+    row, "" when its pages stay to the end."""
+
+    buffer: str
+    dtype: str
+    index: str
+    pops: str = ""
+
+
+def operand_taken(frame, node, arg, sides, names):
+    """`arg` of a write of `sides` (rows, columns) tiles as a Taken, `names` the row's
+    and the column's; a block's one row, or one column, serves every row or column."""
+    (rows, columns), (row, column) = sides, names
+    field_ = scope.field_name(frame, arg)
+    if field_ is not None:
+        buffer = f"kField{camel(field_)}"
+        shape = expressions.field_sides(frame, node, field_)
+        dtype = frame.compiled.fields[field_].format.dtype
+        if field_ in frame.summed and shape == sides:
+            return Taken(buffer, dtype, f"{row} * {columns} + {column}")
+        if field_ in frame.own_tiles and shape[1] == columns:
+            return Taken(buffer, dtype, column, str(columns))
+        told = f"self.{field_}"
+    else:
+        value, (first, *shape, _), _, _, told = products.arrived_operand(
+            frame, node, arg
+        )
+        if shape[0] in (1, rows) and shape[1] in (1, columns):
+            terms = [str(first)] if first else []
+            if shape[0] > 1:
+                terms.append(f"{row} * {shape[1]}" if shape[1] > 1 else row)
+            if shape[1] > 1:
+                terms.append(column)
+            return Taken(
+                value.buffer.name, value.buffer.dtype, " + ".join(terms) or "0"
+            )
+    refuse(
+        frame.where,
+        node,
+        f"{told} is {' x '.join(map(str, shape))} tiles, and the sums are {rows} x "
+        f"{columns}",
+        "give fields of the sums' tiles, and blocks of as many rows and columns or 1",
+    )
+
+
+def operand_copied(taken, along, tiles, slot_of):
+    """The lines that bring an operand's tiles into Dst: `tiles` of them, tile t to
+    `slot_of(t)`; `along` a row's or a column's broadcast, or None."""
+    buffer = taken.buffer
+    index = [taken.index + (f" + {t}" if t else "") for t in range(tiles)]
+    if along is None:
+        return [
+            f"KM_UNPACK_FORMAT_A({buffer});",
+            f"copy_init({buffer});",
+            *[f"copy_tile({buffer}, {n}, {slot_of(t)});" for t, n in enumerate(index)],
+        ]
+    kind = f"BroadcastType::{along}"
+    return [
+        f"KM_UNPACK_FORMATS({buffer}, {buffer});",
+        f"unary_bcast_init<{kind}>({buffer});",
+        *[
+            f"unary_bcast<{kind}>({buffer}, {n}, {slot_of(t)});"
+            for t, n in enumerate(index)
+        ],
+        f"unary_bcast_uninit<{kind}>({buffer});",
+    ]
+
+
 def write_function_of_sums(frame, node, pages, call):
-    """`t.tiles[r0:r1, c0:c1].write(f(self.h, self.g))`, f a tile function of
-    fields of sums of one shape: each tile's fields copied into DST k (the unit's
-    operand order), f's body, DST 0 packed in t's format and written a row at a
-    time by mover B as `write(self.h)` is; the fields freed, the next sums start."""
+    """`t.tiles[r0:r1, c0:c1].write(f(self.h, v[0], self.r))`, f a tile function of
+    fields of sums of one shape, blocks broadcasts brought (a row or column of tiles
+    serves all) and a mover's own tiles: a tile's operands copied into DST, f's body,
+    packed and written by rows as `write(self.h)` is; then all are freed."""
     function = tile_lookup.tile_function_of(frame, call)
-    fields = [scope.field_name(frame, arg) for arg in call.args]
+    named = [scope.field_name(frame, arg) for arg in call.args]
+    fields = [f for f in named if f in frame.summed]
     sides = {expressions.field_sides(frame, node, f) for f in fields}
-    if len(sides) > 1 or len(set(fields)) != len(fields):
+    given = [ast.unparse(arg) for arg in call.args]
+    if len(sides) > 1 or len(set(given)) != len(given):
         refuse(
             frame.where,
             node,
             f"{function.name} takes fields of sums of one shape, each once, and "
-            f"is given {', '.join('self.' + f for f in fields)}",
+            f"is given {', '.join(given)}",
             "give it fields of one shape",
         )
     ((rows, columns),) = sides
-    formats = [frame.compiled.fields[f].format.dtype for f in fields]
+    row, column = f"km_row{node.lineno}", f"km_column{node.lineno}"
+    taken = [
+        operand_taken(frame, node, arg, (rows, columns), (row, column))
+        for arg in call.args
+    ]
+    formats = [each.dtype for each in taken]
     why = tile_format_refusal(formats)
     if why is not None:
         refuse(frame.where, node, f"{function.name}: {why}", "give it fields of those")
@@ -851,67 +941,75 @@ def write_function_of_sums(frame, node, pages, call):
     )
     out.pages = (max(held + [columns * min(rows, 2)]),)
     parameters = list(inspect.signature(function.function).parameters)
-    buffers = {f: f"kField{camel(f)}" for f in fields}
-    counts = [frame.summed[f] for f in fields]
-    tile, out_room = f"km_tile{node.lineno}", f"km_room{node.lineno}"
     lines = [f"// {line_text(frame.where, node)}: {function.name} of the fields' sums"]
     for f in fields:
-        buffer = buffers[f]
-        lines += [
-            *sums_whole(frame, f, buffer, rows * columns).splitlines(),
-            "if (km_ok) {",
-            f"    if ({sums_room(f)}) {{  // pack's: its pages held",
-            f"        cb_push_back({buffer}, {buffer}Pages);",
-            "    }",
-            f"    km_ok = compute.wait_front({buffer}, {buffer}Pages);",
-            "}",
-        ]
-    first = buffers[fields[0]]
+        lines += sums_given(frame, f, rows * columns)
+    blocks = blocks_awaited(frame, node, call.args)
+    lines += [
+        f"km_ok = km_ok && km::broadcast_receive(compute, {b}, {b}Pages);"
+        for b in blocks
+    ]
+    # the operands in Dst's order: (its Taken, how it is broadcast)
+    order = [
+        (
+            taken[parameters.index(operand)],
+            (
+                "ROW"
+                if k in unit.row_operands
+                else "COL" if k in unit.col_operands else None
+            ),
+        )
+        for k, operand in enumerate(unit.operands)
+    ]
+    if any(along for _, along in order):
+        frame.compiled.includes.add("bcast")
+    frame.compiled.unpack_fp32 |= {t.buffer for t in taken if t.dtype == "float32"}
+    count = max(len(order), unit.results)  # DST tiles a call
+    calls = next(n for n in range(DST_HALF // count, 0, -1) if columns % n == 0)
+    each = [
+        operand_copied(t, along, calls, lambda n, k=k: n * count + k)
+        for k, (t, along) in enumerate(order)
+    ]
+    once = []  # one setup serves every operand: made before the tiles
+    if len({(t.dtype, along) for t, along in order}) == 1 and order[0][1] is None:
+        once, each = each[0][:2], [copies[2:] for copies in each]
+    rowed = list(dict.fromkeys((t.buffer, t.pops) for t in taken if t.pops))
+    out_room = f"km_room{node.lineno}"
     lines += [
         "if (km_ok) {",
-        f"    KM_UNPACK_FORMAT_A({first});",
-        f"    copy_init({first});",
+        *[f"    {line}" for line in once],
         f"    MATH((km_tile::{cxx}_init()));  // {function.name}'s setup",
         f"    bool {out_room} = true;  // pack's alone: it guards the packs only",
-        f"    for (uint32_t {tile} = 0; km_ok && {tile} < {rows * columns}; "
-        f"{tile}++) {{",
-        "        tile_regs_acquire();",
-    ]
-    for dst, operand in enumerate(unit.operands):
-        buffer = buffers[fields[parameters.index(operand)]]
-        lines.append(f"        copy_tile({buffer}, {tile}, {dst});")
-    lines += [
-        f"        MATH((km_tile::{cxx}(0)));",
-        "        tile_regs_commit();",
-        "        tile_regs_wait();",
-        f"        {out_room} = {out_room} && compute.reserve_back({out.name}, 1);",
-        f"        if ({out_room}) {{",
-        f"            KM_PACK_FORMAT({out.name});",
-        f"            pack_tile(0, {out.name});",
-        f"            cb_push_back({out.name}, 1);",
+        f"    for (uint32_t {row} = 0; km_ok && {row} < {rows}; {row}++) {{",
+        *[f"        km_ok = km_ok && compute.wait_front({b}, {n});" for b, n in rowed],
+        f"        for (uint32_t {column} = 0; km_ok && {column} < {columns}; "
+        f"{column} += {calls}) {{",
+        "            tile_regs_acquire();",
+        *[f"            {line}" for copies in each for line in copies],
+        *[f"            MATH((km_tile::{cxx}({n * count})));" for n in range(calls)],
+        "            tile_regs_commit();",
+        "            tile_regs_wait();",
+        f"            {out_room} = {out_room} && compute.reserve_back({out.name}, "
+        f"{calls});",
+        f"            if ({out_room}) {{",
+        f"                KM_PACK_FORMAT({out.name});",
+        *[f"                pack_tile({n * count}, {out.name});" for n in range(calls)],
+        f"                cb_push_back({out.name}, {calls});",
+        "            }",
+        "            tile_regs_release();",
         "        }",
-        "        tile_regs_release();",
+        *[
+            f"        if (km_ok) {{\n            cb_pop_front({b}, {n});\n        }}"
+            for b, n in rowed
+        ],
         "    }",
-        *[f"    cb_pop_front({b}, {b}Pages);" for b in buffers.values()],
+        *[
+            f"    cb_pop_front(kField{camel(f)}, kField{camel(f)}Pages);"
+            for f in fields
+        ],
+        *[f"    km::broadcast_done({b}, {b}Pages);" for b in blocks],
         "}",
-        *[f"{sums} = 0;" for sums in counts],
-    ]
-    tensor = f"{camel(pages.tensor)}({pages.tensor})"
-    row = f"km_row{node.lineno}"
-    row_step = rect[2] if rect is not None else columns
-    whole = str(written[0]) == str(rows)
-    part = "" if whole else f"{row} < ({written[0]}) &&\n    "
-    movement = [
-        f"for (uint32_t {row} = 0; {row} < {rows}; {row}++) {{",
-        f"    if (!movement.wait_front({out.name}, {columns}) ||",
-        f"        {'(' if part else ''}{part}!km::write_pages(movement, "
-        f"command, {tensor}, {pages.first} + {row} * {row_step}, {written[1]}, "
-        f"get_read_ptr({out.name})){')' if part else ''}) {{",
-        "        return false;",
-        "    }",
-        "    noc_async_writes_flushed();",
-        f"    cb_pop_front({out.name}, {columns});",
-        "}",
+        *[f"{frame.summed[f]} = 0;" for f in fields],
     ]
     frame.compiled.tile_calls.append(
         (frame.method.name, node.lineno, line_text(frame.where, node), function, cxx)
@@ -920,9 +1018,72 @@ def write_function_of_sums(frame, node, pages, call):
     handler_buffers.moved(frame, node, pages.tensor, "page write")
     wait(frame.where, frame.compiled.waits, node, "compute", WAIT_OUTPUT)
     wait(frame.where, frame.compiled.waits, node, "mover B", WAIT_DATA)
-    return [Line("\n".join(movement), range_uses(pages, frame), mover="B")], [
-        Line("\n".join(lines), {"km_ok"})
+    movement = rows_written(frame, node, pages, out, (rows, columns), written)
+    return [movement], [Line("\n".join(lines), {"km_ok"})]
+
+
+def sums_given(frame, field_, tiles):
+    """compute's lines before it reads a field of sums: zeros where no turn came, its
+    pages handed on and waited for."""
+    buffer = f"kField{camel(field_)}"
+    return [
+        *sums_whole(frame, field_, buffer, tiles).splitlines(),
+        "if (km_ok) {",
+        f"    if ({sums_room(field_)}) {{  // pack's: its pages held",
+        f"        cb_push_back({buffer}, {buffer}Pages);",
+        "    }",
+        f"    km_ok = compute.wait_front({buffer}, {buffer}Pages);",
+        "}",
     ]
+
+
+def blocks_awaited(frame, node, args):
+    """The buffers of the blocks among a write's operands that it waits for and frees,
+    each once: not those waited for at their cast."""
+    awaited = []
+    for arg in args:
+        name = arg.value if isinstance(arg, ast.Subscript) else arg
+        value = isinstance(name, ast.Name) and frame.scope.get(name.id)
+        if not value or getattr(value, "held", False) or value.buffer.name in awaited:
+            continue
+        broadcasts.arrived_once(frame, node, name.id, value)
+        wait(frame.where, frame.compiled.waits, node, "compute", WAIT_INPUT)
+        awaited.append(value.buffer.name)
+    return awaited
+
+
+def rows_written(frame, node, pages, out, sides, written):
+    """Mover B's write of a rectangle a row at a time from `out`, whose rows are the
+    field's: `sides` its rows and columns, `written` those of the rectangle. In a loop
+    of casts in turns by this mover it makes its next block while it waits."""
+    rows, columns = sides
+    tensor = f"{camel(pages.tensor)}({pages.tensor})"
+    row = f"km_row{node.lineno}"
+    row_step = pages.rect[2] if pages.rect is not None else columns
+    part = (
+        "" if str(written[0]) == str(rows) else f"{row} < ({written[0]}) &&\n        "
+    )
+    turned = frame.movers.get("B") if frame.loops else None
+    if turned and frame.scope[turned].turns is None:
+        turned = None
+    waited = f"movement.wait_front({out.name}, {columns})"
+    if turned:
+        waited = f"{turned}.front(movement, command, {out.name}, {columns})"
+    text = (
+        f"for (uint32_t {row} = 0; {row} < {rows}; {row}++) {{\n"
+        f"    if (!{waited} ||\n"
+        f"        {'(' if part else ''}{part}!km::write_pages(movement, "
+        f"command, {tensor}, {pages.first} + {row} * {row_step}, "
+        f"{written[1]}, get_read_ptr({out.name})){')' if part else ''}) "
+        "{\n"
+        "        return false;\n"
+        "    }\n"
+        "    noc_async_writes_flushed();\n"
+        f"    cb_pop_front({out.name}, {columns});\n"
+        "}"
+    )
+    uses = range_uses(pages, frame) | ({turned} if turned else set())
+    return Line(text, uses, mover="B")
 
 
 def write_moved(
@@ -1174,7 +1335,6 @@ def write_sums(frame, node, pages, field_, pushed=False):
             f"{columns}].write(self.{field_}), or c:{spelling('min')}(c + "
             f"{columns}, e)",
         )
-    written_rows, written_columns = sides
     dtype, page_bytes = handler_buffers.tensor_format(frame, node, pages.tensor)
     name = f"kOutRows{columns}"  # its rows' pages stay whole: one width a buffer
     held = [b.pages[0] for b in frame.compiled.buffers if b.name == name]
@@ -1235,34 +1395,12 @@ def write_sums(frame, node, pages, field_, pushed=False):
         "}\n"
         f"{sums} = 0;"
     )
-    tensor = f"{camel(pages.tensor)}({pages.tensor})"
-    row = f"km_row{node.lineno}"
-    row_step = rect[2] if rect is not None else columns
-    written = (  # the rectangle's rows of the field's, where they are a word
-        ""
-        if str(written_rows) == str(rows)
-        else f"{row} < ({written_rows}) &&\n        "
-    )
-    movement = (
-        f"for (uint32_t {row} = 0; {row} < {rows}; {row}++) {{\n"
-        f"    if (!movement.wait_front({out.name}, {columns}) ||\n"
-        f"        {'(' if written else ''}{written}!km::write_pages(movement, "
-        f"command, {tensor}, {pages.first} + {row} * {row_step}, "
-        f"{written_columns}, get_read_ptr({out.name})){')' if written else ''}) "
-        "{\n"
-        "        return false;\n"
-        "    }\n"
-        "    noc_async_writes_flushed();\n"
-        f"    cb_pop_front({out.name}, {columns});\n"
-        "}"
-    )
     frame.compiled.includes |= {"pack", "ask"}
     handler_buffers.moved(frame, node, pages.tensor, "page write")
     wait(frame.where, frame.compiled.waits, node, "compute", WAIT_OUTPUT)
     wait(frame.where, frame.compiled.waits, node, "mover B", WAIT_DATA)
-    return [Line(movement, range_uses(pages, frame), mover="B")], [
-        Line(compute, {"km_ok"})
-    ]
+    movement = rows_written(frame, node, pages, out, (rows, columns), sides)
+    return [movement], [Line(compute, {"km_ok"})]
 
 
 def step_on_carried(frame, node, write_call, call, value, carried):

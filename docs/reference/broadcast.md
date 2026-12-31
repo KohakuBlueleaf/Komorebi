@@ -203,7 +203,9 @@ data-movement CPUs wait. `km::Turns`
 ([km_turns.hpp](../../src/komorebi_native/include/komorebi/device/movement/km_turns.hpp))
 lets the line's cores cast in turn: block b is cast by rank b mod the ranks, and each
 rank makes its next block in a buffer of its own meanwhile, a few reads or copies each
-time it looks for an arrival.
+time it looks for an arrival. Where a block is only read, a rank begins it when at most
+two blocks of its line are still before it: the first ones then have the DRAM to
+themselves, and the line begins sooner (90 us for 110 at a gated product of 32 x 64 tiles).
 
 A rank tells block b's caster that its slot is free only when block b - 1 has arrived
 there, so one multicast at a time is on the line and no rank collects for the others. The
@@ -216,8 +218,9 @@ row is one line across the grid's panels, and a card split into islands refuses 
 
 What a rank reads and copies is a list of words the host writes to its L1
 (`komorebi.dsl.threads.regular.plan`): the line's corners and ranks, then for each of its
-blocks the pages to read and the runs of rows to copy from them. A class takes it with
-`km.Broadcast(self, ..., turns=plan)`; a [regular
+blocks the pages to read, each with the number of its tensor, and the runs of rows to copy
+from them. Between its blocks a rank may read tiles for itself, into a buffer its compute
+takes them from. A class takes it with `km.Broadcast(self, ..., turns=plan)`; a [regular
 thread](thread-programs.md#regular-threads) makes it from its indices.
 
 ## Rules for a program

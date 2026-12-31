@@ -77,7 +77,7 @@ def sums_reserve(sums, room, buffer):
 def sums_whole(frame, field_, buffer, tiles):
     """Before a field of sums is read: zeros packed into its pages when no turn came
     (nothing where the build knows that one did). A sum over no turn is zero."""
-    if frame.begun.pop(field_, None) == frame.blocks[-1]:
+    if frame.blocks[-1] in frame.begun.pop(field_, set()):
         return ""
     sums, room = frame.summed[field_], sums_room(field_)
     frame.compiled.includes.add("fill")

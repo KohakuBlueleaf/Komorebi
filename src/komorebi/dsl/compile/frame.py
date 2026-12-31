@@ -85,7 +85,7 @@ class Frame:
     # a field of sums -> its counter's C++ name
     summed: dict = field(default_factory=dict)
     # the bodies (ids) of loops the build knows to have a turn, and a field of sums ->
-    # the statement list (id) at whose end it surely has a sum
+    # the statement lists (ids) at whose end it surely has a sum
     runs: set = field(default_factory=set)
     begun: dict = field(default_factory=dict)
     # field -> (its fill's node, its block) until a body takes it
@@ -109,6 +109,8 @@ class Frame:
     stepped: dict = field(default_factory=dict)
     # a field compute writes -> its flag: pages pushed, not freed
     packed: dict = field(default_factory=dict)
+    # own fields whose tiles a broadcast's mover brings, a row at a time (own_tiles)
+    own_tiles: set = field(default_factory=set)
     # a statement list -> blocks taken there by products
     held_blocks: dict = field(default_factory=dict)
     leader_text: str = "0"  # self.leader: rank 0, or a reduce group's first rank

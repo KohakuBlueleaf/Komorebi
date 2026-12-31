@@ -60,6 +60,11 @@ REFUSED = {
         "total +=",
         ("no sum of a product",),
     ),
+    "an end of an index": (
+        thread_class(store="i, j", more="").replace("] = total", "] = total * i"),
+        "self.y.tiles",
+        ("i is an index", "made of tiles"),
+    ),
 }
 
 
@@ -128,10 +133,11 @@ def test_a_tile_given_to_a_method_of_rows_is_refused():
         plan_of(Later, 2, ((128, 64), (64, 32), (96, 32)))
 
 
-def test_sums_past_a_cores_l1_and_cores_past_the_threads_are_refused():
+def test_no_room_for_a_thread_and_cores_past_the_threads_are_refused():
     shapes = ((2048, 64), (64, 2048), (2048, 2048))
-    with pytest.raises(km.KomorebiError, match="are kept whole; store a part"):
-        plan_of(Whole, 2, shapes, cores=(1, 1))
+    assert plan_of(Whole, 2, shapes, cores=(1, 1)).rounds > 1
+    with pytest.raises(km.KomorebiError, match="one thread and a step of 1 turn"):
+        plan_of(Whole, 2, shapes, room=8000)
     with pytest.raises(km.KomorebiError, match=r"cores=\(13, 1\).*12 x 10 grid"):
         plan_of(Whole, 2, shapes, cores=(13, 1))
     with pytest.raises(km.KomorebiError, match="step=3.*one of 1, 2"):

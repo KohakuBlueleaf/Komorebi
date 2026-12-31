@@ -838,9 +838,9 @@ def held_left_product(frame, node, value, function, arrived, item):
 
 def field_product(frame, node, field_, call):
     """`self.part += f(a, b)`, f `return a @ b`, a and b blocks two broadcasts
-    brought (oh x kc and kc x ow tiles), self.part an fp32 field of oh x ow tiles:
-    the library's product by subblocks of DST, each packed into the field with
-    the packer's L1 accumulation (overwriting at the first sum after a write)."""
+    brought (oh x kc and kc x ow tiles) or a part of one (`a[0]`), self.part fp32 of oh
+    x ow tiles: the library's product by subblocks of DST, each packed with the packer's
+    L1 accumulation (overwriting at the first sum after a write)."""
     function = tile_lookup.tile_function_of(frame, call)
     where = function_line(function)
     items_operands(frame, node, call)
@@ -861,9 +861,13 @@ def field_product(frame, node, field_, call):
     ):
         return stream_field_product(frame, node, field_, function, *items)
     blocks, casts, taken = [], [], []  # taken: those this product waits for, frees
+    tiles, firsts = (
+        [],
+        [],
+    )  # each operand's tiles, and "first + " of a part's in its slot
     for arg in call.args:
-        item = isinstance(arg, ast.Name) and frame.scope.get(arg.id)
-        if not item or item.kind != "arrived":
+        item, count, first, name = block_operand(frame, node, arg)
+        if item is None:
             refuse(
                 frame.where,
                 node,
@@ -874,10 +878,12 @@ def field_product(frame, node, field_, call):
             )
         held = getattr(item, "held", False)  # waited at its cast, freed after
         if not held:
-            broadcasts.arrived_once(frame, node, arg.id, item)
+            broadcasts.arrived_once(frame, node, name, item)
             taken.append(item.buffer.name)
         blocks.append(item.buffer)
         casts.append(item.tensor)
+        tiles.append(count)
+        firsts.append(f"{first} + " if first else "")
     if len(blocks) != 2 or call.keywords:
         refuse(frame.where, node, "a product of two blocks", "write self.f += g(a, b)")
     stored = frame.compiled.fields[field_]
@@ -895,13 +901,13 @@ def field_product(frame, node, field_, call):
     turned = placed(frame, node, {}, function, left, right, ("tensor", casts[1]))
     rows, columns = expressions.field_sides(frame, node, field_)
     a, b = blocks
-    inner = a.block // rows if rows and a.block % rows == 0 else 0
-    if inner == 0 or b.block != inner * columns:
+    inner = tiles[0] // rows if rows and tiles[0] % rows == 0 else 0
+    if inner == 0 or tiles[1] != inner * columns:
         refuse(
             frame.where,
             node,
-            f"self.{field_} is {rows} x {columns} tiles; the blocks are {a.block} "
-            f"and {b.block} tiles, not {rows} x k and k x {columns}",
+            f"self.{field_} is {rows} x {columns} tiles; the blocks are {tiles[0]} "
+            f"and {tiles[1]} tiles, not {rows} x k and k x {columns}",
             "cast blocks of the field's rows and columns",
         )
     fidelity = function.fidelity or "HiFi4"
@@ -947,10 +953,18 @@ def field_product(frame, node, field_, call):
         f"{inner});\n"
     )
     calls = (
-        f"                matmul_block({a.name}, {b.name}, {row} * {inner} + {k}, "
-        f"{k} * {columns} + {column}, 0, 0, {width}, {height}, {inner});\n"
+        f"                matmul_block({a.name}, {b.name}, {firsts[0]}{row} * {inner} "
+        f"+ {k}, {firsts[1]}{k} * {columns} + {column}, 0, 0, {width}, {height}, "
+        f"{inner});\n"
     )
     turn = ""
+    if turned and any(firsts):
+        refuse(
+            frame.where,
+            node,
+            f"{function.name} turns the product, and a part of a block is taken plain",
+            "drop the marker",
+        )
     if turned:
         init, calls, turn = turned_blocks(
             frame, a, b, (row, column, k), inner, columns, (height, width)
@@ -1644,6 +1658,26 @@ def stream_product(frame, node, value, function, a, b):
     return [], [Line(text)]
 
 
+def block_operand(frame, node, arg):
+    """A field product's operand, a block or `v[i]`, a part of one: (its Value, its
+    tiles, its first tile in the slot, the block's name); Nones when it is none."""
+    if isinstance(arg, ast.Name):
+        value = frame.scope.get(arg.id)
+        if value is None or value.kind != "arrived":
+            return None, 0, 0, None
+        if len(value.parts) == 1:
+            return value, value.buffer.block, 0, arg.id
+    if not isinstance(arg, ast.Name | ast.Subscript):
+        return None, 0, 0, None
+    found = arrived_operand(frame, node, arg)  # refuses several parts named whole
+    if found is None or found[3] is not None:
+        return None, 0, 0, None
+    value, (first, rows, columns, turned), _, _, name = found
+    if turned or not (isinstance(rows, int) and isinstance(columns, int)):
+        return None, 0, 0, None
+    return value, rows * columns, first, name
+
+
 def sums_field(frame, node, field_):
     """A field of sums: fp32, rows x columns of tiles; its count of sums (a
     name of compute's, 0: the next sum overwrites)."""
@@ -1661,12 +1695,13 @@ def sums_field(frame, node, field_):
 
 def sums_count(frame, field_):
     """The name of compute's count of the sums made in a field since it was read; and
-    where, from this line on, the field surely has one (Frame.begun)."""
-    if frame.begun.get(field_) not in frame.blocks:
+    where, from this line on, the field surely has one (Frame.begun): at the end of
+    these lines, and of those around them as far as the loops surely run."""
+    if frame.begun.get(field_, set()).isdisjoint(frame.blocks):
         at = len(frame.blocks) - 1
         while at > 0 and frame.blocks[at] in frame.runs:
             at -= 1
-        frame.begun[field_] = frame.blocks[at]
+        frame.begun[field_] = set(frame.blocks[at:])
     if field_ not in frame.summed:
         sums = frame.summed[field_] = f"km_sums_{field_}"
         frame.compiled.summed_fields.add(f"kField{camel(field_)}")

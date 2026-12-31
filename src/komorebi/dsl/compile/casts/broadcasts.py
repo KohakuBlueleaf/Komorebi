@@ -229,7 +229,8 @@ def left_out(frame, mover):
 
 def turns_made(frame, node, name, arg, plan):
     """`b = km.Broadcast(self, along=, turns=plan)`: a line whose cores cast its blocks
-    in turn, each by its plan (km_turns.hpp); its buffers are the first turn's."""
+    in turn, each by its plan (km_turns.hpp); its buffers are its turns', its tensors
+    those of its lines in their order, which is the order the plan numbers them in."""
     broadcast = frame.scope[name]
     if frame.rect_param is not None or broadcast.unread is not None:
         refuse(
@@ -239,20 +240,23 @@ def turns_made(frame, node, name, arg, plan):
             "drop rect as a parameter and unread=",
         )
     lines = [
-        call
-        for call in ast.walk(frame.definition)
-        if isinstance(call, ast.Assign) and is_turn(frame, call.value, name)
+        line
+        for line in ast.walk(frame.definition)
+        if isinstance(line, ast.Assign) and is_turn(frame, line.value, name)
     ]
-    if len(lines) != 1:
+    lines.sort(key=lambda line: line.lineno)
+    made = {ast.unparse(ast.Tuple(line.value.args[1:], ast.Load())) for line in lines}
+    if len(made) != 1:
         refuse(
             frame.where,
             node,
-            f"{name} casts in turns: one line makes its blocks, and there are "
-            f"{len(lines)}",
-            f"write v = {name}.{spelling('turn')}(t, self.made) once, in a loop",
+            f"{name} casts in turns, and its lines make their blocks in "
+            f"{len(made)} places",
+            f"write v = {name}.{spelling('turn')}(t, self.made) in a loop, every turn "
+            f"of {name} with the same fields",
         )
     fields = [scope.field_name(frame, arg) for arg in lines[0].value.args[1:]]
-    if not fields or any(field not in frame.compiled.own for field in fields):
+    if any(field not in frame.compiled.own for field in fields):
         refuse(
             frame.where,
             lines[0],
@@ -260,42 +264,85 @@ def turns_made(frame, node, name, arg, plan):
             "rows' where tiles are made of rows",
             f"declare them = km.{spelling('own')}(push=None)",
         )
+    own = [
+        line
+        for line in ast.walk(frame.definition)
+        if isinstance(line, ast.Expr) and is_own_tiles(frame, line.value, name)
+    ]
+    if len(own) > 1:
+        refuse(
+            frame.where,
+            own[1],
+            f"{name} brings this core's own tiles at line {own[0].lineno} already",
+            f"write one line, {name}.{spelling('own_tiles')}((t, u), self.f, self.g)",
+        )
+    broadcast.turns, broadcast.lines = fields[0], len(lines)
+    tensors = [
+        tensor
+        for line in lines + own
+        for tensor in turn_tensors(frame, line, line.value, name)
+    ]
+    tensors = list(dict.fromkeys(tensors))
+    for tensor in tensors:
+        handler_buffers.tensor_format(frame, node, tensor)
     frame.compiled.includes |= {"turns"}
     buffers = [f"kField{camel(field)}" for field in fields] + ["km::kTurnsNoRows"]
-    movement = Line(
+    read = ", ".join(f"{camel(tensor)}({tensor})" for tensor in tensors)
+    text = (
         f"km::Turns {name}(\n    movement, command, {arg}, "
-        f"{expressions.integer(frame, plan)}, {buffers[0]}, {buffers[1]}\n);\n"
+        f"{expressions.integer(frame, plan)}, {buffers[0]}, {buffers[1]}, {read}\n);\n"
         f"if (!{name}.ok()) {{\n    return false;\n}}\n"
-        f"if (!{name}.included()) {{\n    return true;\n}}",
-        expressions.uses(frame, plan),
-        mover=broadcast.mover,
+        f"if (!{name}.included()) {{\n    return true;\n}}"
+    )
+    if own:
+        given = [scope.field_name(frame, arg) for arg in own[0].value.args[1:]]
+        text += f"\n{name}.owns({', '.join(f'kField{camel(f)}' for f in given)});"
+    movement = Line(
+        text, expressions.uses(frame, plan) | set(tensors), mover=broadcast.mover
     )
     skips, breaks = left_out(frame, broadcast.mover)
-    broadcast.turns = fields[0]
-    return [movement, *skips], breaks
+    counter = f"km_blocks_{name}"  # kept where turns count over loops
+    counted = [
+        Glue(f"uint32_t {counter} = 0;", {counter}, mover=broadcast.mover),
+        Glue(f"uint32_t {counter} = 0;", {counter}),
+    ]
+    return [movement, counted[0], *skips], [*breaks, counted[1]]
+
+
+def turn_call(frame, node, kind, name):
+    """`b.<kind>(t, self.f, ...)`, b a broadcast (`name`)."""
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == spelling(kind)
+        and isinstance(node.func.value, ast.Name)
+        and frame.scope.get(node.func.value.id, Value("")).kind == "broadcast"
+        and name in (None, node.func.value.id)
+        and len(node.args) >= 2
+    )
 
 
 def is_turn(frame, node, name=None):
     """`b.turn(t, self.made)` or with self.rows after it, b a broadcast (`name`)."""
     return (
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
-        and node.func.attr == spelling("turn")
-        and isinstance(node.func.value, ast.Name)
-        and frame.scope.get(node.func.value.id, Value("")).kind == "broadcast"
-        and name in (None, node.func.value.id)
-        and len(node.args) in (2, 3)
-        and not node.keywords
+        turn_call(frame, node, "turn", name)
+        and len(node.args) <= 3
+        and all(keyword.arg == spelling("turn_shape") for keyword in node.keywords)
     )
 
 
-def turn(frame, node, value, call):
-    """`v = b.turn(t, self.made)`: the next block of b, on every core of the line: made
-    in self.made by the core whose turn it is, cast, and taken as an arrived block."""
-    name = call.func.value.id
-    broadcast = frame.scope[name]
-    tensor = isinstance(call.args[0], ast.Name) and call.args[0].id
-    if broadcast.turns is None or tensor not in frame.compiled.tensors:
+def is_own_tiles(frame, node, name=None):
+    """`b.own_tiles(t, self.f)`, or of several tensors and as many fields."""
+    return turn_call(frame, node, "own_tiles", name) and not node.keywords
+
+
+def turn_tensors(frame, node, call, name):
+    """The tensors a line of a broadcast in turns reads: `t`, or `(t, u)`."""
+    given = call.args[0]
+    given = given.elts if isinstance(given, ast.Tuple) else [given]
+    names = [each.id if isinstance(each, ast.Name) else None for each in given]
+    known = all(each in frame.compiled.tensors for each in names)
+    if frame.scope[name].turns is None or not names or not known:
         refuse(
             frame.where,
             node,
@@ -303,14 +350,108 @@ def turn(frame, node, value, call):
             f"write {name} = km.{spelling('broadcast')}(self, along=, "
             f"{spelling('broadcast_turns')}=plan)",
         )
-    loops = frame.loops
-    if len(loops) != 1 or loops[0]["first"] != "0":
+    return names
+
+
+def turn_parts(frame, node, call, tensors, pages):
+    """A turn's parts, one a tensor, one after the other in its block: each its (first
+    tile, rows, columns, False) by `shape=`; one part of unsaid sides without it."""
+    if not call.keywords:
+        if len(tensors) == 1:
+            return ((0, None, None, False),)
+        sides = None
+    else:
+        try:
+            sides = ast.literal_eval(call.keywords[0].value)
+        except ValueError:
+            sides = None
+        if isinstance(sides, tuple) and all(isinstance(n, int) for n in sides):
+            sides = (sides,) * len(tensors)
+    if sides is None or len(sides) != len(tensors) or any(len(s) != 2 for s in sides):
         refuse(
-            frame.where, node, "a turn is a block of one loop from 0", "write it there"
+            frame.where,
+            node,
+            f"a turn of {len(tensors)} tensors brings a part of each, and its lines "
+            "do not say how many tiles",
+            f"give {spelling('turn_shape')}=(rows, columns), or a pair a tensor",
         )
+    parts, first = [], 0
+    for rows, columns in sides:
+        parts.append((first, rows, columns, False))
+        first += rows * columns
+    if first > pages:
+        refuse(
+            frame.where,
+            node,
+            f"its parts are {first} tiles and the field they are made in has {pages}",
+            "make the field as large as the largest block",
+        )
+    return tuple(parts)
+
+
+def turn(frame, node, value, call):
+    """`v = b.turn(t, self.made)`: the next block of b, on every core of the line: made
+    in self.made by the core whose turn it is, cast, and taken as an arrived block."""
+    name = call.func.value.id
+    broadcast = frame.scope[name]
+    tensors = turn_tensors(frame, node, call, name)
+    if not frame.loops:
+        refuse(frame.where, node, "a turn is a block of a loop", "write it there")
     check_name(frame.where, node, value)
-    dtype, page = handler_buffers.tensor_format(frame, node, tensor)
-    handler_buffers.moved(frame, node, tensor, "broadcast's read")
+    formats = {handler_buffers.tensor_format(frame, node, each) for each in tensors}
+    pages = math.prod(frame.compiled.fields[broadcast.turns].shape[:-2])
+    if broadcast.buffer is not None:
+        formats.add((broadcast.buffer.dtype, broadcast.buffer.page_bytes))
+    if len(formats) != 1:
+        refuse(
+            frame.where,
+            node,
+            f"{name} casts tiles of {' and '.join(sorted({f for f, _ in formats}))}: "
+            "the blocks of a line have one format",
+            "give the tensors one format",
+        )
+    for tensor in tensors:
+        handler_buffers.moved(frame, node, tensor, "broadcast's read")
+    counted = counted_cast(frame, node, name, broadcast, broadcast.lines > 1)
+    buffer = broadcast.buffer
+    if buffer is None:
+        ((dtype, page),) = formats
+        buffer = broadcast.buffer = turned_buffer(frame, node, broadcast, dtype, page)
+        frame.cast_buffers[name] = buffer.name
+        if counted is None:
+            broadcast.loop = frame.loops[0]
+            frame.loops[0]["casts"].append(name)
+    parts = turn_parts(frame, node, call, tensors, pages)
+    arrived = frame.scope[value] = Value(
+        "arrived",
+        buffer.name,
+        buffer=buffer,
+        tensor=",".join(tensors),
+        parts=parts,
+        made_at=(len(frame.loops), node.lineno),
+    )
+    arrived.sides = tuple(
+        ("1", str(pages)) if rows is None else (rows, columns)
+        for _, rows, columns, _ in parts
+    )
+    arrived.held = taken_again(frame, node, value)
+    mover = f"mover {broadcast.mover}"
+    for kind in (WAIT_FREE, WAIT_DONE, WAIT_VALID):
+        wait(frame.where, frame.compiled.waits, node, mover, kind)
+    block = counted or frame.loops[0]["name"]
+    text = f"if (!{name}.take(movement, command, {block})) {{\n    return false;\n}}"
+    movement = [Line(text, {name, block}, mover=broadcast.mover)]
+    compute = []
+    if counted is not None:  # the next block's number, on its mover and compute
+        movement.append(Line(f"{counted}++;", {counted}, mover=broadcast.mover))
+        compute.append(Line(f"{counted}++;", {counted}))
+    if arrived.held:  # several products take it: waited here, freed at the end
+        compute.append(block_waited(frame, node, value, buffer.name))
+    return movement, compute
+
+
+def turned_buffer(frame, node, broadcast, dtype, page):
+    """The buffer of a broadcast in turns: a window of the blocks its lines make."""
     pages = math.prod(frame.compiled.fields[broadcast.turns].shape[:-2])
     buffer = layout.other_buffer(
         frame.compiled,
@@ -322,9 +463,6 @@ def turn(frame, node, value, call):
         f"line {node.lineno}: {line_text(frame.where, node)}",
     )
     buffer.block = pages
-    broadcast.buffer, broadcast.loop = buffer, loops[0]
-    frame.cast_buffers[name] = buffer.name
-    loops[0]["casts"].append(name)
     frame.compiled.turned.add(len(frame.compiled.broadcasts))
     frame.compiled.broadcasts.append(
         (
@@ -336,23 +474,55 @@ def turn(frame, node, value, call):
             broadcast.index,
         )
     )
-    frame.scope[value] = Value(
-        "arrived",
-        buffer.name,
-        buffer=buffer,
-        tensor=tensor,
-        parts=((0, None, None, False),),
-        made_at=(1, node.lineno),
+    return buffer
+
+
+def block_waited(frame, node, value, buffer):
+    """compute's wait for block `value` at its cast: several lines take it, and it is
+    freed at the end of the cast's lines."""
+    wait(frame.where, frame.compiled.waits, node, "compute", WAIT_INPUT)
+    frame.held_blocks.setdefault(frame.blocks[-1], []).append((value, buffer))
+    return Line(
+        f"km_ok = km_ok && km::broadcast_receive(compute, {buffer}, {buffer}Pages);",
+        {"km_ok"},
     )
-    frame.scope[value].sides = (("1", str(pages)),)
-    mover = f"mover {broadcast.mover}"
-    for kind in (WAIT_FREE, WAIT_DONE, WAIT_VALID):
-        wait(frame.where, frame.compiled.waits, node, mover, kind)
-    text = (
-        f"if (!{name}.take(movement, command, {loops[0]['name']}, "
-        f"{camel(tensor)}({tensor}))) {{\n    return false;\n}}"
-    )
-    return [Line(text, {name, tensor, loops[0]["name"]}, mover=broadcast.mover)], []
+
+
+def own_tiles(frame, node, call):
+    """`b.own_tiles(t, self.f)`: a round's tiles of t for this core, by b's plan: read
+    by b's mover beside its casts, a row of self.f's at a time, and handed to compute,
+    which frees them as a write's tile function takes them (writes.py)."""
+    name = call.func.value.id
+    tensors = turn_tensors(frame, node, call, name)
+    fields = [scope.field_name(frame, arg) for arg in call.args[1:]]
+    broadcast = frame.scope[name]
+    pusher = {"A": "mover_a", "B": "mover_b"}[broadcast.mover]
+    if len(fields) != len(tensors) or any(
+        frame.compiled.own.get(field, "") != pusher for field in fields
+    ):
+        refuse(
+            frame.where,
+            node,
+            f"its {len(tensors)} tensors go each to an own field that this mover fills",
+            f'declare each km.L1[format, rows, columns, 32, 32] = km.{spelling("own")}'
+            f'(push="{pusher}")',
+        )
+    if not frame.loops:
+        refuse(frame.where, node, "own tiles are a round's", "write it in the loop")
+    for tensor, field in zip(tensors, fields, strict=True):
+        dtype, _ = handler_buffers.tensor_format(frame, node, tensor)
+        if frame.compiled.fields[field].format.dtype != dtype:
+            refuse(
+                frame.where,
+                node,
+                f"{tensor} is {dtype} and self.{field} is not",
+                f"declare self.{field} in {tensor}'s format",
+            )
+        handler_buffers.moved(frame, node, tensor, "read")
+        frame.own_tiles.add(field)
+    wait(frame.where, frame.compiled.waits, node, f"mover {broadcast.mover}", WAIT_DONE)
+    text = f"if (!{name}.own(movement, command)) {{\n    return false;\n}}"
+    return [Line(text, {name}, mover=broadcast.mover)], []
 
 
 def broadcast_branch(frame, node):
@@ -517,15 +687,7 @@ def broadcast_branch(frame, node):
         movement.append(Line(f"{counted}++;", {counted}, mover=broadcast.mover))
         compute.append(Line(f"{counted}++;", {counted}))
     if frame.scope[value].held:  # products take it: waited here, freed at the end
-        w = buffer.name
-        wait(frame.where, frame.compiled.waits, node, "compute", WAIT_INPUT)
-        compute.append(
-            Line(
-                f"km_ok = km_ok && km::broadcast_receive(compute, {w}, {w}Pages);",
-                {"km_ok"},
-            )
-        )
-        frame.held_blocks.setdefault(frame.blocks[-1], []).append((value, w))
+        compute.append(block_waited(frame, node, value, buffer.name))
     if not frame.loops:
         frame.finished_casts[value] = broadcast.mover
         ends = end_outside_loop(frame, name)
@@ -786,15 +948,16 @@ def class_mover(frame, node, mover, along):
     return len(held) - 1
 
 
-def counted_cast(frame, node, name, broadcast):
-    """A cast inside more than one loop, a loop not from 0, or an if of its loop: its
-    blocks counted over every loop around it by a word of its mover and of compute, the
-    finish after the outermost loop with the count (None: the one loop counts them)."""
+def counted_cast(frame, node, name, broadcast, several=False):
+    """A cast inside more than one loop, a loop not from 0, or an if of its loop, or one
+    of `several` lines: its blocks counted over every loop around it by a word of its
+    mover and of compute, the finish after the outermost loop with the count (None: the
+    one loop counts them)."""
     if not frame.loops:
         return None
     outer = frame.loops[0]
     skips = not frame.branches.isdisjoint(frame.blocks[outer["depth"] + 1 :])
-    if len(frame.loops) == 1 and outer["first"] == "0" and not skips:
+    if len(frame.loops) == 1 and outer["first"] == "0" and not (skips or several):
         return None
     if broadcast.loop is not None and broadcast.loop is not outer:
         refuse(

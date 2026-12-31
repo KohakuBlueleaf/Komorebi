@@ -1,5 +1,6 @@
 """A regular thread's plan: every core's words make the tiles its thread's index says,
-for a product and convolutions of 1, 2 and 3 dimensions (no card)."""
+for a product, convolutions of 1, 2 and 3 dimensions, and threads of several sums and
+an end, in rounds (no card)."""
 
 import sys
 from pathlib import Path
@@ -12,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).parents[4] / "examples" / "35_threads"))
 import same
 
 import komorebi as km
+from komorebi.dsl.threads.regular.plan import HEAD
 
 
 class Part(same.Product):
@@ -67,14 +69,14 @@ def test_the_blocks_are_the_operands(case, cores):
     i_block, j_block = plan.shape.block
     step, columns = plan.shape.step, plan.threads[1]
     side, right = plan.sides["left"], plan.sides["right"]
-    data = {"left": faces(x), "right": faces(w)}
+    data = {"left": [faces(x)], "right": [faces(w)]}
     total = {}
     sums = np.zeros((plan.threads[0] * 32, columns * 32))
     for name, each in (("left", side), ("right", right)):
         for core, words in each.words.items():
             core_x, core_y = core % 12, core // 12
             own = core_x if each.along == "column" else core_y
-            line = [n for n in words[4:20]]
+            line = list(words[5:21])
             rank = line.index(core)
             # one line a row, over both panels: no other on the ring its casters use
             across = shape_of(plan, each)
@@ -96,6 +98,84 @@ def test_the_blocks_are_the_operands(case, cores):
     got = sums[: y.shape[0], : y.shape[1]]
     assert np.abs(got - y).max() < 1e-6 * np.abs(y).max()
     assert not sums[y.shape[0] :].any()
+
+
+class Gated(km.Program):
+    """Two sums that share x, and an end of r, a thread's own, and g, one row."""
+
+    K = km.constant()
+    x: km.Tensor
+    a: km.Tensor
+    b: km.Tensor
+    r: km.Tensor
+    g: km.Tensor
+    y: km.Tensor
+
+    @km.thread
+    def tile(self, i, j):
+        up = km.Held[km.fp32, 32, 32]()
+        gate = km.Held[km.fp32, 32, 32]()
+        for k in range(self.K):
+            up += self.x.tiles[i, k] @ self.a.tiles[k, j]
+            gate += self.x.tiles[i, k] @ self.b.tiles[k, j]
+        self.y.tiles[i, j] = self.r.tiles[i, j] + up * gate * self.g.tiles[0, j].row()
+
+
+@pytest.mark.parametrize(
+    "given", [{}, {"cores": (3, 2)}, {"cores": (2, 3), "room": 300_000}]
+)
+def test_a_thread_of_two_sums_and_an_end(given):
+    draw = np.random.default_rng(1)
+    n, inner, m = 288, 128, 416
+    x, a, b, r, g = (
+        draw.normal(size=size).astype(np.float32)
+        for size in ((n, inner), (inner, m), (inner, m), (n, m), (32, m))
+    )
+    plan = plan_of(Gated, 4, [v.shape for v in (x, a, b, r, g, r)], **given)
+    assert (plan.rounds > 1) == ("room" in given)
+    left, right = plan.sides["left"], plan.sides["right"]
+    tensors = {"left": [faces(x), faces(r)], "right": [faces(v) for v in (a, b, g)]}
+    (high, wide), step = plan.shape.block, plan.shape.step
+    lines = {}  # what each line casts, in its order, and each core's own tiles
+    own = {}
+    for name, side in (("left", left), ("right", right)):
+        for core, words in side.words.items():
+            at = core % 12 if side.along == "column" else core // 12
+            line, casts = list(words[5:21]), 0
+            for job in range(words[3]):
+                tiles = block_made(words, job, tensors[name], side.made, side.staged)
+                if words[HEAD + 6 * job + 5]:
+                    own.setdefault(core, []).append(tiles[:wide])
+                    continue
+                place = line.index(core) + casts * side.ranks
+                lines[name, at, place] = tiles
+                casts += 1
+    got = np.zeros((n, m))
+    for core in left.words:
+        across, down = core % 12, core // 12
+        i, j = (across, down) if plan.shape.along == "i" else (down, across)
+        rows = iter(own[core])
+        for lap, (top, first) in enumerate(plan.shape.tops()):
+            up = gate = 0
+            for block in range(plan.blocks):
+                xs = whole(
+                    lines["left", i, lap * plan.blocks + block][: high * step],
+                    high,
+                    step,
+                )
+                both = lines["right", j, lap * (plan.blocks + 1) + block]
+                size = step * wide
+                up = up + xs @ whole(both[:size], step, wide)
+                gate = gate + xs @ whole(both[size : 2 * size], step, wide)
+            tail = lines["right", j, lap * (plan.blocks + 1) + plan.blocks]
+            row = whole(tail[:wide], 1, wide)[:1]
+            mine = np.concatenate([whole(next(rows), 1, wide) for _ in range(high)])
+            y = mine + up * gate * row
+            top, first = (top + i) * high * 32, (first + j) * wide * 32
+            part = got[top : top + high * 32, first : first + wide * 32]
+            part += y[: part.shape[0], : part.shape[1]]
+    want = r + (x @ a.astype(np.float64)) * (x @ b.astype(np.float64)) * g[:1]
+    assert np.abs(got - want).max() < 1e-6 * np.abs(want).max()
 
 
 def shape_of(plan, side):

@@ -370,7 +370,7 @@ stands at line 79, km.wait(self.gives[0]), a thread that was not started
 
 ## Regular threads
 
-A thread that makes one tile of a tensor as a sum of products of other tensors' tiles is
+A thread that makes one tile of a tensor from sums of products of other tensors' tiles is
 pinned and regular. What its cores share is read from the indices: a thread index that a
 read does not name is a direction in which every thread reads the same value, so it is
 read once and cast that way.
@@ -452,18 +452,90 @@ of one handler; the report names its file. It stays on the cores after a run, as
 For a chain of its commands load it yourself: `session.load(program.lowered)`, then
 `program.handler(*program.arguments, cores=program.group)` is one.
 
-**When the sums do not fit.** The sums of a core's threads stay in its L1 until the loop
-ends, 4,096 B a tile. A plan with no room for them on any allowed number of cores is
-refused with the bytes it needs. Then give the program more cores, or store a part of the
-output a run, its `y` the part alone:
+### Several sums, and a function at the end
+
+The loop may add to several sums, each a product of a tile that names i and one that names
+j. After it, what is stored may be an expression of the sums, a tile function of them, and
+tiles read there. A read of the same index expression, by two sums, is one read and one
+cast.
 
 ```python
-class Part(Convolution):
-    FIRST = 0  # the part's first row of the output, a multiple of 32
+@km.tile_function
+def gated(up, gate):
+    return up * km.silu(gate)
 
-    def source(self, row: km.Row, k):
-        return super().source(row + self.FIRST, k)
+
+class GatedProduct(km.Program):
+    K = km.constant()
+    x: km.Tensor
+    a: km.Tensor
+    b: km.Tensor
+    y: km.Tensor
+
+    @km.thread
+    def tile(self, i, j):
+        up = km.Held[km.fp32, 32, 32]()
+        gate = km.Held[km.fp32, 32, 32]()
+        for k in range(self.K):
+            up += self.x.tiles[i, k] @ self.a.tiles[k, j]
+            gate += self.x.tiles[i, k] @ self.b.tiles[k, j]
+        self.y.tiles[i, j] = gated(up, gate)
 ```
+
+A tile read after the loop goes by its indices too:
+
+| Read after the loop | Who reads it |
+|---|---|
+| `self.r.tiles[i, j]` | the thread's own: its core reads it, a row of tiles at a time |
+| `self.g.tiles[0, j]`, `self.g.tiles[i, 0]` | one for every i, or every j: read once, and cast as the last block of the line that way |
+| `self.c.tiles[0, 0]` | one for every thread: the same, on the lines of the left tiles |
+
+`.row()` and `.col()` take such a tile's first row or column for all of them. A residual
+with a gate of one row:
+
+```python
+        self.y.tiles[i, j] = self.r.tiles[i, j] + total * self.g.tiles[0, j].row()
+```
+
+The report names each read and who shares it, the sums and the end:
+
+```text
+GatedProduct.tile (gated.py:17): pinned and regular, one thread a tile of y
+  line 21   read  self.x.tiles[i, k]  depends on i, k: one value for every j, read once and cast along j
+  line 21   read  self.a.tiles[k, j]  depends on j, k: one value for every i, read once and cast along i
+  line 22   read  self.b.tiles[k, j]  depends on j, k: one value for every i, read once and cast along i
+  line 21   sum   x @ a               a core's threads run k together: a step is one product into up
+  line 22   sum   x @ b               a core's threads run k together: a step is one product into gate
+  line 23   end   gated(up, gate)     on each tile, once its sums are whole
+  line 23   write self.y.tiles[i, j]  one thread a tile
+```
+
+The tensors that go one way (`a` and `b` here) are cast in one block, so they have one
+format. The end takes at most 4 tiles.
+
+### When the sums do not fit
+
+The sums of a core's threads stay in its L1 until the loop ends, 4,096 B a tile and sum.
+Where they do not fit, the plan makes the output in rounds by itself: a core runs the loop
+for some of its threads, stores them and goes on with the next. The report says how many
+(`4 rounds, 2 of i by 2 of j`). A round of other columns casts `x` again, one of other rows
+`w`. A plan is refused only when one thread and one turn have no room, with the bytes.
+
+### What the plan chooses
+
+`program.report()` ends with the plan and the times it expects. It takes the cores, the
+block, the step and the rounds of the least estimated time: the longest of what goes on
+side by side in the steps (products, casts, reads of the DRAM), then the first blocks' way
+to the cores before them and the output's way out after them. The estimate's constants are
+of one Blackhole card; over some 160 timed plans it is 12 % off on average, and the plan
+it takes is mostly within 4 % of the best of those tried. The worst known are about 20 %
+off: a strided convolution of 320 channels, 77 us with the plan's step of 6 and 65 with
+`step=9`, and a residual held to four cores, 322 us for 264. `cores=` and `step=` say it
+yourself; another step adds in another order, and may round a last bit
+differently.
+
+A row's sum (a norm), several outputs, sizes that are not whole tiles and what stays from
+one command to the next are not this form: write them as a handler.
 
 ## What is refused
 
@@ -483,6 +555,8 @@ Each refusal names the line, the cause and what to write instead.
 | a home read where the thread does not stand | write the `km.go` before the line |
 | a word inside a longer line or a test | write it on a line of its own |
 | a regular thread's read that names both of its indices | leave one out; the left tile names the row's, the right one the column's |
+| tensors of two formats cast one way | make them of one format |
+| an end that is no expression of the sums, of tiles read after the loop and of tile functions | such an expression, or a handler |
 | its write that leaves an index out, or gives them in another order | write a tile a thread, `self.y.tiles[i, j]` |
 | its loop's length different between threads | one bound, and `km.outside` where there is no tile |
 | its read past the tensor (named with the thread and the turn) | `km.outside`, or the tensor's own bound |

@@ -1,6 +1,10 @@
 """A class with a regular thread made a program: its plan on the session's cores,
-written as a class of one handler (casts in turns, a product of blocks) and compiled."""
+written as a class of one handler (casts in turns, products of blocks, the end) and
+compiled."""
 
+import ast
+import copy
+import inspect
 import math
 from pathlib import Path
 
@@ -12,10 +16,11 @@ from komorebi.dsl.front.names import spelling
 from komorebi.dsl.program import constants_given
 from komorebi.dsl.threads.owner import constants_known, no_host
 from komorebi.dsl.threads.regular import index, reader
-from komorebi.dsl.threads.regular.plan import MHZ, WINDOW, Operand, Plan
+from komorebi.dsl.threads.regular.plan import MHZ, WINDOW, Operand, Plan, Work
 from komorebi.errors import L1RoomError, ProgramError
 
 SPARE = 64 * 1024  # of a core's L1, left for the plan's words and the output's rows
+ROWS_LEFT = 1024  # of an added class's area, left for its cores' rows of arguments
 
 
 def prepare(cls):
@@ -61,16 +66,12 @@ def make(
         )
     constants_known(cls, constants)
     self.thread = thread = reader.read(cls, constants)
-    output = tensors[thread.write.tensor]
-    counts = [math.prod(output.shape[:-1]) // 32, output.shape[-1] // 32]
-    operands = [
-        operand(thread, access, own, count, tensors, output)
-        for access, own, count in zip((thread.left, thread.right), thread.own, counts)
-    ]
     room = session.l1()[1] - SPARE
+    if form == "runtime" and session.run is not None:  # it joins that run
+        room = session.run.added_l1() - ROWS_LEFT
     grid = session.grid
     self.plan = plan = Plan(
-        *operands,
+        work(thread, tensors),
         grid,
         session.nocs(),
         fidelity,
@@ -83,17 +84,18 @@ def make(
     folder = builds(Path(thread.where.file)) / f"{thread.name}-{text_key(self.source)}"
     ((file, text),) = self.source.items()
     put(folder / file, text)
-    space = {}
+    # its end reads the names the thread's own lines read, and its tile functions
+    space = {n: v for n, v in thread.names.items() if not n.startswith("__")}
+    space |= {f"{class_name(thread)}{n}": f for n, f in thread.functions.items()}
     exec(compile(text, str(folder / file), "exec"), space)
     lowered = space[class_name(thread)]
-    named = {access.tensor for access in (thread.left, thread.right, thread.write)}
     self.lowered = lowered(
         session=session,
         rect=(0, 0, *plan.shape.cores),
         log=log or (lambda line: None),
         chain=chain,
         form=form,
-        **{name: tensors[name] for name in named},
+        **{name: tensors[name] for name in parameters(thread)},
     )
     self.tables = {}  # last: a make refused before leaves no L1 taken
     try:
@@ -126,8 +128,50 @@ def ranks_of(session):
     return session.ranks
 
 
-def operand(thread, access, own, count, tensors, output):
-    """A read's tiles for every own index and turn of the loop."""
+def work(thread, tensors):
+    """The thread's reads as the plan's operands: their tiles for every own index and
+    turn of the loop."""
+    output = tensors[thread.write.tensor]
+    i, j = thread.own
+    counts = {i: math.prod(output.shape[:-1]) // 32, j: output.shape[-1] // 32}
+
+    def operands(reads, *names):
+        return [operand(thread, a, names, counts, tensors, output) for a in reads]
+
+    loop = thread.loop
+    made = Work(
+        operands(thread.lefts, i, loop),
+        operands(thread.rights, j, loop),
+        [
+            each
+            for access in thread.ends("left")
+            for each in operands(
+                [access], *(name for name in (i,) if name in access.depends)
+            )
+        ],
+        operands(thread.ends("right"), j),
+        operands(thread.ends("own"), i, j),
+        len(thread.sums),
+        len(thread.products),
+        *thread.steps(),
+    )
+    for ways, other in (
+        (made.left + made.left_end, j),
+        (made.right + made.right_end, i),
+    ):
+        formats = {each.tensor.dtype: each.name for each in ways}
+        if len(formats) > 1:
+            told = " and ".join(f"{name} is {kind}" for kind, name in formats.items())
+            raise ProgramError(
+                f"{thread.where.cls}.{thread.name}: {told}: they are cast along "
+                f"{other} in one block, which has one format; make them of one format"
+            )
+    return made
+
+
+def operand(thread, access, names, counts, tensors, output):
+    """A read's tiles for every value of `names`: an own index and the loop's turn, for
+    one after the loop its own indices (one of them, both, or neither)."""
     tensor = tensors[access.tensor]
     if tensor.layout != "tile":
         raise ProgramError(
@@ -140,23 +184,27 @@ def operand(thread, access, own, count, tensors, output):
         if line.lineno <= access.line <= line.end_lineno
     )
     node = next((n for n in getattr(node, "body", []) if n.lineno == access.line), node)
+    given = {name: counts.get(name, thread.turns) for name in names}
     rows, columns = index.values(
         thread.owner,
         thread.where,
         node,
         access.index,
         thread.names,
-        {own: count, thread.loop: thread.turns},
+        given,
     )
-    if own == thread.own[0] and rows.shape[-1] > 1:  # rows past the output's own
+    # an axis of one for the own index or the turn that it does not name
+    sides = (*given.values(), 1, 1)[:2]
+    rows, columns = (each.reshape(*sides, -1) for each in (rows, columns))
+    if thread.own[0] in names and rows.shape[-1] > 1:  # rows past the output's own
         valid = (output.logical or output.shape)[-2]
-        past = np.arange(count * rows.shape[-1]).reshape(count, 1, -1) >= valid
+        past = np.arange(sides[0] * rows.shape[-1]).reshape(sides[0], 1, -1) >= valid
         rows = np.where(past, -1, rows)
 
     def refuse(at, row, column, height, pitch):
         kind = "row" if rows.shape[-1] > 1 else "tile row"
         height = height if rows.shape[-1] > 1 else height // 32
-        thread_ = ", ".join(f"{n} = {v}" for n, v in zip((own, thread.loop), at))
+        thread_ = ", ".join(f"{n} = {v}" for n, v in zip(names, at)) or "every thread"
         reader.refuse(
             thread.where,
             node,
@@ -171,8 +219,8 @@ def operand(thread, access, own, count, tensors, output):
 
 def parameters(thread):
     """The tensors the handler takes, each once."""
-    names = [each.tensor for each in (thread.left, thread.right, thread.write)]
-    return list(dict.fromkeys(names))
+    reads = (*thread.lefts, *thread.rights, *thread.after, thread.write)
+    return list(dict.fromkeys(each.tensor for each in reads))
 
 
 def class_name(thread):
@@ -189,38 +237,34 @@ import komorebi as km
 
 
 class {name}(km.Program{compute}):
-    """{block[0]} x {block[1]} threads ({own[0]}, {own[1]}) a core; a step is {step}
-    of the loop's {turns} turns of {loop}."""
+    """{block[0]} x {block[1]} threads ({own[0]}, {own[1]}) a core{at_once}; a step is
+    {step} of the loop's {turns} turns of {loop}."""
 
-    total: km.L1[km.fp32, {block[0]}, {block[1]}, 32, 32]
 {fields}
 
     @km.tile_function(fidelity="{fidelity}")
     def product(left, right):
         return left @ right
-
+{end}
     @km.handler
     def {thread}(self, {takes}, left_plan: int, right_plan: int):
 {lines}
-        top = self.{at[0]} * {block[0]}
-        first = self.{at[1]} * {block[1]}
-        for step in range({blocks}):
-{takings}
-            self.total += self.product(left_block, right_block)
-        {output}.tiles[
-            top : min(top + {block[0]}, {threads[0]}),
-            first : min(first + {block[1]}, {threads[1]}),
-        ].write(self.total)
 '''
 
 
 def source(thread, plan, tensors, fidelity, compute=None):
     """{file: the program as a class of one handler}: what a person would write."""
     shape = plan.shape
-    fields, lines, takings = [], [], []
+    high, wide = shape.block
+    several = {  # a way whose blocks have parts, or are of two kinds
+        name: len(side.loop) > 1 or bool(side.end) for name, side in plan.sides.items()
+    }
+    fields = [
+        f"    {total}: km.L1[km.fp32, {high}, {wide}, 32, 32]" for total in thread.sums
+    ]
+    lines, takings, ending, given = [], [], [], {}
     for mover, (name, side) in zip("AB", plan.sides.items()):
-        tensor = side.operand.name
-        kind = FORMATS[tensors[tensor].dtype]
+        kind = FORMATS[side.loop[0].tensor.dtype]
         own = {f"{name}_made": side.made}
         if side.staged:
             own[f"{name}_rows"] = side.staged
@@ -229,13 +273,73 @@ def source(thread, plan, tensors, fidelity, compute=None):
             for field, tiles in own.items()
         ]
         lines.append(
-            f'        {name}_line = km.Broadcast(self, along="{side.along}", '
+            f'{name}_line = km.Broadcast(self, along="{side.along}", '
             f'window={WINDOW}, mover="{mover}", turns={name}_plan)'
         )
         buffers = ", ".join(f"self.{field}" for field in own)
+        block = (high, shape.step) if name == "left" else (shape.step, wide)
         takings.append(
-            f"            {name}_block = {name}_line.turn({tensor}, {buffers})"
+            f"{name}_block = {name}_line.turn({listed(side.loop)}, {buffers}"
+            + (f", shape={block})" if several[name] else ")")
         )
+        if side.end:
+            parts = tuple(
+                (
+                    (1, 1)
+                    if len(e.whole) == 1
+                    else (high, 1) if name == "left" else (1, wide)
+                )
+                for e in side.end
+            )
+            ending.append(
+                f"{name}_end = {name}_line.turn({listed(side.end)}, {buffers}, "
+                f"shape={parts})"
+            )
+            for n, access in enumerate(thread.ends(name)):
+                given[access.name] = f"{name}_end[{n}]"
+        if side.own:
+            names = [f"own_{n}" for n in range(len(side.own))]
+            fields += [
+                f"    {field}: km.L1[km.{FORMATS[each.tensor.dtype]}, {plan.own_rows}, "
+                f'{wide}, 32, 32] = km.own(push="mover_a")'
+                for field, each in zip(names, side.own, strict=True)
+            ]
+            ending.append(
+                f"{name}_line.own_tiles({listed(side.own)}, "
+                + ", ".join(f"self.{field}" for field in names)
+                + ")"
+            )
+            for field, access in zip(names, thread.ends("own"), strict=True):
+                given[access.name] = f"self.{field}"
+    for product in thread.products:
+        sides = ", ".join(
+            f"{name}_block" + (f"[{n}]" if several[name] else "")
+            for name, n in (("left", product.left), ("right", product.right))
+        )
+        takings.append(f"self.{product.total} += self.product({sides})")
+    at = ("x", "y") if shape.along == "i" else ("y", "x")
+    stored, function = end_of(thread, given)
+    write = [
+        f"{thread.write.tensor}.tiles[",
+        f"    top : min(top + {high}, {plan.threads[0]}),",
+        f"    first : min(first + {wide}, {plan.threads[1]}),",
+        f"].write({stored})",
+    ]
+    steps = [f"for step in range({plan.blocks}):", *indented(takings)]
+    if ending or plan.rounds > 1:
+        down, _ = shape.rounds
+        tops = (f"lap % {down}", f"lap // {down}") if plan.rounds > 1 else ("0", "0")
+        begins = [
+            f"{name} = min(({top} * {cores} + self.{place}) * {side}, {threads})"
+            for name, top, cores, place, side, threads in zip(
+                ("top", "first"), tops, shape.counts, at, shape.block, plan.threads
+            )
+        ]
+        body = [*begins, *steps, *ending, *write]
+        lines += [f"for lap in range({plan.rounds}):", *indented(body)]
+    else:
+        lines += [f"top = self.{at[0]} * {high}", f"first = self.{at[1]} * {wide}"]
+        lines += [*steps, *write]
     text = PROGRAM.format(
         cls=thread.where.cls,
         thread=thread.name,
@@ -247,19 +351,57 @@ def source(thread, plan, tensors, fidelity, compute=None):
         own=thread.own,
         loop=thread.loop,
         block=shape.block,
+        at_once=f", {plan.rounds} rounds" if plan.rounds > 1 else "",
         step=shape.step,
         turns=plan.turns,
-        blocks=plan.blocks,
-        threads=plan.threads,
-        at=("x", "y") if shape.along == "i" else ("y", "x"),
-        output=thread.write.tensor,
         fidelity=fidelity,
         takes=", ".join(f"{each}: km.Tensor" for each in parameters(thread)),
         fields="\n".join(fields),
-        lines="\n".join(lines),
-        takings="\n".join(takings),
+        end=function,
+        lines="\n".join(indented(lines, 2)),
     )
     return {f"{thread.name}.py": text}
+
+
+def listed(operands):
+    """A turn's tensors: `x`, or `(a, b)`."""
+    names = [each.name for each in operands]
+    return names[0] if len(names) == 1 else f"({', '.join(names)})"
+
+
+def indented(lines, by=1):
+    return ["    " * by + line for line in lines]
+
+
+def end_of(thread, given):
+    """(what the write stores, the lines of the tile function it calls): the one sum, a
+    tile function of the module as the thread calls it, or one of the thread's
+    expression; `given` {a read after the loop: its tiles in the handler}."""
+    given = {total: f"self.{total}" for total in thread.sums} | given
+    end = copy.deepcopy(thread.end)
+    if end is None:
+        return given[thread.sums[0]], ""
+    for node in ast.walk(end):  # the class's own tile functions, by their names there
+        if isinstance(node, ast.Name) and node.id in thread.functions:
+            node.id = f"{class_name(thread)}{node.id}"
+    names = [node.id for node in ast.walk(end) if isinstance(node, ast.Name)]
+    used = [name for name in given if name in names]
+    if isinstance(end, ast.Call) and isinstance(end.func, ast.Name):
+        args = [arg.id if isinstance(arg, ast.Name) else None for arg in end.args]
+        called = thread.names.get(end.func.id) or thread.functions.get(
+            end.func.id.removeprefix(class_name(thread))
+        )
+        if (
+            isinstance(called, front.TileFunction)
+            and sorted(map(str, args)) == sorted(used)
+            and len(inspect.signature(called.function).parameters) == len(args)
+        ):  # called as it is: with its own tolerance
+            return f"{end.func.id}({', '.join(given[name] for name in args)})", ""
+    text = (
+        f"\n    @km.tile_function\n    def end({', '.join(used)}):\n"
+        f"        return {ast.unparse(end)}\n"
+    )
+    return f"self.end({', '.join(given[name] for name in used)})", text
 
 
 def run(self):
@@ -275,8 +417,8 @@ def run(self):
 
 
 def made_report(self):
-    """The thread's report with its plan: the cores, a step, the most a core reads,
-    makes and receives, and what the time is expected to go to."""
+    """The thread's report with its plan: the cores, a step, the rounds, the most a core
+    reads, makes and receives, and what the time is expected to go to."""
     thread, plan = self.thread, self.plan
     shape, own = plan.shape, thread.own
     lines = [
@@ -289,21 +431,41 @@ def made_report(self):
         f"{plan.blocks} steps: {shape.block[0]} x {shape.step} tiles by {shape.step} x "
         f"{shape.block[1]}",
     ]
-    for side in plan.sides.values():
-        tile = side.operand.tile_bytes
-        reads = [
-            sum(len(t.pages) + len(t.staged) for t in ts) for ts in side.turns.values()
-        ]
-        makes = [sum(len(t.tiles) for t in ts) for ts in side.turns.values()]
-        copies = [sum(len(t.copies(1)) for t in ts) for ts in side.turns.values()]
-        total = side.made * plan.blocks * tile
-        kept = total // side.ranks
+    if plan.rounds > 1:
+        down, across = shape.rounds
         lines.append(
-            f"  {side.operand.name}: cast along each {side.along} of {side.ranks} "
-            f"cores, in turns, {side.made * tile:,} B a step; a core reads at most "
-            f"{max(reads) * tile:,} B, makes {max(makes) * tile:,} B of it from rows "
-            f"({max(copies):,} runs of rows) and receives {total - kept:,} B"
+            f"  {plan.rounds} rounds, {down} of {own[0]} by {across} of {own[1]}: the "
+            f"sums of one take {len(thread.sums) * math.prod(shape.block) * 4096:,} B "
+            "of a core's L1"
         )
+    for side in plan.sides.values():
+        tile = side.loop[0].tile_bytes
+        turns = side.turns.values()
+        reads = [sum(len(t.pages) + len(t.staged) for t in ts) for ts in turns]
+        makes = [sum(len(t.tiles) for t in ts) for ts in turns]
+        copies = [sum(len(t.copies(1)) for t in ts) for ts in turns]
+        total = plan.rounds * plan.blocks * tile
+        total *= plan.cast_tiles(shape, side is plan.sides["left"])[0]
+        step = total // (plan.rounds * plan.blocks)
+        lines.append(
+            f"  {' and '.join(each.name for each in side.loop)}: cast along each "
+            f"{side.along} of {side.ranks} cores, in turns, {step:,} B a step; a core "
+            f"reads at most {max(reads) * tile:,} B, makes {max(makes) * tile:,} B of "
+            f"it from rows ({max(copies):,} runs of rows) and receives "
+            f"{total - total // side.ranks:,} B"
+        )
+        if side.end:
+            tiles = plan.cast_tiles(shape, side is plan.sides["left"])[1]
+            lines.append(
+                f"  {' and '.join(each.name for each in side.end)}: the last block of "
+                f"a round along each {side.along}, {tiles * tile:,} B"
+            )
+        if side.own:
+            lines.append(
+                f"  {' and '.join(each.name for each in side.own)}: read by each core "
+                f"for its own threads, {plan.own_rows} rows of {shape.block[1]} tiles "
+                "in its L1 at once"
+            )
     terms = ", ".join(
         f"{name} {cycles / MHZ:.1f}" for name, cycles in shape.terms.items()
     )
