@@ -681,11 +681,10 @@ def _prepared(run, program, shift, island=False):
     layout, end = layout_of(backend, program)
     at, end = _args_at(end), _args_at(end) + row_bytes
     start = backend.switch_start + backend.switch_shift
-    top = backend.switch_end()
-    if end > top:
+    if end - start > area(backend):
         raise added.AddError(
             f"{program.name}: its buffers take {end - start:,} B and the switch area "
-            f"holds {top - start:,} B{largest(program)}: give smaller blocks or "
+            f"holds {area(backend):,} B{largest(program)}: give smaller blocks or "
             "fields, or a larger area at the load (session.load(..., buffers=N), or "
             "Program.ahead(program))"
         )
@@ -707,6 +706,11 @@ def _prepared(run, program, shift, island=False):
         start=start, made=made, images=images, cached=cached, own=own,
         started=started, built_s=time.perf_counter() - started,
     )  # fmt: skip
+
+
+def area(backend):
+    """The bytes of a core's L1 an added class's buffers and rows may take."""
+    return backend.switch_end() - backend.switch_start - backend.switch_shift
 
 
 def largest(program):

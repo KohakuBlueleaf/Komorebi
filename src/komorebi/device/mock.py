@@ -279,6 +279,10 @@ class Run:
         self.diverged = True
         return NOTHING
 
+    def added_l1(self):
+        """run.added_l1 of the host run."""
+        return self.host.added_l1()
+
     def remove(self, program):
         """run.remove on the host run (an island run's: on each of its runs)."""
         if self.host is not None and not self.diverged:

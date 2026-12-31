@@ -1191,6 +1191,11 @@ class Run(EventsMixin, StopMixin):
             self, name, parts, handler, number, defines, timeout, message, compile_args
         )
 
+    def added_l1(self):
+        """The bytes of a core's L1 that the buffers of a class added to this run may
+        take: the switch area of its load."""
+        return added_program.area(self.backend)
+
     def remove(self, program):
         """Takes the class `program`, added by run.addon, out of the run: waits for the
         run's commands, then its program field and its parts' room are the next one's
