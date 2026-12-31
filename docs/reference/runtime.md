@@ -262,6 +262,15 @@ read may be overwritten. So a command can be given while those it depends on sti
 its own cores wait. Wait only for commands before one's own; then the oldest can always go
 on. A command that was given up counts as left once all its cores are out of it.
 
+`KM_FLAG_AFTER` makes the runtime wait so for the one command before: the reader takes the
+command once every core has left number `sequence - 1`, before the writer and compute see
+it. A program's own handlers need no line for it. The dispatcher refuses the flag in a run
+that is not ordered (reason 2).
+
+Many commands of an ordered run may be on the cores and wait there for one that takes long. So
+a command's deadline counts from when it is the oldest in flight, and no younger one runs out
+before.
+
 ### Start-up arguments
 
 Reader and writer: runtime arguments 0 to `kArgs - 1` (19 words, `km::Args`), then

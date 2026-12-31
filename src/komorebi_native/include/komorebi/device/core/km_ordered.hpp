@@ -38,10 +38,10 @@ namespace km {
         return core.flushed(kFlushWrites, kStWriter);
     }
 
-    // A mover waits until every core has left command `sequence`: what they wrote in it
-    // is in memory, what they read in it may be overwritten. False: gave up.
+    // A mover waits until every core has left command `sequence`: its writes are done,
+    // what it read may be overwritten. False: gave up, by `limit` unless that is 0.
     __attribute__((noinline)) inline bool wait_left(
-        const Core& core, uint32_t sequence
+        const Core& core, uint32_t sequence, uint32_t limit
     ) {
         const Args& arguments = core.args();
 #if defined(COMPILE_FOR_BRISC)
@@ -88,7 +88,7 @@ namespace km {
                 asked = true;
                 return false;
             },
-            arguments.wait_limit
+            limit
         );
         if (code != kGaveNone) {
             core.gave_up(
@@ -97,6 +97,10 @@ namespace km {
             return false;
         }
         return true;
+    }
+
+    inline bool wait_left(const Core& core, uint32_t sequence) {
+        return wait_left(core, sequence, core.args().wait_limit);
     }
 
 }  // namespace km

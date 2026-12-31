@@ -78,6 +78,12 @@ def test_every_name_of_one_card_is_offered_refused_or_internal(card, islands):
     assert missing == []
 
 
+def test_a_class_s_room_is_the_least_of_the_islands():
+    run = object.__new__(IslandRun)
+    run.runs = [SimpleNamespace(added_l1=lambda room=room: room) for room in (9, 4, 7)]
+    assert run.added_l1() == 4
+
+
 @pytest.mark.parametrize("card, islands", PAIRS)
 def test_a_shared_call_takes_one_card_s_keywords_and_defaults(card, islands):
     for name in sorted(set(dir(card)) & set(dir(islands))):

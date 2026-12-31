@@ -310,7 +310,8 @@ and its handler with the words `run.thread_words(handler, args)` gives
 ([threads](threads.md#a-class-added-to-the-live-run)). The refusals:
 [classes](classes.md#another-class-added-to-a-live-run).
 
-`run.added_l1()` is the bytes of a core's L1 that an added class's buffers may take.
+`run.added_l1()` is the bytes of a core's L1 that an added class's buffers may take (over
+several islands: of the one with the least).
 `run.remove(project)` takes an added class out again, so that a run may be given more
 classes in its life than it holds at once:
 
@@ -603,7 +604,7 @@ the device API, and then waits for the grid within `grid_timeout`.
 | Argument | Meaning |
 |---|---|
 | `trace` | sequence numbers traced per core (0: no trace); 16 bytes of L1 each |
-| `deadline` | seconds a command may take from submit to its group's completion, waiting behind earlier commands included |
+| `deadline` | seconds a command may take from submit to its group's completion, waiting behind earlier commands included; in an ordered run from when it is the oldest in flight |
 | `wait`, `idle` | the cores' timeout on a wait for another core, and on a wait for the next command (the longest the host may stay silent); `idle` 0, the default, is no limit |
 | `kernel_idle` | the dispatcher's own idle timeout; 0 turns it off |
 | `host_depth`, `event_depth` | the command ring in the X280's memory and the event ring in host memory; powers of two, at most 64 and 128 |

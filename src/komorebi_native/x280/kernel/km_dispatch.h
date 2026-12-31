@@ -97,7 +97,7 @@
 /* Reasons of a KM_EVENT_REJECTED event (its auxiliary): the command was consumed, not
  * run. */
 #define KMD_REJECT_HANDLER 1u /* handler 240 to 249 (240 to 245, 248: take()) */
-#define KMD_REJECT_FLAGS 2u   /* reserved flag bit 0 set */
+#define KMD_REJECT_FLAGS 2u   /* flag bit 0; KM_FLAG_AFTER in a run not ordered */
 #define KMD_REJECT_GROUP 3u   /* count 0, or the group does not lie inside the cores */
 #define KMD_REJECT_EXITED 4u  /* a command after EXIT */
 /* a range not 64-byte aligned or outside the upload region */
@@ -625,7 +625,7 @@ KMD_STATIC_ASSERT(
             KMD_FLAG_DISPATCHER &
             (
                 1u | KM_FLAG_EXCLUSIVE | KM_FLAG_RESULT | KM_FLAG_QUEUE | KM_FLAG_PART |
-                KM_FLAG_BLOCK
+                KM_FLAG_BLOCK | KM_FLAG_AFTER
             )
         ) == 0,
     "the dispatcher's flag: one bit of the header's flag byte, no command flag's"

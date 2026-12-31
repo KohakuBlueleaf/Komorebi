@@ -246,6 +246,11 @@ namespace km {
         return sequence + 1 == 0 ? 1 : sequence + 1;
     }
 
+    // Of the one before it; of the first, 1, a number that counts as left.
+    inline uint32_t sequence_before(uint32_t sequence) {
+        return sequence - 1 == 0 ? ~0u : sequence - 1;
+    }
+
     // An ordered run (load(ordered=True)): command n lies in slot n % depth, so a core
     // looks for its next one in one place. `next`: moved past commands not for `me`.
     inline Pass look(
