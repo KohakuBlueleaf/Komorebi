@@ -206,7 +206,7 @@ namespace km {
         for (uint32_t slot_index = 0; slot_index < bound; slot_index++) {
             const volatile km_command_t& line = ring[slot_index];
             const uint32_t sequence = line.sequence;
-            if (!newer(sequence, waiting.seen[slot_index])) {
+            if (sequence == waiting.seen[slot_index]) {  // not newer(): it may be old
                 continue;
             }
             // Looked at afresh: a listed command there is gone (its slot was given up
@@ -246,9 +246,15 @@ namespace km {
         return sequence + 1 == 0 ? 1 : sequence + 1;
     }
 
-    // Of the one before it; of the first, 1, a number that counts as left.
-    inline uint32_t sequence_before(uint32_t sequence) {
-        return sequence - 1 == 0 ? ~0u : sequence - 1;
+    // Of the one `back` (1 on) before it.
+    inline uint32_t sequence_before(uint32_t sequence, uint32_t back) {
+        const uint32_t before = sequence - back;
+        return before == 0 || before > sequence ? before - 1 : before;
+    }
+
+    // In an ordered run: of the next command in the same slot.
+    inline uint32_t sequence_in_slot(uint32_t sequence, uint32_t depth) {
+        return sequence + depth == 0 ? depth : sequence + depth;
     }
 
     // An ordered run (load(ordered=True)): command n lies in slot n % depth, so a core

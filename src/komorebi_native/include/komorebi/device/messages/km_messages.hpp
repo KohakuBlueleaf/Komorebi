@@ -632,7 +632,7 @@ namespace km {
         volatile tt_l1_ptr uint32_t* last = core.state() + kStLast;
         for (uint32_t slot_index = 0; slot_index < arguments.depth; slot_index++) {
             const uint32_t sequence = ring[slot_index].sequence;
-            if (!newer(sequence, last[slot_index])) {
+            if (sequence == last[slot_index]) {  // taken before
                 continue;
             }
             km_command_t candidate;

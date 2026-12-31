@@ -161,7 +161,11 @@ void kernel_main() {
         words[word] = 0;
     }
 
-    uint32_t sequence = 0, consumed = 0, read_count = 0, caused = 0, posted = 0;
+    uint32_t sequence = KM_SEQUENCE_FIRST - 1;
+    uint32_t consumed = 0;
+    uint32_t read_count = 0;
+    uint32_t caused = 0;
+    uint32_t posted = 0;
     uint32_t rejected = 0, held = 0, no_room = 0, submitted = 0;
     uint32_t pending_request = 0;  // 0: no command taken and waiting
     // The dynamic run in flight (the X280's dynamic.h): its RUN's slot, sequence,

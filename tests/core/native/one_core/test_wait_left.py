@@ -59,10 +59,12 @@ int main() {
     }
     *word_of(0, 42) = 42;
     const km::Core core(km::kRoleReader);
-    if (!km::wait_left(core, 42) || asks != 1 || under_way.size() != 1) {
+    km_command_t own = {};
+    own.sequence = 43;
+    if (!km::wait_left(core, own, 1) || asks != 1 || under_way.size() != 1) {
         return printf("42: %d asks, %zu under way\n", asks, under_way.size()), 1;
     }
-    if (!km::wait_left(core, 41) || !all_left_41) {
+    if (!km::wait_left(core, own, 2) || !all_left_41) {
         return printf("let in before 41 was left, after %d asks\n", asks), 1;
     }
     if (*word_of(1, 41) != 41 || *word_of(1, 42) != 42) {
@@ -80,7 +82,7 @@ def test_the_answer_to_another_wait_lets_no_one_in(tmp_path):
 def test_it_would_if_its_number_were_not_looked_at(tmp_path):
     """The same without the slot's test: the answer about 42 lands last and stands for
     one about 41."""
-    test = ("core/km_ordered.hpp", "ours && ")
+    test = ("core/km_ordered.hpp", " == sequence || said == later")
     core = mover(tmp_path, PROGRAM, "KM_ORDERED=1", leave_out=test)
     done = subprocess.run(core, capture_output=True, text=True, timeout=60)
     assert done.returncode == 1

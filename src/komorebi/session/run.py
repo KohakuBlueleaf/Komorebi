@@ -292,7 +292,8 @@ class Run(EventsMixin, StopMixin):
         self._hdr, self._group_at, self._arg_at = self.h.positions
         self._next = 1  # the next handle; command number = handle mod 2**32
         self.half_added = {}  # an island's: IslandRun's adds marked unusable
-        self._next_sequence = 1  # the kernel's sequence of the next command
+        # the kernel's sequence of the next command
+        self._next_sequence = self.h["KM_SEQUENCE_FIRST"]
         self._new_handles(1)
         self._kept = {}  # handle -> the DRAM tensor of its block, until its event
         self._unfenced = False  # a block written since the last fence
@@ -352,7 +353,8 @@ class Run(EventsMixin, StopMixin):
         self._kseq = np.zeros(
             0, np.int64
         )  # the kernel's count, from the event; 0: not yet
-        self._ref = (0, 0)  # (kernel count, host count) after the dropped rows
+        # (kernel count, host count) after the dropped rows
+        self._ref = (self._next_sequence - 1,) * 2
         self._status = np.zeros(0, np.uint32)
         self._ticks = np.zeros(0, np.uint32)
         self._has = np.zeros(0, bool)  # the event arrived

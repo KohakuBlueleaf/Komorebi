@@ -1016,6 +1016,7 @@ static __attribute__((noinline)) void run(uint64_t core) {
     dispatcher->bound = dispatcher->depth; /* each reader sets it at its start */
     dispatcher->full = ~0ull >> (64u - dispatcher->depth);
     dispatcher->ordered = (arguments->programs & KMD_PROGRAMS_ORDERED) != 0u;
+    dispatcher->sequence = KM_SEQUENCE_FIRST - 1u;
     dispatcher->cores = (uint32_t)arguments->cores;
     dispatcher->island_first = (uint32_t)arguments->island & 0xFFFFu;
     dispatcher->island_count = (uint32_t)(arguments->island >> 16) & 0xFFFFu;

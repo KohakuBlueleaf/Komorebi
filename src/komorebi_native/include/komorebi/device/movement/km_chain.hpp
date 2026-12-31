@@ -46,9 +46,15 @@ namespace km {
 #endif
     }
 
-    // A record's tag in the ring: the chain command's sequence and its index.
+    // A record's tag in the ring: the chain command's sequence and its index; never 0.
     inline uint32_t chain_tag(uint32_t sequence, uint32_t record) {
-        return sequence * kChainRecordsMax + record;
+        return 1u << 31 | (sequence * kChainRecordsMax + record);
+    }
+
+    // Whether a word says `tag` or a later record of the same command. One that an
+    // earlier chain left says neither, however old: tags go round in 2^23 commands.
+    inline bool chain_said(uint32_t word, uint32_t tag) {
+        return word != 0 && word - tag < kChainRecordsMax;
     }
 
     // The records a chain command may walk: kChainRecordsMax, one marks word each (the
@@ -651,7 +657,7 @@ namespace km {
         invalidate_l1_cache();
         if (
             !wanted || !chain_now.on || chain_next_address(chain_now.now) == 0 ||
-            static_cast<int32_t>(*chain_word(kChainReady) - tag) < 0
+            !chain_said(*chain_word(kChainReady), tag)
         ) {
             return false;
         }
@@ -668,7 +674,7 @@ namespace km {
             kWhereData,
             [&] {
                 invalidate_l1_cache();
-                return static_cast<int32_t>(*chain_word(offset) - tag) >= 0;
+                return chain_said(*chain_word(offset), tag);
             },
             core.args().wait_limit
         );
@@ -1701,7 +1707,7 @@ namespace km {
                     kWhereData,
                     true,
                     [&] {
-                        return static_cast<int32_t>(*ready - (base + record)) >= 0;
+                        return chain_said(*ready, base + record);
                     },
                     compute.wait_limit(),
                     0

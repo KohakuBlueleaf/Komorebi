@@ -87,7 +87,7 @@ carries the sequence number. The command has landed when all four agree
 
 | Word | Field | Read with |
 |---|---|---|
-| `sequence` | sequence number, from 1, increasing (compared across the wrap) | `km::newer(sequence, other)` |
+| `sequence` | sequence number, from 1, increasing; after 2^32 - 1 comes 1 | `km::sequence_before(sequence, back)`, `km::newer(sequence, other)` |
 | `hdr` | `handler \| flags << 8 \| slot << 16 \| program << 24` (the program field: 0 is the run's first program) | `km::handler(command)`, `km::flags(command)`, `km::slot(command)`, `km::program(command)` |
 | `group` | `first \| count << 16`: cores `first` to `first + count - 1` in core order | `km::first(command)`, `km::count(command)`, `km::in_group(command, me)` |
 | `a0` to `a9` | the handler's ten argument words; with a block, `a7` and `a8` name it ([the block](#the-block)) | `command.a0` ... `command.a9` |
@@ -256,14 +256,23 @@ depth, so that a core looks for its next command in one place (`km::look`): a sl
 used again before the command in it is done, and a busy core misses none.
 
 That last core first writes the command's number to the first core of every grid row.
-`km::wait_left(core, sequence)` (`km_ordered.hpp`), called by a mover, reads it there until
-every core has left command `sequence`: what they wrote in it is in memory, and what they
-read may be overwritten. So a command can be given while those it depends on still run, and
-its own cores wait. Wait only for commands before one's own; then the oldest can always go
-on. A command that was given up counts as left once all its cores are out of it.
+`km::wait_left(core, command, back)` (`km_ordered.hpp`), called by a mover in `command`, reads
+it there until every core has left the command `back` before it: what they wrote in it is in
+memory, and what they read may be overwritten. So a command can be given while those it
+depends on still run, and its own cores wait. All wait for commands before their own, so the
+oldest can always go on. A kernel does not subtract from `command.sequence` itself: the count
+of 32 bits leaves out 0 when it goes round (a run of 100,000 commands a second gets there in
+12 hours), which `km::sequence_before(sequence, back)` knows. Nor does it compare a number
+with a word that may be old with `km::newer`, which is right only for numbers less than 2^31
+apart; it asks whether they are equal. A command that was given up counts as left once all its
+cores are out of it.
+
+Where the count goes round, one ring slot is passed over with the number 0. A thread that
+keeps as many commands in flight as the ring has slots finds the next one's slot taken there
+(rejected, auxiliary 11), so it keeps one less.
 
 `KM_FLAG_AFTER` makes the runtime wait so for the one command before: the reader takes the
-command once every core has left number `sequence - 1`, before the writer and compute see
+command once every core has left the number before its own, before the writer and compute see
 it. A program's own handlers need no line for it. The dispatcher refuses the flag in a run
 that is not ordered (reason 2).
 

@@ -4,6 +4,7 @@
 
 #include <stdint.h>
 
+#include "km_command.hpp"
 #include "km_core.hpp"
 
 #if !defined(COMPILE_FOR_TRISC)
@@ -60,15 +61,15 @@ namespace km {
         // Tells the X280 core three words; it sees the newest at its next look. False:
         // gave up (recorded).
         bool tell(uint32_t first_word, uint32_t second_word, uint32_t third_word) {
-            return send(KM_BOX_TELL, ++tells_, first_word, second_word, third_word);
+            tells_ = sequence_after(tells_);
+            return send(KM_BOX_TELL, tells_, first_word, second_word, third_word);
         }
 
         // Asks the X280 core: sends the ask, returns its sequence number (0: gave up).
         uint32_t ask(uint32_t first_word, uint32_t second_word, uint32_t third_word) {
+            asks_ = sequence_after(asks_);
             return (
-                send(KM_BOX_ASK, ++asks_, first_word, second_word, third_word)
-                    ? asks_
-                    : 0
+                send(KM_BOX_ASK, asks_, first_word, second_word, third_word) ? asks_ : 0
             );
         }
 

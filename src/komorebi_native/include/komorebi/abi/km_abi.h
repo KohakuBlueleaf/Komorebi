@@ -947,6 +947,11 @@ KM_STATIC_ASSERT(
 /* Words the Tensix grid pushes into the X280's local memory. */
 #define KM_ACK_STRIDE 16u /* ack word of slot j at ack_base + j * KM_ACK_STRIDE */
 #define KM_ACK(sequence) ((uint32_t)(sequence)) /* the whole sequence number */
+/* The number of a run's first command, the host's, the dispatcher's and the cores': a
+   test of the wrap sets one shortly before it. */
+#ifndef KM_SEQUENCE_FIRST
+#define KM_SEQUENCE_FIRST 1u
+#endif
 #define KM_READY 0xFFFFFFFFu /* READY words are not in the ack area */
 
 /* Host -> dispatcher: one command is one command, its number in `sequence` and the

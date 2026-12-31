@@ -38,12 +38,27 @@ namespace km {
         return core.flushed(kFlushWrites, kStWriter);
     }
 
-    // A mover waits until every core has left command `sequence`: its writes are done,
-    // what it read may be overwritten. False: gave up, by `limit` unless that is 0.
+    // Before the first command: those that would come before it count as left.
+    inline void left_begin(uint32_t control, uint32_t depth) {
+        for (uint32_t back = 1; back <= depth; back++) {
+            const uint32_t before = sequence_before(KM_SEQUENCE_FIRST, back);
+            *l1(left_word(control, before, depth)) = before;
+        }
+    }
+
+    // A mover of command `own` waits (`limit`, 0: none) until every core has left the
+    // one `back` before it: its writes are done, what it read is free. False: gave up.
     __attribute__((noinline)) inline bool wait_left(
-        const Core& core, uint32_t sequence, uint32_t limit
+        const Core& core, uint32_t own, uint32_t back, uint32_t limit
     ) {
         const Args& arguments = core.args();
+        if (back >= arguments.depth) {  // its slot has been given again since
+            return true;
+        }
+        const uint32_t sequence = sequence_before(own, back);
+        // The slot's word may be as old as the run, so it is asked for by name: this
+        // command or the next one there, for none later is given before `own` ends.
+        const uint32_t later = sequence_in_slot(sequence, arguments.depth);
 #if defined(COMPILE_FOR_BRISC)
         constexpr uint32_t kWord = kStReader, kSlot = kOutCheckin;  // of the start-up
 #else
@@ -60,7 +75,8 @@ namespace km {
             kWhereData,
             [&] {
                 invalidate_l1_cache();
-                if (!newer(sequence, *mine)) {
+                const uint32_t known = *mine;
+                if (known == sequence || known == later) {
                     return true;
                 }
                 if (head == arguments.me) {
@@ -72,10 +88,9 @@ namespace km {
                     }
                     invalidate_l1_cache();
                     const uint32_t said = got[kDoneAll];
-                    // of this slot: the answer to a wait that ended without it lands
-                    // here too, last perhaps, and says nothing of `sequence`
-                    const bool ours = (said - sequence) % arguments.depth == 0;
-                    if (ours && !newer(sequence, said)) {
+                    // not one of another slot: the answer to a wait that ended without
+                    // it lands here too, last perhaps
+                    if (said == sequence || said == later) {
                         *mine = said;
                         return true;
                     }
@@ -99,8 +114,10 @@ namespace km {
         return true;
     }
 
-    inline bool wait_left(const Core& core, uint32_t sequence) {
-        return wait_left(core, sequence, core.args().wait_limit);
+    inline bool wait_left(
+        const Core& core, const km_command_t& command, uint32_t back
+    ) {
+        return wait_left(core, command.sequence, back, core.args().wait_limit);
     }
 
 }  // namespace km

@@ -332,6 +332,9 @@ namespace km {
                 gave_up(kStReader, kGaveRefused, kWhereCheckin, 0, 0);
                 return false;
             }
+#if KM_ORDERED
+            left_begin(arguments.control, arguments.depth);
+#endif
             control(KM_CONTROL_BLOCK)[0] = 0;  // no command's block read in yet
             control(KM_CONTROL_BLOCK + KM_BLOCK_AREA_BYTES)[0] = 0;
             for (uint32_t slot_index = 0; slot_index < KM_RING_SLOTS; slot_index++) {
@@ -484,7 +487,7 @@ namespace km {
                 const uint32_t from = next_;
                 const Pass found = look(ring, next_, arguments.depth, rank, link);
                 if (next_ != from) {
-                    control(KM_CONTROL_BOUND)[kPlacePassed] = next_ - 1;
+                    control(KM_CONTROL_BOUND)[kPlacePassed] = sequence_before(next_, 1);
                 }
 #else
                 const uint32_t bound = *control(KM_CONTROL_BOUND);
@@ -558,7 +561,7 @@ namespace km {
             trace_.put(sequence, kTraceExtra, passes);
 #if KM_ORDERED  // recorded by the wait when it gives up
             const bool after = (job->hdr >> 8 & KM_FLAG_AFTER) != 0;
-            if (after && !wait_left(*this, sequence_before(sequence), 0)) {
+            if (after && !wait_left(*this, sequence, 1, 0)) {
                 hand_off_exit();
                 return nullptr;
             }
@@ -627,7 +630,8 @@ namespace km {
 
         Trace trace_;
 #if KM_ORDERED
-        uint32_t next_ = 1;  // the number of the next command, for this core or not
+        // the number of the next command, for this core or not
+        uint32_t next_ = KM_SEQUENCE_FIRST;
 #else
         Waiting waiting_ = {};  // own commands seen landed, not yet taken
 #endif
@@ -683,7 +687,8 @@ namespace km {
                 }
                 begin(command);
 #if KM_ORDERED
-                control(KM_CONTROL_BOUND)[kPlaceLeft] = command.sequence - 1;
+                const uint32_t before = sequence_before(command.sequence, 1);
+                control(KM_CONTROL_BOUND)[kPlaceLeft] = before;
 #endif
                 result_ = 0;
                 const bool report = (
