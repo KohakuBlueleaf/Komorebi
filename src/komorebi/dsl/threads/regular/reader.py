@@ -43,10 +43,10 @@ class Product:
 
 @dataclass
 class Regular:
-    """A regular thread: its `own` two indices, its `loop`, the names of its `sums` and
-    the `products` added to them of the reads `lefts` and `rights`, each once; its `end`,
-    stored at `write`: an expression of the sums and of `after`, the reads after the loop
-    (None: the one sum), with `functions`, the class's tile functions, in it."""
+    """A regular thread: its `own` two indices, its `loop`, the names of its `sums`
+    and the `products` added to them, of the reads `lefts` and `rights`, each once.
+    `end` is stored at `write`: an expression of the sums, of the reads `after` the
+    loop and of the class's tile `functions` (None: the one sum)."""
 
     owner: Owner
     where: Where
