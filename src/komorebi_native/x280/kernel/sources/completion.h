@@ -319,19 +319,52 @@ KMD_HOT void slots_sweep(kmd_t* dispatcher) {
     }
 }
 
-/* The busy slot (below the ring bound) whose deadline passed first, if any passed at
- * `now`; else KM_RING_SLOTS. A timeout names the command that ran out first. */
-static inline uint32_t slots_late(const kmd_t* dispatcher, uint64_t now) {
-    uint32_t late = KM_RING_SLOTS;
+/* An ordered run's oldest busy slot; its deadline counts from when it became that. The
+ * others may wait on the cores for it: none is late before its turn. */
+static inline uint32_t oldest_slot(kmd_t* dispatcher, uint64_t now) {
+    uint32_t oldest = KM_RING_SLOTS;
     for (uint32_t slot = 0; slot < dispatcher->bound; slot++) {
         if (
             (dispatcher->busy & (1ull << slot)) &&
-            now > dispatcher->slot_deadline[slot] &&
             (
-                late == KM_RING_SLOTS ||
-                dispatcher->slot_deadline[slot] < dispatcher->slot_deadline[late]
+                oldest == KM_RING_SLOTS ||
+                (int32_t)(
+                    dispatcher->slot_sequence[slot] - dispatcher->slot_sequence[oldest]
+                ) < 0
             )
         ) {
+            oldest = slot;
+        }
+    }
+    if (
+        oldest != KM_RING_SLOTS &&
+        dispatcher->slot_sequence[oldest] != dispatcher->oldest
+    ) {
+        dispatcher->oldest = dispatcher->slot_sequence[oldest];
+        dispatcher->oldest_mtime = now;
+    }
+    return oldest;
+}
+
+/* The busy slot (below the ring bound) whose deadline passed first, if any passed at
+ * `now`; else KM_RING_SLOTS. A timeout names the command that ran out first. */
+static inline uint32_t slots_late(kmd_t* dispatcher, uint64_t now) {
+    const uint32_t ordered = dispatcher->ordered;
+    const uint32_t oldest = ordered ? oldest_slot(dispatcher, now) : KM_RING_SLOTS;
+    uint32_t late = KM_RING_SLOTS;
+    for (uint32_t slot = 0; slot < dispatcher->bound; slot++) {
+        uint64_t deadline = dispatcher->slot_deadline[slot];
+        if (!(dispatcher->busy & (1ull << slot)) || now <= deadline) {
+            continue;
+        }
+        /* deadline 0: at once, for it did not leave; lost: a link core hung */
+        if (ordered && deadline != 0 && dispatcher->slot_lost[slot] == 0) {
+            const uint64_t whole = deadline - dispatcher->slot_submitted[slot];
+            if (slot != oldest || now <= dispatcher->oldest_mtime + whole) {
+                continue;
+            }
+        }
+        if (late == KM_RING_SLOTS || deadline < dispatcher->slot_deadline[late]) {
             late = slot;
         }
     }

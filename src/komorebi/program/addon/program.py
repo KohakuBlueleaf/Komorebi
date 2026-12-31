@@ -774,6 +774,8 @@ def _commit(run, program, p):
             cores = len(run._holds[0]) if run._holds else run.cores
             run._holds.append(np.zeros(cores, bool))
     program.added_live = True  # a refusal naming the class's programs tells it
+    # of the memory the run's programs share, what its buffers and rows take
+    program.added_bytes = p.end - p.start
     parts = [placed, *own]
     run._switch.setdefault("held", {})[field] = SimpleNamespace(
         row=row,

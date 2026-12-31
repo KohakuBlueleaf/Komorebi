@@ -179,6 +179,8 @@ typedef struct {
     uint32_t results;     /* KM_FLAG_RESULT commands completed */
     uint64_t slot_submitted[KM_RING_SLOTS];
     uint64_t slot_deadline[KM_RING_SLOTS];
+    uint64_t oldest_mtime; /* ordered: since when `oldest` is the oldest in flight */
+    uint32_t oldest;       /* its sequence, as slots_late last saw it */
     /* streams the engine runs */
     kmd_run_t runs[KM_STREAM_MAX_ACTIVE];
     uint32_t stream_count; /* admitted and not yet ended */

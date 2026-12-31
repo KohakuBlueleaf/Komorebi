@@ -29,6 +29,9 @@
 /* host only: the group's cores hold the program in header bits 24 to 31 from now on;
  * a0 = the DRAM address of its record (its table entries and buffers) */
 #define KM_HANDLER_LOAD 240u
+/* its a1 in an ordered run: every core has left what is before the load's own core's
+ * last command, so neither the dispatcher nor the cores wait for others */
+#define KM_LOAD_AT_ONCE 1u
 /* host only, served by the runtime's service overlay: the group's cores push slices of
  * DRAM pages into the session's region of the host channel, or pull them into DRAM */
 #define KM_HANDLER_PUSH 241u
@@ -388,6 +391,9 @@
 /* a hint: a7 and a8 name a block (below), which an ordered program's reader then reads
  * before the handler asks; without it, as it asks (32 is KMD_FLAG_DISPATCHER) */
 #define KM_FLAG_BLOCK 64u
+/* an ordered run's cores begin it once every core has left the command before it, one
+ * number back; a load with it is not held by the dispatcher */
+#define KM_FLAG_AFTER 128u
 #define KM_GROUP_ALL(n) ((uint32_t)(n) << 16) /* first 0, count n */
 /* A command to the X280 thread of work cluster c (1 to 3): first is
    KM_GROUP_CLUSTER_BASE + c, count 1. No core has such a first. */

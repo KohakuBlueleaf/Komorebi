@@ -125,7 +125,8 @@ These rules are part of the protocol; a host that relies on anything else is wro
   from 240 to 249, which this kernel does not serve (`KM_HANDLER_LOAD`, 240, and
   `KM_HANDLER_COPY`, 245, from the host or a work cluster, and `KMD_HANDLER_INSPECT`,
   243, from the host excepted, below; 241 and 242 from the host, and from a work cluster
-  when their region word, a6, is the session's region from the argument block); 2 flag bit 0 set, or
+  when their region word, a6, is the session's region from the argument block); 2 flag bit 0 set,
+  `KM_FLAG_AFTER` in a run that is not ordered, or
   `KMD_FLAG_DISPATCHER` on no command of the dispatcher's own; 3 a
   group outside
   the grid (`count == 0 || first > cores || count > cores - first`, with no sum that
@@ -353,7 +354,8 @@ These rules are part of the protocol; a host that relies on anything else is wro
   (`KMD_LIM_ZEROED`) and writes the core table before the run. `KMD_LIM_BYTES` is
   0x1C300 (115,456 bytes).
 - **Giving up one command.** At its deadline, a host command of a program's handler
-  (not a dynamic run's) is not fatal. The kernel first reads its group into the same
+  (not a dynamic run's) is not fatal. In an ordered run a deadline counts from when the
+  command is the oldest in flight (`slots_late`): younger ones may wait on the cores for it. The kernel first reads its group into the same
   block (kind `KMD_INSPECT_TIMEOUT`, with the slot and sequence). Then it writes the
   command's sequence into the slot's abort word (`KM_CONTROL_ABORT` + 4 x slot) on
   every core through the panel windows. Then, one core a pass, it reads the live

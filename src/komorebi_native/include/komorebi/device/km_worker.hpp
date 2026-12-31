@@ -556,6 +556,13 @@ namespace km {
 #endif
             trace_.put(sequence, kTraceSeen, taken);
             trace_.put(sequence, kTraceExtra, passes);
+#if KM_ORDERED  // recorded by the wait when it gives up
+            const bool after = (job->hdr >> 8 & KM_FLAG_AFTER) != 0;
+            if (after && !wait_left(*this, sequence_before(sequence), 0)) {
+                hand_off_exit();
+                return nullptr;
+            }
+#endif
             add_sat(state() + kStRuns, 1);
             hand_off(sequence);
             const km_command_t* command = const_cast<const km_command_t*>(job);

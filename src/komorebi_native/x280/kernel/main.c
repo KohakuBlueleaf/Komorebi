@@ -263,6 +263,15 @@ static void upload_check(
 }
 #endif
 
+/* Whether a load goes to the cores at once: they take an ordered run's commands in
+ * order, and wait themselves for what is before it (KM_FLAG_AFTER) or need not. */
+static inline int load_in_order(
+    const kmd_t* dispatcher, const uint64_t* line, uint32_t flags
+) {
+    const uint32_t how = (uint32_t)(line[2] >> 32); /* a1 */
+    return dispatcher->ordered && ((flags & KM_FLAG_AFTER) || how == KM_LOAD_AT_ONCE);
+}
+
 /* Reads source `source`'s line: kernel commands act, bad ones are rejected, others are
  * submitted or wait. `argument` is a0 (microseconds, tag, offset, request, address). */
 KMD_HOT kmd_take_t take(kmd_t* dispatcher, uint32_t source, uint64_t now) {
@@ -484,7 +493,7 @@ KMD_HOT kmd_take_t take(kmd_t* dispatcher, uint32_t source, uint64_t now) {
         (!host && handler == KM_HANDLER_EXIT)
     ) {
         reject = KMD_REJECT_HANDLER;
-    } else if (flags & 1u) {
+    } else if ((flags & 1u) || ((flags & KM_FLAG_AFTER) && !dispatcher->ordered)) {
         reject = KMD_REJECT_FLAGS;
     } else if (dispatcher->exited) {
         reject = KMD_REJECT_EXITED;
@@ -569,7 +578,13 @@ KMD_HOT kmd_take_t take(kmd_t* dispatcher, uint32_t source, uint64_t now) {
         messages_held(dispatcher, handler) ||
         (
             handler == KM_HANDLER_LOAD &&
-            (dispatcher->queued || slots_overlap(dispatcher, first, count))
+            (
+                dispatcher->queued ||
+                (
+                    !load_in_order(dispatcher, line, flags) &&
+                    slots_overlap(dispatcher, first, count)
+                )
+            )
         )
     ) {
         return KMD_HELD; /* exclusive: every job queued before it placed, no overlap */
