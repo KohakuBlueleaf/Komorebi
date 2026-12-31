@@ -45,8 +45,8 @@ class Product:
 class Regular:
     """A regular thread: its `own` two indices, its `loop`, the names of its `sums`
     and the `products` added to them, of the reads `lefts` and `rights`, each once.
-    `end` is stored at `write`: an expression of the sums, of the reads `after` the
-    loop and of the class's tile `functions` (None: the one sum)."""
+    Each of `ends` is stored at that of `writes`: an expression of the sums, of the
+    reads `after` the loop and of the class's tile `functions`, or a sum's name."""
 
     owner: Owner
     where: Where
@@ -60,9 +60,9 @@ class Regular:
     lefts: list
     rights: list
     after: list
-    end: ast.expr | None
+    ends: list
     functions: dict
-    write: Access
+    writes: list
 
     @property
     def name(self):
@@ -72,7 +72,7 @@ class Regular:
         """The thread's indices a read's index leaves out: who shares its value."""
         return [name for name in self.own if name not in access.depends]
 
-    def ends(self, way):
+    def reads_after(self, way):
         """The reads after the loop that go one `way`: "left" (every j shares them, or
         every thread), "right" (every i does), "own" (a thread's alone)."""
         i, j = self.own
@@ -82,22 +82,26 @@ class Regular:
     def taken(self, access):
         """How the end takes a tile: {"row"}, {"col"} by .row() or .col() alone, None
         in it where it is taken whole."""
+        nodes = [n for end in self.ends for n in ast.walk(end)]
         calls = {
             id(n.func.value): n.func.attr
-            for n in ast.walk(self.end)
+            for n in nodes
             if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
         }
-        names = [n for n in ast.walk(self.end) if isinstance(n, ast.Name)]
+        names = [n for n in nodes if isinstance(n, ast.Name)]
         return {calls.get(id(n)) for n in names if n.id == access.name}
 
     def steps(self):
-        """(tiles, functions) of the end: those it takes for one it stores, and those
-        it calls."""
-        if self.end is None:
+        """(tiles, functions) of the ends: those they take for a tile of each, and those
+        they call; none for the one sum as it is."""
+        if len(self.ends) == 1 and isinstance(self.ends[0], ast.Name):
             return 0, 0
-        calls = [n for n in ast.walk(self.end) if isinstance(n, ast.Call)]
+        calls = [
+            n for end in self.ends for n in ast.walk(end) if isinstance(n, ast.Call)
+        ]
         whole = [n for n in calls if getattr(n.func, "attr", "") not in ("row", "col")]
-        return len(self.sums) + len(self.after), len(whole)
+        tiles = {*self.sums, *(access.name for access in self.after)}
+        return sum(len(tiles & names_in(end)) for end in self.ends), len(whole)
 
 
 def tensors_of(cls):
@@ -166,8 +170,7 @@ class Reader:
         turn, turns = self.bound(loop)
         products, lefts, rights = self.products(loop, sums)
         after = Ending(self, sums, turn)
-        end = after.read(body[at + 1 :])
-        write = after.write
+        ends = after.read(body[at + 1 :])
         thread = Regular(
             self.owner,
             self.where,
@@ -181,12 +184,12 @@ class Reader:
             lefts,
             rights,
             after.reads,
-            end,
+            ends,
             after.functions,
-            write,
+            after.writes,
         )
         names = {*self.own, turn}
-        for access in (*lefts, *rights, write):
+        for access in (*lefts, *rights, *after.writes):
             access.depends = index.depends(self.owner, access.index, names)
         self.sharing(thread, loop, turns)
         return thread
@@ -378,49 +381,74 @@ class Reader:
 
 class Ending(ast.NodeTransformer):
     """The lines after the loop: tiles read there, names of them and of expressions,
-    and the store; made one expression of the sums and the reads, by name."""
+    and the stores; each made one expression of the sums and the reads, by name."""
 
     def __init__(self, reader, sums, loop):
         self.reader, self.sums, self.loop = reader, sums, loop
         self.reads, self.functions, self.known = [], {}, {}
-        self.line = self.write = None
+        self.line, self.writes = None, []
 
     def read(self, lines):
-        """What the last line stores; None for the thread's one sum as it is."""
-        *before, last = lines
-        for line in before:
+        """What each store stores; the last line is one."""
+        ends = []
+        for line in lines:
             self.line = line
+            if line is lines[-1] or self.is_store(line):
+                ends.append(self.store(line))
+                continue
             if not isinstance(line, ast.Assign) or not isinstance(
                 line.targets[0], ast.Name
             ):
                 self.reader.refuse(
                     line,
                     "a line after the loop that names no tile",
-                    "write r = self.r.tiles[i, j], or name an expression of tiles, and "
-                    "store on the last line",
+                    "write r = self.r.tiles[i, j], or name an expression of tiles, or "
+                    "store one, on the last line at the latest",
                 )
             self.known[line.targets[0].id] = self.visit(copy.deepcopy(line.value))
-        self.line, self.write = last, self.reader.stored(last)
-        end = self.visit(copy.deepcopy(last.value))
-        used = {node.id for node in ast.walk(end) if isinstance(node, ast.Name)}
+        used = set().union(*map(names_in, ends))
         for total, line in self.sums.items():
             if total not in used:
                 self.reader.refuse(
                     line,
                     f"{total} is summed and not stored",
-                    "use it in what the last line stores, or drop it",
+                    "use it in what is stored after the loop, or drop it",
                 )
         self.reads = [access for access in self.reads if access.name in used]
-        tiles = len(self.sums) + len(self.reads)
+        return ends
+
+    def is_store(self, line):
+        """`self.y.tiles[...] = ...`"""
+        return isinstance(line, ast.Assign) and self.reader.tile(line, line.targets[0])
+
+    def store(self, line):
+        """A line that stores a tile: what it stores."""
+        write = self.reader.stored(line)
+        if write.tensor in {each.tensor for each in self.writes}:
+            self.reader.refuse(
+                line,
+                f"{write.tensor} is stored above already",
+                "store each result once, a tensor for each",
+            )
+        self.writes.append(write)
+        end = self.visit(copy.deepcopy(line.value))
+        taken = {*self.sums, *(access.name for access in self.reads)}
+        tiles = len(taken & names_in(end))
+        if not names_in(end) & {*self.sums}:
+            self.reader.refuse(
+                line,
+                "what it stores has no sum of the loop in it",
+                "store it by another class or a formula",
+            )
         if tiles > END_TILES:
             self.reader.refuse(
-                last,
+                line,
                 f"what it stores is made of {tiles} tiles, and the vector unit's "
                 f"registers hold {END_TILES}",
                 f"use at most {END_TILES} sums and tiles read after the loop, and do "
                 "the rest in another class or a formula",
             )
-        return None if isinstance(end, ast.Name) else end
+        return end
 
     def visit_Subscript(self, node):
         access = self.reader.tile(self.line, node)
@@ -499,6 +527,10 @@ def once(reads, access):
     return len(reads) - 1
 
 
+def names_in(expression):
+    return {n.id for n in ast.walk(expression) if isinstance(n, ast.Name)}
+
+
 def docstring(line):
     return isinstance(line, ast.Expr) and isinstance(line.value, ast.Constant)
 
@@ -509,7 +541,7 @@ def report(thread):
     head = (
         f"{thread.owner.cls.__name__}.{thread.name} ({Path(thread.where.file).name}:"
         f"{thread.definition.lineno}): pinned and regular, one thread a tile of "
-        f"{thread.write.tensor}"
+        f"{' and '.join(write.tensor for write in thread.writes)}"
     )
     rows = []
     for reads, own, other in ((thread.lefts, i, j), (thread.rights, j, i)):
@@ -536,16 +568,11 @@ def report(thread):
         (access.line, "read", access.text, ways[(*thread.shared(access),)])
         for access in thread.after
     ]
-    if thread.end is not None:
-        rows.append(
-            (
-                thread.write.line,
-                "end",
-                ast.unparse(thread.end),
-                "on each tile, once its sums are whole",
-            )
-        )
-    rows.append((thread.write.line, "write", thread.write.text, "one thread a tile"))
+    for write, end in zip(thread.writes, thread.ends, strict=True):
+        if len(thread.ends) > 1 or not isinstance(end, ast.Name):
+            told = "on each tile, once its sums are whole"
+            rows.append((write.line, "end", ast.unparse(end), told))
+        rows.append((write.line, "write", write.text, "one thread a tile"))
     wide = max(len(text) for _, _, text, _ in rows)
     return "\n".join(
         [head]

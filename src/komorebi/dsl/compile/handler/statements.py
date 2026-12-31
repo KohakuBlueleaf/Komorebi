@@ -617,6 +617,8 @@ def statement_lines(frame, node):
         return branch(frame, node)
     if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
         return call_statement(frame, node, node.value)
+    if writes.several(node):
+        return writes.write_several(frame, node)
     if isinstance(node, ast.Return):
         return returned(frame, node)
     refuse(

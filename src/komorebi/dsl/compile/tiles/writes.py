@@ -231,6 +231,67 @@ def take_write(frame, node, name, value, bound, before, after):
     return set()
 
 
+def several(node):
+    """Whether a line is `a.write(...), b.write(...)`."""
+    return (
+        isinstance(node, ast.Expr)
+        and isinstance(node.value, ast.Tuple)
+        and all(
+            isinstance(each, ast.Call)
+            and getattr(each.func, "attr", None) == spelling("write")
+            for each in node.value.elts
+        )
+    )
+
+
+def of_sums(frame, value):
+    """Whether a write's value is a field of sums, or a tile function of such, of blocks
+    and of own tiles."""
+    if scope.field_name(frame, value) in frame.summed:
+        return True
+    return (
+        tile_lookup.tile_function_of(frame, value) is not None
+        and any(scope.field_name(frame, arg) in frame.summed for arg in value.args)
+        and all(beside_sums(frame, arg) for arg in value.args)
+    )
+
+
+def write_several(frame, node):
+    """`(y.tiles[..].write(f(self.a, v[0])), z.tiles[..].write(g(self.a)))`: the writes
+    one after another; a field, a block or own tiles that several of them take are freed
+    after the last that does."""
+    calls = node.value.elts
+    taken = []
+    for call in calls:
+        value = call.args[0] if len(call.args) == 1 else None
+        if not of_sums(frame, value) or not ranges.is_range(frame, call.func.value):
+            refuse(
+                frame.where,
+                node,
+                "the writes of one line take fields of sums each, and give pages",
+                "write y.tiles[r0:r1, c0:c1].write(f(self.a)), and any other on a line "
+                "of its own",
+            )
+        args = value.args if isinstance(value, ast.Call) else [value]
+        taken.append(frozenset(operand_name(arg) for arg in args))
+    movement, compute = [], []
+    for n, call in enumerate(calls):
+        frame.line_writes = tuple(
+            frozenset().union(*some) for some in (taken[:n], taken[n + 1 :])
+        )
+        line = ast.copy_location(ast.Expr(call), call)
+        moved, made = write(frame, line, call)
+        movement += moved
+        compute += made
+    frame.line_writes = (frozenset(), frozenset())
+    return movement, compute
+
+
+def operand_name(arg):
+    """What a write's operand is freed as: `self.h`, or v of `v[0]`."""
+    return ast.unparse(arg.value if isinstance(arg, ast.Subscript) else arg)
+
+
 def write(frame, node, call):
     target = call.func.value
     if scope.field_name(frame, target) is not None:
@@ -254,11 +315,7 @@ def write(frame, node, call):
     summed = call.args[0] if len(call.args) == 1 else None
     if scope.field_name(frame, summed) in frame.summed:
         return write_sums(frame, node, pages, scope.field_name(frame, summed))
-    if (
-        tile_lookup.tile_function_of(frame, summed) is not None
-        and any(scope.field_name(frame, arg) in frame.summed for arg in summed.args)
-        and all(beside_sums(frame, arg) for arg in summed.args)
-    ):
+    if of_sums(frame, summed):
         return write_function_of_sums(frame, node, pages, summed)
     if tile_lookup.tile_function_of(frame, summed) is not None and dst_pair_of(
         frame, summed
@@ -828,7 +885,19 @@ def operand_taken(frame, node, arg, sides, names):
         if field_ in frame.summed and shape == sides:
             return Taken(buffer, dtype, f"{row} * {columns} + {column}")
         if field_ in frame.own_tiles and shape[1] == columns:
-            return Taken(buffer, dtype, column, str(columns))
+            if frame.line_writes == (frozenset(), frozenset()):
+                return Taken(buffer, dtype, column, str(columns))
+            if shape[0] < rows:
+                refuse(
+                    frame.where,
+                    node,
+                    f"self.{field_} holds {shape[0]} rows of own tiles, and of the "
+                    f"{rows} of a line of several writes one write takes all before "
+                    "the next begins",
+                    f"declare it {rows} rows high, or write a line for each",
+                )
+            index = f"{row} * {columns} + {column}"
+            return Taken(buffer, dtype, index, f"{row} * {columns} + {columns}")
         told = f"self.{field_}"
     else:
         value, (first, *shape, _), _, _, told = products.arrived_operand(
@@ -941,9 +1010,11 @@ def write_function_of_sums(frame, node, pages, call):
     )
     out.pages = (max(held + [columns * min(rows, 2)]),)
     parameters = list(inspect.signature(function.function).parameters)
+    before, after = frame.line_writes
     lines = [f"// {line_text(frame.where, node)}: {function.name} of the fields' sums"]
     for f in fields:
-        lines += sums_given(frame, f, rows * columns)
+        if f"self.{f}" not in before:
+            lines += sums_given(frame, f, rows * columns)
     blocks = blocks_awaited(frame, node, call.args)
     lines += [
         f"km_ok = km_ok && km::broadcast_receive(compute, {b}, {b}Pages);"
@@ -974,6 +1045,13 @@ def write_function_of_sums(frame, node, pages, call):
     if len({(t.dtype, along) for t, along in order}) == 1 and order[0][1] is None:
         once, each = each[0][:2], [copies[2:] for copies in each]
     rowed = list(dict.fromkeys((t.buffer, t.pops) for t in taken if t.pops))
+    # own tiles go by rows; those of a line of several writes, with its last
+    lone = not before | after
+    owned = [f for f in named if f in frame.own_tiles and f"self.{f}" not in after]
+    freed = [f for f in fields if f"self.{f}" not in after]
+    pops = [(f"kField{camel(f)}", f"kField{camel(f)}Pages") for f in freed]
+    if not lone:
+        pops += [(f"kField{camel(f)}", str(rows * columns)) for f in owned]
     out_room = f"km_room{node.lineno}"
     lines += [
         "if (km_ok) {",
@@ -1000,16 +1078,16 @@ def write_function_of_sums(frame, node, pages, call):
         "        }",
         *[
             f"        if (km_ok) {{\n            cb_pop_front({b}, {n});\n        }}"
-            for b, n in rowed
+            for b, n in (rowed if lone else [])
         ],
         "    }",
+        *[f"    cb_pop_front({b}, {n});" for b, n in pops],
         *[
-            f"    cb_pop_front(kField{camel(f)}, kField{camel(f)}Pages);"
-            for f in fields
+            f"    km::broadcast_done({b}, {b}Pages);"
+            for b in blocks_done(frame, call.args, blocks)
         ],
-        *[f"    km::broadcast_done({b}, {b}Pages);" for b in blocks],
         "}",
-        *[f"{frame.summed[f]} = 0;" for f in fields],
+        *[f"{frame.summed[f]} = 0;" for f in freed],
     ]
     frame.compiled.tile_calls.append(
         (frame.method.name, node.lineno, line_text(frame.where, node), function, cxx)
@@ -1046,10 +1124,26 @@ def blocks_awaited(frame, node, args):
         value = isinstance(name, ast.Name) and frame.scope.get(name.id)
         if not value or getattr(value, "held", False) or value.buffer.name in awaited:
             continue
+        if name.id in frame.line_writes[0]:  # by a write of this line before
+            continue
         broadcasts.arrived_once(frame, node, name.id, value)
         wait(frame.where, frame.compiled.waits, node, "compute", WAIT_INPUT)
         awaited.append(value.buffer.name)
     return awaited
+
+
+def blocks_done(frame, args, awaited):
+    """The buffers of the blocks a write frees: those it `awaited` and those of the
+    writes of its line before it, but for what the writes after it take."""
+    before, after = frame.line_writes
+    names = {operand_name(arg) for arg in args} & before
+    done = [
+        frame.scope[name].buffer.name
+        for name in sorted(names)
+        if name in frame.scope and not getattr(frame.scope[name], "held", False)
+    ]
+    kept = {frame.scope[name].buffer.name for name in after if name in frame.scope}
+    return [b for b in dict.fromkeys([*awaited, *done]) if b not in kept]
 
 
 def rows_written(frame, node, pages, out, sides, written):
@@ -1356,10 +1450,11 @@ def write_sums(frame, node, pages, field_, pushed=False):
         f"        copy_tile({buffer}, {tile} + {j}, {j});" for j in range(step)
     )
     packs = "\n".join(f"            pack_tile({j}, {out.name});" for j in range(step))
+    before, after = frame.line_writes
     taken = (
         f"km_ok = km_ok && compute.wait_front({buffer}, {buffer}Pages);\n"
         "if (km_ok) {\n"
-        if pushed
+        if pushed or f"self.{field_}" in before
         else f"{sums_whole(frame, field_, buffer, rows * columns)}"
         "if (km_ok) {\n"
         f"    if ({room}) {{  // pack's: its pages held\n"
@@ -1391,9 +1486,11 @@ def write_sums(frame, node, pages, field_, pushed=False):
         "        }\n"
         "        tile_regs_release();\n"
         "    }\n"
-        f"    cb_pop_front({buffer}, {buffer}Pages);\n"
-        "}\n"
-        f"{sums} = 0;"
+        + (
+            "}"
+            if f"self.{field_}" in after
+            else f"    cb_pop_front({buffer}, {buffer}Pages);\n}}\n{sums} = 0;"
+        )
     )
     frame.compiled.includes |= {"pack", "ask"}
     handler_buffers.moved(frame, node, pages.tensor, "page write")

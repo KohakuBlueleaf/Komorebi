@@ -111,6 +111,8 @@ class Frame:
     packed: dict = field(default_factory=dict)
     # own fields whose tiles a broadcast's mover brings, a row at a time (own_tiles)
     own_tiles: set = field(default_factory=set)
+    # in a line of several writes: what those before this one took, those after take
+    line_writes: tuple = (frozenset(), frozenset())
     # a statement list -> blocks taken there by products
     held_blocks: dict = field(default_factory=dict)
     leader_text: str = "0"  # self.leader: rank 0, or a reduce group's first rank

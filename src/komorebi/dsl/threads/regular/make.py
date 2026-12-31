@@ -150,7 +150,7 @@ def ranks_of(session):
 def work(thread, tensors):
     """The thread's reads as the plan's operands: their tiles for every own index and
     turn of the loop."""
-    output = tensors[thread.write.tensor]
+    output = same_shape(thread, tensors)
     i, j = thread.own
     counts = {i: math.prod(output.shape[:-1]) // 32, j: output.shape[-1] // 32}
 
@@ -163,16 +163,17 @@ def work(thread, tensors):
         operands(thread.rights, j, loop),
         [
             each
-            for access in thread.ends("left")
+            for access in thread.reads_after("left")
             for each in operands(
                 [access], *(name for name in (i,) if name in access.depends)
             )
         ],
-        operands(thread.ends("right"), j),
-        operands(thread.ends("own"), i, j),
+        operands(thread.reads_after("right"), j),
+        operands(thread.reads_after("own"), i, j),
         len(thread.sums),
         len(thread.products),
         *thread.steps(),
+        len(thread.ends),
     )
     edges(thread, made, output)
     for ways, other in (
@@ -187,6 +188,36 @@ def work(thread, tensors):
                 f"{other} in one block, which has one format; make them of one format"
             )
     return made
+
+
+def same_shape(thread, tensors):
+    """The first result: the others are of its shape, a tile of each a thread."""
+    first, *others = thread.writes
+    shapes = {
+        each.tensor: tuple(tensors[each.tensor].logical or tensors[each.tensor].shape)
+        for each in thread.writes
+    }
+    for other in others:
+        if shapes[other.tensor] != shapes[first.tensor]:
+            reader.refuse(
+                thread.where,
+                line_at(thread, other),
+                f"{other.tensor} is {shapes[other.tensor]} and {first.tensor} "
+                f"{shapes[first.tensor]}: a thread makes the same tile of each",
+                "give the results one shape, or write a class for each",
+            )
+    return tensors[first.tensor]
+
+
+def line_at(thread, access):
+    """The statement of a read or a store."""
+    return next(
+        n
+        for n in ast.walk(thread.definition)
+        if isinstance(n, ast.stmt)
+        and n.lineno == access.line
+        and not isinstance(n, ast.For)
+    )
 
 
 def operand(thread, access, names, counts, tensors, output):
@@ -223,7 +254,7 @@ def operand(thread, access, names, counts, tensors, output):
             reader.refuse(
                 thread.where,
                 node,
-                f"it is asked for rows, and {thread.write.tensor}'s matrices of "
+                f"it is asked for rows, and {thread.writes[0].tensor}'s matrices of "
                 f"{valid} rows each end inside a tile",
                 "index the tile, (i, k), or give matrices of whole tiles",
             )
@@ -257,16 +288,9 @@ def edges(thread, made, output):
     j[-1] = wide - across + ROWS
 
     def refused(access, why, instead):
-        node = next(
-            n
-            for n in ast.walk(thread.definition)
-            if isinstance(n, ast.stmt)
-            and n.lineno == access.line
-            and not isinstance(n, ast.For)
-        )
-        reader.refuse(thread.where, node, why, instead)
+        reader.refuse(thread.where, line_at(thread, access), why, instead)
 
-    known = {}
+    result, known = thread.writes[0].tensor, {}
     for product in thread.products:
         left, right = made.left[product.left], made.right[product.right]
         access = thread.lefts[product.left]
@@ -305,7 +329,7 @@ def edges(thread, made, output):
             rows = each.tensor.logical[-2]
             refused(
                 access,
-                f"{access.tensor} has {rows} rows, and {thread.write.tensor} {high}",
+                f"{access.tensor} has {rows} rows, and {result} {high}",
                 short.format("rows"),
             )
     for access, each in zip(thread.rights, made.right, strict=True):
@@ -313,15 +337,16 @@ def edges(thread, made, output):
             columns = each.tensor.logical[-1]
             refused(
                 access,
-                f"{access.tensor} has {columns} columns, and {thread.write.tensor} "
-                f"{wide}",
+                f"{access.tensor} has {columns} columns, and {result} " f"{wide}",
                 short.format("columns"),
             )
     ends = (("left", made.left_end), ("right", made.right_end), ("own", made.own))
     reads = [*zip(thread.lefts, made.left, strict=True)]
     reads += zip(thread.rights, made.right, strict=True)
     reads += [
-        pair for way, some in ends for pair in zip(thread.ends(way), some, strict=True)
+        pair
+        for way, some in ends
+        for pair in zip(thread.reads_after(way), some, strict=True)
     ]
     for access, each in reads:
         *batch, side_, _ = each.tensor.shape
@@ -334,7 +359,7 @@ def edges(thread, made, output):
                 "give it without its leading dims, or let the row reach them all",
             )
     for way, operands in ends:
-        for access, each in zip(thread.ends(way), operands, strict=True):
+        for access, each in zip(thread.reads_after(way), operands, strict=True):
             rows = i[:, None] if way != "right" else i.max()
             columns = {"left": j.max(), "right": j[:, None], "own": j[None, :]}[way]
             if way == "left" and len(each.whole) == 1:
@@ -348,7 +373,7 @@ def edges(thread, made, output):
                     size = each.tensor.logical[-2 if call == "row" else -1]
                     refused(
                         access,
-                        f"{access.tensor} has {size} {name}, and {thread.write.tensor} "
+                        f"{access.tensor} has {size} {name}, and {result} "
                         f"has values past them",
                         f"take its first one for all, {access.text}.{call}(), or give "
                         f"it as many {name}",
@@ -357,7 +382,7 @@ def edges(thread, made, output):
 
 def parameters(thread):
     """The tensors the handler takes, each once."""
-    reads = (*thread.lefts, *thread.rights, *thread.after, thread.write)
+    reads = (*thread.lefts, *thread.rights, *thread.after, *thread.writes)
     return list(dict.fromkeys(each.tensor for each in reads))
 
 
@@ -433,7 +458,7 @@ def source(thread, plan, tensors, fidelity, compute=None):
                 f"{name}_end = {name}_line.turn({listed(side.end)}, {buffers}, "
                 f"shape={parts})"
             )
-            for n, access in enumerate(thread.ends(name)):
+            for n, access in enumerate(thread.reads_after(name)):
                 given[access.name] = f"{name}_end[{n}]"
         if side.own:
             names = [f"own_{n}" for n in range(len(side.own))]
@@ -447,7 +472,7 @@ def source(thread, plan, tensors, fidelity, compute=None):
                 + ", ".join(f"self.{field}" for field in names)
                 + ")"
             )
-            for field, access in zip(names, thread.ends("own"), strict=True):
+            for field, access in zip(names, thread.reads_after("own"), strict=True):
                 given[access.name] = f"self.{field}"
     for product in thread.products:
         sides = ", ".join(
@@ -456,13 +481,21 @@ def source(thread, plan, tensors, fidelity, compute=None):
         )
         takings.append(f"self.{product.total} += self.product({sides})")
     at = ("x", "y") if shape.along == "i" else ("y", "x")
-    stored, function = end_of(thread, given)
-    write = [
-        f"{thread.write.tensor}.tiles[",
-        f"    top : min(top + {high}, {plan.threads[0]}),",
-        f"    first : min(first + {wide}, {plan.threads[1]}),",
-        f"].write({stored})",
-    ]
+    write, functions = [], []
+    several_ends = len(thread.ends) > 1
+    for n, (result, end) in enumerate(zip(thread.writes, thread.ends, strict=True)):
+        stored, function = end_of(
+            thread, end, given, f"end_{n}" if several_ends else "end"
+        )
+        functions.append(function)
+        write += [
+            f"{result.tensor}.tiles[",
+            f"    top : min(top + {high}, {plan.threads[0]}),",
+            f"    first : min(first + {wide}, {plan.threads[1]}),",
+            f"].write({stored})" + ("," if several_ends else ""),
+        ]
+    if several_ends:  # one line: what several of them take is freed after the last
+        write = ["(", *indented(write), ")"]
     steps = [f"for step in range({plan.blocks}):", *indented(takings)]
     if ending or plan.rounds > 1:
         down, _ = shape.rounds
@@ -495,7 +528,7 @@ def source(thread, plan, tensors, fidelity, compute=None):
         fidelity=fidelity,
         takes=", ".join(f"{each}: km.Tensor" for each in parameters(thread)),
         fields="\n".join(fields),
-        end=function,
+        end="".join(functions),
         lines="\n".join(indented(lines, 2)),
     )
     return {f"{thread.name}.py": text}
@@ -511,14 +544,14 @@ def indented(lines, by=1):
     return ["    " * by + line for line in lines]
 
 
-def end_of(thread, given):
-    """(what the write stores, the lines of the tile function it calls): the one sum, a
-    tile function of the module as the thread calls it, or one of the thread's
-    expression; `given` {a read after the loop: its tiles in the handler}."""
+def end_of(thread, end, given, named):
+    """(what a write stores, the lines of the tile function it calls): a sum, a tile
+    function of the module as the thread calls it, or one `named` of the thread's
+    expression `end`; `given` {a read after the loop: its tiles in the handler}."""
     given = {total: f"self.{total}" for total in thread.sums} | given
-    end = copy.deepcopy(thread.end)
-    if end is None:
-        return given[thread.sums[0]], ""
+    if isinstance(end, ast.Name):
+        return given[end.id], ""
+    end = copy.deepcopy(end)
     for node in ast.walk(end):  # the class's own tile functions, by their names there
         if isinstance(node, ast.Name) and node.id in thread.functions:
             node.id = f"{class_name(thread)}{node.id}"
@@ -536,10 +569,10 @@ def end_of(thread, given):
         ):  # called as it is: with its own tolerance
             return f"{end.func.id}({', '.join(given[name] for name in args)})", ""
     text = (
-        f"\n    @km.tile_function\n    def end({', '.join(used)}):\n"
+        f"\n    @km.tile_function\n    def {named}({', '.join(used)}):\n"
         f"        return {ast.unparse(end)}\n"
     )
-    return f"self.end({', '.join(given[name] for name in used)})", text
+    return f"self.{named}({', '.join(given[name] for name in used)})", text
 
 
 def run(self):

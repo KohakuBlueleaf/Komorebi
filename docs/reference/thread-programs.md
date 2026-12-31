@@ -497,6 +497,15 @@ with a gate of one row:
         self.y.tiles[i, j] = self.r.tiles[i, j] + total * self.g.tiles[0, j].row()
 ```
 
+A thread may store several results, each once, a tile of each at `[i, j]`: they have one
+shape, and each its own expression of at most 4 tiles. A sum or a read that several use is
+made and cast once.
+
+```python
+        self.y.tiles[i, j] = gated(up, gate)
+        self.z.tiles[i, j] = gate
+```
+
 The report names each read and who shares it, the sums and the end:
 
 ```text
@@ -552,8 +561,8 @@ off: a strided convolution of 320 channels, 77 us with the plan's step of 6 and 
 yourself; another step adds in another order, and may round a last bit
 differently.
 
-A row's sum (a norm), several outputs and what stays from one command to the next are not
-this form: write them as a handler.
+A row's sum (a norm) and what stays from one command to the next are not this form: write
+them as a handler.
 
 ## What is refused
 
@@ -577,6 +586,7 @@ Each refusal names the line, the cause and what to write instead.
 | a loop that leaves out a tensor's last tile, `K = columns // 32` | the tiles begun, `-(-columns // 32)` |
 | a tile whose rest past the tensor's edge would be a value of the output | a tensor as large as the output, or its first row or column for all, `.row()`, `.col()` |
 | an end that is no expression of the sums, of tiles read after the loop and of tile functions | such an expression, or a handler |
+| results of two shapes, or one stored twice | one shape, each stored once |
 | its write that leaves an index out, or gives them in another order | write a tile a thread, `self.y.tiles[i, j]` |
 | its loop's length different between threads | one bound, and `km.outside` where there is no tile |
 | its read past the tensor (named with the thread and the turn) | `km.outside`, or the tensor's own bound |

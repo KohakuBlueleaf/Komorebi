@@ -5,9 +5,10 @@ import re
 
 import pytest
 from cut_fixture import line_of
-from regular_fixture import plan_of
+from regular_fixture import plan_of, tensor
 
 import komorebi as km
+from komorebi.dsl.threads.regular import make, reader
 
 LOOPS = "total += self.x.tiles[i, k] @ self.w.tiles[k, j]"
 
@@ -186,3 +187,50 @@ def test_a_batch_read_in_its_first_matrix_alone_is_refused():
         plan_of(Whole, 1, ((2, 40, 20), (2, 20, 32), (2, 40, 32)))
     with pytest.raises(km.KomorebiError, match="x has 40 rows, and y 50"):
         plan_of(Whole, 1, ((2, 40, 20), (20, 32), (2, 50, 32)))
+
+
+class Two(km.Program):
+    K = km.constant()
+    x: km.Tensor
+    w: km.Tensor
+    r: km.Tensor
+    y: km.Tensor
+    z: km.Tensor
+
+    @km.thread
+    def tile(self, i, j):
+        total = km.Held[km.fp32, 32, 32]()
+        for k in range(self.K):
+            total += self.x.tiles[i, k] @ self.w.tiles[k, j]
+        r = self.r.tiles[i, j]
+        self.y.tiles[i, j] = total + r
+        self.z.tiles[i, j] = total
+
+
+def test_two_results_are_one_line_of_two_writes():
+    thread = reader.read(Two, {"K": 2})
+    assert [each.tensor for each in thread.writes] == ["y", "z"]
+    shapes = ((64, 64), (64, 96), (64, 96), (64, 96), (64, 96))
+    plan = plan_of(Two, 2, shapes)
+    assert plan.own_rows == plan.shape.block[0]  # y's go out before z's begin
+    tensors = dict(zip("xwryz", map(tensor, shapes), strict=True))
+    (text,) = make.source(thread, plan, tensors, "HiFi2").values()
+    assert "].write(self.end_0(self.total, self.own_0))," in text
+    assert "].write(self.total)," in text
+
+
+def test_results_of_two_shapes_and_one_stored_twice_are_refused():
+    shapes = ((64, 64), (64, 96), (64, 96), (64, 96), (60, 96))
+    with pytest.raises(km.KomorebiError, match=r"z is \(60, 96\) and y \(64, 96\)"):
+        plan_of(Two, 2, shapes)
+
+    with pytest.raises(km.KomorebiError, match="y is stored above already"):
+
+        class Twice(Two):
+            @km.thread
+            def tile(self, i, j):
+                total = km.Held[km.fp32, 32, 32]()
+                for k in range(self.K):
+                    total += self.x.tiles[i, k] @ self.w.tiles[k, j]
+                self.y.tiles[i, j] = total
+                self.y.tiles[i, j] = total

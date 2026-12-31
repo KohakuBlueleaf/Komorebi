@@ -222,6 +222,13 @@ class Work:
     products: int
     end_tiles: int
     end_functions: int
+    results: int = 1
+
+    @property
+    def own_rows(self):
+        """The rows of a thread's own tiles in a core's L1 at once, at most: all, where
+        one result's go out before the next's begin."""
+        return OWN_ROWS if self.results == 1 else 1 << 20
 
     @cached_property
     def threads(self):
@@ -292,7 +299,7 @@ class Plan:
         self.shape = self.choose(grid, room, cores, step)
         self.blocks = self.turns // self.shape.step
         self.rounds = math.prod(self.shape.rounds)
-        self.own_rows = min(self.shape.block[0], OWN_ROWS)
+        self.own_rows = min(self.shape.block[0], self.work.own_rows)
         self.sides = {"left": self.side(True), "right": self.side(False)}
 
     def choose(self, grid, room, cores, step):
@@ -385,7 +392,11 @@ class Plan:
             for way, side in ((True, self.work.left), (False, self.work.right))
         )
         tile = self.work.left[0].tile_bytes
-        own = min(i, OWN_ROWS) * j * sum(each.tile_bytes for each in self.work.own)
+        own = (
+            min(i, self.work.own_rows)
+            * j
+            * sum(each.tile_bytes for each in self.work.own)
+        )
         sums = self.work.sums * i * j * 4096
         rows = sum(  # a block of rows has their tiles beside it
             2 * bytes_
@@ -405,7 +416,7 @@ class Plan:
         terms = {"products": tiles * blocks * work.products * rounds}
         if best is not None and terms["products"] >= best.cycles:
             return
-        out = self.threads[0] * self.threads[1] * work.left[0].tile_bytes
+        out = math.prod(self.threads) * work.results * work.left[0].tile_bytes
         dram, links, first, alone = 0, 0, 0, 0
         for way, side, end in (
             (True, work.left, work.left_end),
@@ -442,7 +453,8 @@ class Plan:
             terms["own tiles"] = tiles * READ / math.prod(shape.cores)
         terms["DRAM"] = max(dram / DRAM_BYTES, links / LINE)
         terms["first blocks"] = max(first / DRAM_BYTES, alone)
-        each = WRITE + END_TILE * work.end_tiles + END_FUNCTION * work.end_functions
+        each = WRITE * work.results + END_TILE * work.end_tiles
+        each += END_FUNCTION * work.end_functions
         terms["write"] = max(rounds * i * j * each, out / DRAM_BYTES)
         terms["write"] += rounds * ROUND + START
         shape.terms = terms
