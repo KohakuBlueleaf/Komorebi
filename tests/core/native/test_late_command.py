@@ -64,7 +64,8 @@ def test_the_oldest_command_alone_is_late(tmp_path):
     (tmp_path / "late.c").write_text(PROGRAM)
     folders = tmp_path, NATIVE / "x280" / "kernel", NATIVE / "include"
     built = [f"-I{folder}" for folder in folders] + ["-o", str(tmp_path / "late")]
-    subprocess.run(["gcc", "-O2", "-w", str(tmp_path / "late.c"), *built], check=True)
+    command = ["gcc", "-std=gnu11", "-O2", "-w", str(tmp_path / "late.c"), *built]
+    subprocess.run(command, check=True)
     told = subprocess.run([tmp_path / "late"], capture_output=True, text=True)
     apart, ordered = (
         [int(word) for word in line.split()] for line in told.stdout.splitlines()
