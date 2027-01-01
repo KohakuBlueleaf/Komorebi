@@ -120,6 +120,51 @@ namespace km {
         return wait_left(core, command.sequence, back, core.args().wait_limit);
     }
 
+    constexpr uint32_t kLookTurns = 1 << 14;  // some 100 us for an answer of one
+
+    // Whether all have left it, as wait_left() learns it, but by one answer: a yes
+    // holds, a no may be out of date or no answer at all, and a wait sees to the rest.
+    inline bool has_left(const Core& core, const km_command_t& command, uint32_t back) {
+        const Args& arguments = core.args();
+        if (back >= arguments.depth) {
+            return true;
+        }
+        const uint32_t sequence = sequence_before(command.sequence, back);
+        const uint32_t later = sequence_in_slot(sequence, arguments.depth);
+        const uint32_t word = left_word(arguments.control, sequence, arguments.depth);
+        volatile tt_l1_ptr uint32_t* mine = l1(word);
+        invalidate_l1_cache();
+        if (*mine == sequence || *mine == later) {
+            return true;
+        }
+        const uint32_t head = (
+            arguments.row != 0 ? arguments.me - arguments.me % arguments.row : 0
+        );
+        if (head == arguments.me) {
+            return false;
+        }
+#if defined(COMPILE_FOR_BRISC)
+        constexpr uint32_t kSlot = kOutCheckin;
+#else
+        constexpr uint32_t kSlot = kOutReady;
+#endif
+        volatile tt_l1_ptr uint32_t* got = out_slot(arguments.control, kSlot);
+        const uint64_t from = core.core_noc(head, word - kDoneAll * 4);
+        noc_async_read(from, reinterpret_cast<uint32_t>(got), 16);
+        for (uint32_t turn = 0; !ncrisc_noc_reads_flushed(noc_index); ++turn) {
+            if (turn == kLookTurns) {
+                return false;
+            }
+        }
+        invalidate_l1_cache();
+        const uint32_t said = got[kDoneAll];
+        const bool left = later == said || sequence == said;
+        if (left) {
+            *mine = said;
+        }
+        return left;
+    }
+
 }  // namespace km
 
 #endif
