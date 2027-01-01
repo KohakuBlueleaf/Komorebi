@@ -615,6 +615,41 @@ def reduce_min(x, dim=-1, exact=True):
     return _op("reduce", x, op="min", exact=True, dim=-1)
 
 
+# what a class writes for a formula's row statistic
+ROW_WAY = (
+    "in a class a row is read whole, from km.Stream(..., row=WIDE), and its sum is "
+    "km.reduce_sum(row, exact=True).col(); tile.md, 'Row form'"
+)
+
+
+def _row(op, x):
+    """A statistic of the whole row that each element stands in, the same for all of
+    them. Only a formula on whole tensors knows its rows: refused in a class."""
+    if _STACK and _STACK[-1] is not None:
+        fail(f"row_{op} is of a formula on whole tensors", way=ROW_WAY)
+    return _op("row", x, op=op)
+
+
+def row_sum(x):
+    """The sum of `x` over the last dim of a formula's result, for every element."""
+    return _row("sum", x)
+
+
+def row_mean(x):
+    """The mean of `x` over the last dim of a formula's result, for every element."""
+    return _row("mean", x)
+
+
+def row_max(x):
+    """The largest `x` along the last dim of a formula's result, for every element."""
+    return _row("max", x)
+
+
+def row_min(x):
+    """The smallest `x` along the last dim of a formula's result, for every element."""
+    return _row("min", x)
+
+
 class State:
     """A state tile loaded with `load_state`: `st[k]` is per-row value k (k < 4),
     one value per row held as the lanes of slot k of the tile."""
@@ -723,6 +758,10 @@ __all__ = [
     "reduce_sum",
     "relu",
     "resident",
+    "row_max",
+    "row_mean",
+    "row_min",
+    "row_sum",
     "rsqrt",
     "sigmoid",
     "silu",
