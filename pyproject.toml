@@ -26,8 +26,8 @@ dev = [
 # Decoding the public scenes' textures (python -m reference.public materials) only.
 scenes = ["pillow"]
 # The prebuilt tt-metal runtime (packaging/runtime/ in this repository), used when TT_METAL_HOME is
-# unset; not yet required.
-runtime = ["komorebi-runtime>=0.81.1.4,<0.81.2"]
+# unset; not yet required. The one version the wheel's host module is built for.
+runtime = ["komorebi-runtime==0.81.1.4"]
 
 [project.scripts]
 kmr = "komorebi.cli:main"

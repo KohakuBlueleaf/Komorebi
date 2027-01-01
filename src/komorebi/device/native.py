@@ -26,6 +26,7 @@ from komorebi.errors import KomorebiError, NoDispatcher
 IMAGE = "km-dispatch.bin"
 MODULE = "_km_host"
 MODULE_FILE = f"{MODULE}.abi3.so"
+RUNTIME_FILE = f"{MODULE}.runtime"  # beside a prebuilt module: the runtime it is for
 CACHE_VARIABLE = "KMR_CACHE"
 PLACEHOLDER = Path("/OUT")  # the output directory in the commands that are hashed
 # the load's wait for Tracy's listener (tt-metal issue 64717, _wait_for_listener)
@@ -133,10 +134,18 @@ def _require_native():
 
 
 def _tree(tree):
-    tree = tree or _env.find_tree()[0]
+    source = None
+    if tree is None:
+        tree, source = _env.find_tree()
     if tree is None:
         raise build.BuildError(
-            f"set {_env.HOME_VARIABLE}, install {_env.RUNTIME_SOURCE} or pass a tree"
+            f"set {_env.HOME_VARIABLE} to a built tt-metal tree, or install "
+            f"{_env.RUNTIME_SOURCE} (pip install 'komorebi-tt[runtime]')"
+        )
+    if source == _env.RUNTIME_SOURCE and _env.x280_compiler(tree) is None:
+        raise build.BuildError(
+            f"{tree} has no RISC-V compiler yet: run `kmr setup` once (it fetches the "
+            "compiler, then prepares the card), or `kmr sfpi` for the compiler alone"
         )
     return Path(tree)
 
@@ -238,13 +247,31 @@ def thread_image(thread, tree=None, programs=(), check=None):
     return out
 
 
+def prebuilt_module():
+    """The module beside the package, for the runtime package; a BuildError where there
+    is none, or where it is for another runtime than the one installed."""
+    prebuilt = _env.package_directory() / MODULE_FILE
+    other = f"or set {_env.HOME_VARIABLE} to a built tt-metal tree"
+    if not prebuilt.is_file():
+        raise build.BuildError(
+            "this komorebi-tt is installed from its sources, without the host module "
+            f"that runs on {_env.RUNTIME_SOURCE}: install its wheel, {other}"
+        )
+    wanted = prebuilt.with_name(RUNTIME_FILE).read_text().strip()
+    there = _env.runtime_version()
+    if there != wanted:
+        raise build.BuildError(
+            f"this komorebi-tt runs on {_env.RUNTIME_SOURCE} {wanted}, and {there} is "
+            f"installed: pip install {_env.RUNTIME_SOURCE}=={wanted}, {other}"
+        )
+    return prebuilt
+
+
 def module_path(tree=None):
     """The native host module: prebuilt beside the package when the tree is the
     runtime package's (it links that runtime), else built in the cache."""
-    prebuilt = _env.package_directory() / MODULE_FILE
-    runtime = tree is None and _env.find_tree()[1] == _env.RUNTIME_SOURCE
-    if prebuilt.is_file() and runtime:
-        return prebuilt
+    if tree is None and _env.find_tree()[1] == _env.RUNTIME_SOURCE:
+        return prebuilt_module()
     tree = _tree(tree)
     paths = [str(include) for include in includes()]
     commands = build.cxx_commands(

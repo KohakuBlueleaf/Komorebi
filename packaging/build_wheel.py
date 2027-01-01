@@ -20,6 +20,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 IMAGE = "km-dispatch.bin"
 MODULE = "_km_host.abi3.so"
+RUNTIME = "_km_host.runtime"  # beside it: the komorebi-runtime it is for
 # The module finds the runtime package's libraries beside its own package.
 MODULE_RPATH = "$ORIGIN/../komorebi_runtime/lib"
 HOOK = "src/komorebi_native/cmake/km_host.cmake"
@@ -32,6 +33,7 @@ REQUIRED = [
     "komorebi/cli.py",
     f"komorebi/{IMAGE}",
     "komorebi_native/include/komorebi/abi/km_abi.h",
+    "komorebi_native/include/komorebi/host/km_window.h",
     "komorebi_native/include/komorebi/device/km_worker.hpp",
     "komorebi_native/include/komorebi/device/overlays/km_overlay.hpp",
     "komorebi_native/include/komorebi/device/overlays/km_overlay_core.hpp",
@@ -119,9 +121,16 @@ def record_line(name, data):
     return f"{name},sha256={digest.decode()},{len(data)}"
 
 
-def add_module(wheel, module, platform):
-    """A copy of the pure `wheel` with the module beside the package, tagged for the
-    platform; the pure wheel is removed."""
+def runtime_version(stage):
+    """The komorebi-runtime of the commit in `stage`: the pin and its build number."""
+    packaging = stage / "packaging"
+    pin = (packaging / "tt-metal.pin").read_text().strip().removeprefix("v")
+    return f"{pin}.{(packaging / 'runtime' / 'BUILD').read_text().strip()}"
+
+
+def add_module(wheel, module, platform, runtime):
+    """A copy of the pure `wheel` with the module beside the package, and the version of
+    the `runtime` it is for, tagged for the platform; the pure wheel is removed."""
     tag = MODULE_TAG.format(platform=platform)
     target = wheel.with_name(wheel.name.replace("py3-none-any", tag))
     with zipfile.ZipFile(wheel) as old, zipfile.ZipFile(target, "w") as new:
@@ -132,6 +141,7 @@ def add_module(wheel, module, platform):
         text = re.sub(r"(?m)^Tag: .*$", f"Tag: {tag}", text)
         entries[f"{info}/WHEEL"] = text.encode()
         entries[f"komorebi/{MODULE}"] = module.read_bytes()
+        entries[f"komorebi/{RUNTIME}"] = f"{runtime}\n".encode()
         record = f"{info}/RECORD"
         entries.pop(record)
         lines = [record_line(n, d) for n, d in entries.items()] + [f"{record},,"]
@@ -210,13 +220,14 @@ def main():
             module_size = module.stat().st_size
             floor = glibc_floor([module])
             platform = args.platform or "manylinux_{}_{}_x86_64".format(*floor)
-            wheel = add_module(wheel, module, platform)
-            required = [*REQUIRED, f"komorebi/{MODULE}"]
+            runtime = runtime_version(stage)
+            wheel = add_module(wheel, module, platform, runtime)
+            required = [*REQUIRED, f"komorebi/{MODULE}", f"komorebi/{RUNTIME}"]
         count = check(wheel, stage, required)
     print(f"{wheel} ({wheel.stat().st_size / 1e3:.0f} kB, {count} files)")
     print(f"commit {commit}; {IMAGE} {size} bytes, built against {tree}")
     if args.host_module:
-        print(f"{MODULE} {module_size} bytes, rpath {MODULE_RPATH}")
+        print(f"{MODULE} {module_size} bytes, rpath {MODULE_RPATH}, for {runtime}")
 
 
 if __name__ == "__main__":

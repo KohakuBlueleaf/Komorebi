@@ -120,7 +120,11 @@ it: `kmr doctor`, `kmr build image`, the dispatcher's image and thread images us
 runtime's X280 pieces and compiler, a session activates the runtime
 (`TT_METAL_RUNTIME_ROOT`) and loads the prebuilt native module.
 `TT_METAL_HOME` set always means that tree, and the module is built against it. The
-card is prepared once with `kmr setup` ([below](#setting-up-once)).
+card is prepared once with `kmr setup` ([below](#setting-up-once)). The prebuilt module
+is for one version of the runtime, which the wheel names and its extra `runtime`
+installs; beside another one a session raises `BuildError` with both versions. So does
+a Komorebi installed from its sources (`pip install -e`, or from git) with no tree
+named: it has no prebuilt module.
 
 ## From 0.1.0: the two wheels
 

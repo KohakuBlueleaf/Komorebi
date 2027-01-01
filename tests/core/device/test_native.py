@@ -60,16 +60,33 @@ def test_without_a_tree_the_build_says_so(tmp_path, monkeypatch):
         native.module_path()
 
 
-def test_the_prebuilt_module_serves_only_the_runtime_package(tmp_path, monkeypatch):
+def test_the_prebuilt_module_serves_only_its_runtime_package(tmp_path, monkeypatch):
     monkeypatch.setattr(_env, "package_directory", lambda: tmp_path)
-    (tmp_path / native.MODULE_FILE).write_bytes(b"x")
-    source = []
+    source, there = [_env.RUNTIME_SOURCE], ["0.81.1.4"]
     monkeypatch.setattr(_env, "find_tree", lambda: (tmp_path / "rt", source[0]))
-    source.append(_env.RUNTIME_SOURCE)
+    monkeypatch.setattr(_env, "runtime_version", lambda: there[0])
+    with pytest.raises(build.BuildError, match="installed from its sources"):
+        native.module_path()
+    (tmp_path / native.MODULE_FILE).write_bytes(b"x")
+    (tmp_path / native.RUNTIME_FILE).write_text("0.81.1.4\n")
     assert native.module_path() == tmp_path / native.MODULE_FILE
+    there[0] = "0.81.1.5"
+    with pytest.raises(build.BuildError, match="0.81.1.4, and 0.81.1.5 is installed"):
+        native.module_path()
     source[0] = _env.HOME_VARIABLE  # a tree of one's own builds its own module
     with pytest.raises(build.BuildError, match="native sources"):
         native.module_path()
+
+
+def test_a_runtime_package_without_its_compiler_says_what_to_run(tmp_path, monkeypatch):
+    found = tmp_path / "rt", _env.RUNTIME_SOURCE
+    monkeypatch.setattr(_env, "find_tree", lambda: found)
+    with pytest.raises(build.BuildError, match="kmr setup"):
+        native.metal_tree()
+    compiler = _env.sfpi_bin(found[0]) / "riscv-tt-elf-gcc"
+    compiler.parent.mkdir(parents=True)
+    compiler.write_text("")
+    assert native.metal_tree() == found[0]
 
 
 def test_the_key_follows_the_build_inputs(tmp_path, monkeypatch):

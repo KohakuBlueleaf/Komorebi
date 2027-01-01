@@ -5,6 +5,7 @@ import json
 import re
 import subprocess
 import sys
+import tomllib
 import zipfile
 from pathlib import Path
 
@@ -17,9 +18,9 @@ PYPI = ("publish-pypi", "publish-pypi-runtime")
 PUBLISH = (*PYPI, "publish-github")
 
 
-def load(name):
+def load(name, folder="packaging/ci"):
     """A script of packaging/ci/ as a module (the folder is not a package)."""
-    path = ROOT / "packaging" / "ci" / f"{name}.py"
+    path = ROOT / folder / f"{name}.py"
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -220,6 +221,13 @@ def test_wheel_info_rejects_a_runtime_wheel_outside_the_range(tmp_path):
     info = load("wheel_info")
     two_wheels(tmp_path, ">=0.81.1.1,<0.81.2", runtime_version="0.81.2")
     assert "requires made-up-runtime" in info.check_versions(tmp_path)[1][0]
+
+
+def test_the_runtime_extra_is_the_runtime_the_module_is_built_for():
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
+    version = load("build_wheel", "packaging").runtime_version(ROOT)
+    wanted = [f"komorebi-runtime=={version}"]
+    assert project["optional-dependencies"]["runtime"] == wanted
 
 
 def test_wheel_info_wants_two_wheels_that_require_each_other(tmp_path):

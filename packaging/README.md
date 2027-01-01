@@ -31,7 +31,10 @@ which the `komorebi-tt` wheel does not carry).
   module's source (`csrc/host/`), its CMake file (`cmake/km_host.cmake`), and every
   file under `kernels/` (empty so far);
 - with `--host-module`: `komorebi/_km_host.abi3.so`, the native host module prebuilt
-  for `komorebi-runtime`.
+  for `komorebi-runtime`, and `komorebi/_km_host.runtime`, the version of it that the
+  module is for (the pin and `runtime/BUILD`). Beside another version the module is
+  refused, so the extra `runtime` in `pyproject.toml` names exactly that one: change both
+  together.
 
 Without `--host-module` the wheel is pure Python (`py3-none-any`): the image is a
 RISC-V binary, and the native host module is built against the user's own tree on
