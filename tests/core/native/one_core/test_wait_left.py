@@ -1,5 +1,6 @@
 """What a mover learns of the commands the other cores have left (km::wait_left), with
-the answers of its row's first core landing late and out of order."""
+the answers of its row's first core landing late and out of order; and what one look
+tells it (km::has_left)."""
 
 import subprocess
 
@@ -74,6 +75,29 @@ int main() {
 }
 """
 
+# Instead of A's wait for 41: looks at it, the first with A's answer about 42 under way.
+WAIT = "    if (!km::wait_left(core, own, 2) || !all_left_41) {"
+LOOKS = r"""
+    if (km::has_left(core, own, 2) || asks != 2 || !under_way.empty()) {
+        return printf("41 left? %d asks, %zu under way\n", asks, under_way.size()), 1;
+    }
+    if (!km::has_left(core, own, 1) || asks != 2) {
+        return printf("42, known here: %d asks\n", asks), 1;
+    }
+    *word_of(1, 40) = *word_of(0, 40) = 8;
+    shared->lost = true;  // no read lands: a no, and no wait without end
+    if (km::has_left(core, own, 3) || asks != 3) {
+        return printf("40 left, with no answer? %d asks\n", asks), 1;
+    }
+    shared->lost = false;
+    *word_of(0, 40) = 40;
+    if (!km::has_left(core, own, 3) || asks != 4 || *word_of(1, 40) != 40) {
+        return printf("40 not left? %d asks\n", asks), 1;
+    }
+    *word_of(0, 41) = 41;
+    if (!km::has_left(core, own, 2) || asks != 5) {"""
+LOOKING = PROGRAM.replace(WAIT, LOOKS)
+
 
 def test_the_answer_to_another_wait_lets_no_one_in(tmp_path):
     ran(mover(tmp_path, PROGRAM, "KM_ORDERED=1"))
@@ -87,3 +111,15 @@ def test_it_would_if_its_number_were_not_looked_at(tmp_path):
     done = subprocess.run(core, capture_output=True, text=True, timeout=60)
     assert done.returncode == 1
     assert "let in before 41 was left" in done.stdout
+
+
+def test_a_look_asks_once_and_waits_for_no_one(tmp_path):
+    assert LOOKING != PROGRAM
+    ran(mover(tmp_path, LOOKING, "KM_ORDERED=1"))
+
+
+def test_a_look_goes_by_the_number_too(tmp_path):
+    test = ("core/km_ordered.hpp", "later == said || sequence == ")
+    core = mover(tmp_path, LOOKING, "KM_ORDERED=1", leave_out=test)
+    done = subprocess.run(core, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 1 and "41 left?" in done.stdout
