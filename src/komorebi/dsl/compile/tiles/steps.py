@@ -29,7 +29,14 @@ from komorebi.dsl.front.names import spelling
 from komorebi.dsl.front.nodes import Line
 from komorebi.dsl.tile import trace
 from komorebi.dsl.tile.forms.steps import step_program
-from komorebi.dsl.tile.ir import F32, KernelIR, PlanError, TensorParam, way_of
+from komorebi.dsl.tile.ir import (
+    F32,
+    KernelIR,
+    PlanError,
+    TensorParam,
+    reason_of,
+    way_of,
+)
 from komorebi.dsl.tile.unit import UnitError
 
 # A step field's tokens: two, so a take of another index need not wait for the last
@@ -411,9 +418,9 @@ def step_unit(frame, node, function, width):
         refuse(
             frame.where,
             node,
-            f"the step function {function.name} ({where}) is not lowered by the "
-            f"tile compiler: {error}",
-            way_of(error, ir),
+            f"the step function {function.name} ({where}) cannot be compiled: "
+            f"{reason_of(error)}",
+            way_of(error),
         )
     # every slot it stores is the slot it read, and no word: the state as it was
     stored = [s.value for s in ir.stores if s.value.kind == "state"][0]

@@ -341,8 +341,11 @@ def read_loop(frame, node, call, streams=None):
             refuse(
                 frame.where,
                 node,
-                "a stream of rows is read alone",
-                f"write `for row in km.{spelling('stream')}(..., row=2)`",
+                "a stream of rows is read alone, with no other beside it",
+                "take from the rows what needs a whole one, in a loop of their own: "
+                f"`for row in km.{spelling('stream')}(..., row=n): "
+                "self.kept.write(self.total(row))`; then zip the tensors tile by tile, "
+                "with self.kept in the function's call",
             )
         dtype, page_bytes = handler_buffers.tensor_format(
             frame, node, pages.tensor, paged=True
@@ -758,7 +761,12 @@ def stream_options(frame, node, call, write):
         elif key == spelling("prefetch") and not write:
             prefetch_checked(frame, node, keyword_.value)
         else:
-            refuse(frame.where, node, f"a stream has no {key}=", "use block=, pattern=")
+            refuse(
+                frame.where,
+                node,
+                f"a stream that is {'written' if write else 'read'} has no {key}=",
+                "use block=, pattern=" + ("" if write else ", row="),
+            )
     block = row if block is None else block
     if block < 1 or block % row and row % block:
         refuse(

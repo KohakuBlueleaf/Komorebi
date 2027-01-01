@@ -7,6 +7,7 @@ points between the CPUs, with a cost a tile. Rules are passes over it (`Pass`): 
 from dataclasses import dataclass, field
 
 from komorebi.device import chips
+from komorebi.dsl.tile.ir import SPLIT_WAY
 
 CPUS = ("unpack", "math", "pack")
 KINDS = ("algebra", "layout", "schedule")
@@ -406,6 +407,12 @@ class Check:
 
 class UnitError(ValueError):
     """A unit program that breaks a hazard rule the checks cannot repair."""
+
+
+class RegistersError(UnitError):
+    """A unit program whose values are more at once than the work registers."""
+
+    way = SPLIT_WAY
 
 
 @dataclass(frozen=True)

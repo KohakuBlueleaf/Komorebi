@@ -140,9 +140,11 @@ def refuse(where, node, why, instead):
         node, "body"
     ):  # a long call (an inline body): its first line
         text = where.lines[node.lineno - where.first].strip() + " ..."
-    raise Refused(
+    refused = Refused(
         f"{where.cls}.{where.handler}, line {node.lineno}, `{text}`: {why}; {instead}"
     )
+    refused.why, refused.instead = why, instead  # for a class made of another's lines
+    raise refused
 
 
 def check_name(where, node, name):

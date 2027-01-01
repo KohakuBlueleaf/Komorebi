@@ -57,5 +57,5 @@ class Written(km.Program):
 def test_prefetch_is_true_or_false_on_a_read():
     with pytest.raises(Refused, match="prefetch= is True or False as written"):
         Unstated(l1=1 << 20, log=print, a=X, out=Y)
-    with pytest.raises(Refused, match="a stream has no prefetch="):
+    with pytest.raises(Refused, match="a stream that is written has no prefetch="):
         Written(l1=1 << 20, log=print, a=X, out=Y)

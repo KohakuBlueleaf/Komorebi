@@ -27,7 +27,7 @@ from komorebi.dsl.tile.hazards.checks import (  # noqa: F401 (kept importable fr
 from komorebi.dsl.tile.hazards.uses import _Uses
 from komorebi.dsl.tile.ir import A_DTYPES, TILE_DTYPES, PlanError, fail
 from komorebi.dsl.tile.matrix import PHASES, tile_products, wormhole_products
-from komorebi.dsl.tile.schedule import interleave
+from komorebi.dsl.tile.schedule import interleave, live
 from komorebi.dsl.tile.unit import (
     FIXED,
     IADD_IMM,
@@ -45,6 +45,7 @@ from komorebi.dsl.tile.unit import (
     Loop,
     Pass,
     Product,
+    RegistersError,
     Runtime,
     Sync,
     UnitError,
@@ -99,6 +100,7 @@ class Body:
         self.whole, self.whole_cache, self.held = set(), {}, set()
         self.mode = 0  # SFPLOAD / SFPSTORE's format: Dst's own (FP16A on a 16-bit Dst)
         self.scalars = {}  # {run-time scalar index: its value, held across the rows}
+        self.lean = False  # the functions' orders that hold the fewest registers
 
     def fresh(self):
         self.count += 1
@@ -428,21 +430,29 @@ def _horner(b, x, coefficients, note):
 
 def tanh(b, x):
     """tanh(x): below |x| = 0.625 the odd polynomial x + x t p(t), above it
-    (1 - e^-2|x|) / (1 + e^-2|x|) with the accurate exp and x's sign."""
+    (1 - e^-2|x|) / (1 + e^-2|x|) with the accurate exp and x's sign. A lean body has
+    the quotient first, so that the exp runs beside x alone."""
+    big = _tanh_quotient(b, x) if b.lean else None
     t = b.mul(x, x, "t = x^2")
     p = _horner(b, t, TANH_P, "tanh polynomial")
     small = b.mad(b.mul(x, t, "x t"), p, x, "x + x t p(t)")
     a = b.op("SFPABS", "|x|", lreg_c=x, instr_mod1=1)
     out = b.op("SFPMOV", "x (its sign)", lreg_c=x)
-    e = exp(b, b.mul(a, b.const(-2.0), "-2 |x|"))
-    num = b.mad(e, "one", "one", "1 - e", neg_a=True)
-    big = b.mul(num, recip(b, b.add(e, "one", "1 + e")), "(1 - e) / (1 + e)")
+    big = big or _tanh_quotient(b, x, a)
     out = b.op("SFPSETSGN", "the quotient with x's sign", lreg_c=big, lreg_dest=out)
     small_x = b.const(TANH_SMALL)
     b.when("SFPGT", "|x| < 0.625", lreg_c=a, lreg_dest=small_x, instr_mod1=1)
     b.op("SFPMOV", "tanh: the polynomial", lreg_c=small, lreg_dest=out)
     b.end()
     return out
+
+
+def _tanh_quotient(b, x, a=None):
+    """(1 - e^-2|x|) / (1 + e^-2|x|); `a`: |x|, if it is there."""
+    a = a or b.op("SFPABS", "|x|", lreg_c=x, instr_mod1=1)
+    e = exp(b, b.mul(a, b.const(-2.0), "-2 |x|"))
+    num = b.mad(e, "one", "one", "1 - e", neg_a=True)
+    return b.mul(num, recip(b, b.add(e, "one", "1 + e")), "(1 - e) / (1 + e)")
 
 
 def erf(b, x):
@@ -854,6 +864,59 @@ def negated_zero(code):
     return done
 
 
+def reload(code, room):
+    """Layout: while more than `room` values are live, the operand read from Dst whose
+    next reader is farthest is read again in front of that reader, and its register is
+    free until then. Returns what it did."""
+    done = 0
+    while (
+        full := next((i for i, n in enumerate(live(code)) if n > room), None)
+    ) is not None:
+        written = [v for insn in code for v in insn.writes()]
+        runs = _run_starts(code)
+        best = None
+        for at, insn in enumerate(code[: full + 1]):
+            if insn.op != "SFPLOAD" or written.count(insn.args["lreg_ind"]) != 1:
+                continue
+            value, address = insn.args["lreg_ind"], insn.args["dest_reg_addr"]
+            readers = [i for i, x in enumerate(code) if value in x.reads()]
+            later = [runs[i] for i in readers if i > full]
+            if value in code[full].reads() or not later or later[0] <= full:
+                continue
+            stored = any(
+                x.op == "SFPSTORE" and x.args["dest_reg_addr"] == address
+                for x in code[at : later[0]]
+            )
+            if not stored and (best is None or later[0] > best[0]):
+                best = later[0], at, value, readers[0] > full
+        if best is None:
+            break
+        front, at, value, unread = best
+        again = Insn("SFPLOAD", dict(code[at].args), f"{code[at].note}, again")
+        again.args["lreg_ind"] = name = f"{value}r{done}"
+        for insn in code[front:]:
+            for field in insn.read_fields():
+                if insn.args[field] == value:
+                    insn.args[field] = name
+        code.insert(front, again)
+        if unread:  # nothing read it before: it is only read later
+            del code[at]
+        done += 1
+    return [f"{done} operands read from Dst behind what needs the registers"]
+
+
+def _run_starts(code):
+    """For each instruction the first of its run under lane flags, or itself."""
+    starts, first = [], None
+    for i, insn in enumerate(code):
+        if insn.sets_flags() and first is None:
+            first = i
+        starts.append(i if first is None else first)
+        if insn.op == "SFPENCC":
+            first = None
+    return starts
+
+
 def resident_constants(code, prog, loads=(), pinned=()):
     """Layout: constants the row still loads move into work registers that stay set
     across the rows, most words saved first, while the row's values still fit; equal
@@ -1066,8 +1129,9 @@ def allocate(code, prog, pinned=(), high=()):
                 taken = [r for r in taken if r in free and fits(r, i, v)]
                 fit = sorted(r for r in free if fits(r, i, v))
                 if not taken and not fit:
-                    raise UnitError(
-                        "komorebi.dsl.tile: more live values than the 8 work registers"
+                    raise RegistersError(
+                        "komorebi.dsl.tile: more live values than the 8 registers that "
+                        "a core computes an element in"
                     )
                 if v in high:
                     regs[v] = fit[-1] if fit else taken[0]
@@ -1390,8 +1454,23 @@ def _step_mode(incr):
     )
 
 
-def unit_program(
-    ir, dest="fp32", load_macro=False, rows=False, fidelity="HiFi4", tiles=None
+def unit_program(ir, *args, **kwargs):
+    """`laid_out`'s unit program; of a function that needs more registers than there
+    are, its lean form: what is read from Dst is read again behind a long function."""
+    try:
+        return laid_out(ir, *args, **kwargs)
+    except RegistersError:
+        return laid_out(ir, *args, **kwargs, lean=True)
+
+
+def laid_out(
+    ir,
+    dest="fp32",
+    load_macro=False,
+    rows=False,
+    fidelity="HiFi4",
+    tiles=None,
+    lean=False,
 ):
     """The unit program of stream kernel `ir` on `dest` Dst (DEST_MODES): operand k (a
     load, or a product `a @ w` at `fidelity`) in Dst tile k of `dst` (or `tiles[name]`,
@@ -1439,7 +1518,7 @@ def unit_program(
             f"({', '.join(TILE_DTYPES[1:])})"
         )
     body = Body()
-    body.mode = DEST_MODES[dest]
+    body.mode, body.lean = DEST_MODES[dest], lean
     if tiles:  # operand k's Dst tile: its parameter's
         body.tiles = [tiles[leaf.source.attrs["view"].tensor.name] for leaf in operands]
     per_row = [k for k, leaf in enumerate(operands) if leaf.kind == "bcast_col"]
@@ -1516,6 +1595,9 @@ def unit_program(
     saved = {"head": [], "tail": []}
     unit.passes.append(Pass("schedule", "hoist", hoist(body.code, setup, saved)))
     allocate(saved["head"] + saved["tail"], body.prog)
+    if lean:
+        done = reload(body.code, WORK - len(body.scalars))
+        unit.passes.append(Pass("layout", "reload", done))
     done, held, pinned = resident_constants(
         body.code, body.prog, scalars, [x.args["lreg_ind"] for x in scalars]
     )

@@ -241,8 +241,9 @@ def inline(frame, node, call, name=None):
             refuse(
                 frame.where,
                 node,
-                "a body's tile is DST 0, which another tile holds",
-                "write or reduce that tile first",
+                f"{scope.held_name(frame)} is a tile in computation still, and a core "
+                "computes one at a time: there is no place for the body's",
+                f"write or reduce {scope.held_name(frame)} first",
             )
         frame.dst_next = 1
         frame.dst_live = name

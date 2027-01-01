@@ -502,7 +502,7 @@ def test_every_session_a_prebuild_makes_is_counted(monkeypatch):
 
 
 def test_a_script_that_exits_non_zero_having_built_nothing_ends_non_zero(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, capsys
 ):
     script = tmp_path / "card.py"
     monkeypatch.setenv(mock.ACTIVE, "1")
@@ -518,6 +518,11 @@ def test_a_script_that_exits_non_zero_having_built_nothing_ends_non_zero(
     exits = "import sys\nsys.exit(1)\n"
     assert ends(exits, 0) == prebuild.EXITED  # a refusal it caught, nothing built
     assert ends(exits, 1) == 0  # its check on zeros after its loads
+    refused = (
+        "from komorebi.dsl.compile.records import Refused\nraise Refused('a; b')\n"
+    )
+    assert ends(refused, 1) == prebuild.WRONG  # no second pass would change it
+    assert "line 2 of the script: a; b" in capsys.readouterr().err
     assert ends("print('a tool')\n", 0) == 0
 
 

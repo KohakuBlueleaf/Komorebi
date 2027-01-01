@@ -18,7 +18,15 @@ from komorebi.dsl.threads.pinned.place import (
 )
 from komorebi.dsl.tile import trace
 from komorebi.dsl.tile.emit import emit
-from komorebi.dsl.tile.ir import F32, KernelIR, PlanError, TensorParam
+from komorebi.dsl.tile.ir import (
+    F32,
+    HANDLER_WAYS,
+    KernelIR,
+    PlanError,
+    TensorParam,
+    reason_of,
+    way_of,
+)
 from komorebi.dsl.tile.lower import unit_program
 from komorebi.dsl.tile.unit import UnitError
 from komorebi.errors import ProgramError
@@ -543,7 +551,8 @@ def unit_of(function, name, takes):
         return unit_program(ir, "fp32", load_macro=True)
     except (PlanError, UnitError) as error:
         raise ProgramError(
-            f"{said} is not lowered by the tile compiler: {error}"
+            f"{said} cannot be compiled: {reason_of(error)}"
+            + ("" if way_of(error) in HANDLER_WAYS else f"; {way_of(error)}")
         ) from error
 
 

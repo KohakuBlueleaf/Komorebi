@@ -8,7 +8,7 @@ import os
 from dataclasses import dataclass, field
 
 from komorebi.dsl.tile import sfpu as f
-from komorebi.dsl.tile.ir import BF16, BF16_EXACT, Int, Node, PlanError, fail
+from komorebi.dsl.tile.ir import BF16, BF16_EXACT, ROW_WAY, Int, Node, PlanError, fail
 
 # Destination register slots of one half with fp32 registers.
 SLOTS = 4
@@ -156,7 +156,12 @@ class _Shapes:
             return "state"
         if k == "reduce":
             if args[0] != "row":
-                fail("tile.reduce_sum reduces a row: load x.tiles[r, :]", node.line)
+                fail(
+                    "km.reduce_sum adds up a whole row of tiles, and here it is given "
+                    "one tile",
+                    node.line,
+                    way=ROW_WAY,
+                )
             return "col"
         if k == "col":
             if args[0] not in ("col", "tile") and node.args[0].kind == "resident":

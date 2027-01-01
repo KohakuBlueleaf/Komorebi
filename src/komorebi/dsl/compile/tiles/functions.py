@@ -39,6 +39,7 @@ from komorebi.dsl.tile.ir import (
     KernelIR,
     PlanError,
     TensorParam,
+    reason_of,
     way_of,
 )
 from komorebi.dsl.tile.lower import TILE
@@ -81,11 +82,10 @@ def fields_by_row(frame, node, function, unit, given):
             refuse(
                 frame.where,
                 node,
-                f"self.{field_} in a call on a stream's tiles is a row (row 0 of "
-                f"its tile) read by `{parameter}.row()` alone, or a column (column "
-                f"0) read by `{parameter}.col()` alone",
-                f"write `{parameter}.row()` or `{parameter}.col()` in "
-                f"{function.name}, or call it on a row of a stream of rows",
+                f"self.{field_} is read as a whole tile, and beside a stream's tiles "
+                "a field gives one value a row or one a column",
+                f"in the tile function write `{parameter}.col()` for a value a row, "
+                f"as a row's sum is, or `{parameter}.row()` for a value a column",
             )
 
 
@@ -441,9 +441,10 @@ def row_chunks(frame, node, function, unit, cxx, item, fields, name):
         refuse(
             frame.where,
             node,
-            f"{function.name}'s result reads the row; a field takes a per-row "
-            "value alone",
-            f"return the value broadcast: `return s.col()` in {function.name}",
+            f"a field keeps one value a row, and {function.name} does not give it "
+            "as one",
+            f"end {function.name} with `.col()`, as in `return km.reduce_sum(row)"
+            ".col()`",
         )
     if value is not None:  # the per-row value's tile into a field, no writes
         frame.compiled.tile_calls.append(
@@ -758,8 +759,10 @@ def tile_call(frame, node, call, name, pushed=False):
         refuse(
             frame.where,
             node,
-            "a tile function's result is DST 0, which another tile holds",
-            "write or push that tile first",
+            f"{scope.held_name(frame)} is a tile in computation still, and a core "
+            f"computes one at a time: there is no place for {function.name}'s",
+            f"write or push {scope.held_name(frame)} first, or keep one of them in a "
+            f"field: self.kept.write({function.name}(...))",
         )
     if scalars and width > 1:
         refuse(
@@ -1360,9 +1363,8 @@ def tile_unit(frame, node, function, formats, width=1, fields=(), tiles=None):
         refuse(
             frame.where,
             node,
-            f"the tile function {function.name} ({where}) is not lowered by the "
-            f"tile compiler: {error}",
-            way_of(error, ir),
+            f"{function.name} ({where}) cannot be compiled: {reason_of(error)}",
+            way_of(error),
         )
     unit.ir = ir  # its values' padding (komorebi.dsl.padding)
     frame.compiled.units[cxx] = (made, unit)

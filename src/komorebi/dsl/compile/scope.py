@@ -106,6 +106,18 @@ def whole_tile(frame, node, name, value, what="this line"):
         )
 
 
+def held_name(frame):
+    """The name of the tile that held_dst() found."""
+    if frame.dst_live in frame.scope:
+        return frame.dst_live
+    held = (
+        name
+        for name, value in frame.scope.items()
+        if value.kind in ("tile", "reduced") and not value.popped
+    )
+    return next(held, "another tile")
+
+
 def held_dst(frame):
     """Whether a DST tile is held: the live one, or sums (`km.tile.zeros`, a reduce's
     sum) not yet written, pushed or freed, but a scan's state its loop carries out of

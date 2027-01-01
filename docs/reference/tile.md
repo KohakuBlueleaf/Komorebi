@@ -337,10 +337,10 @@ def softplus(x):
     return km.maximum(x, 0.0) + km.log(1.0 + km.exp(-abs(x)))
 ```
 
-GELU's tanh form, `0.5 * x * (1 + tanh(z))` of `z = c (x + 0.044715 x^3)`, holds x
-across tanh's template and is refused ("more live values than the 8 work registers",
-the refusal naming the identity below). `0.5 (1 + tanh(z))` is `sigmoid(2 z)`, so the
-same function is written with sigmoid, which builds:
+A core computes an element in 8 registers, and tanh takes them all. Values that wait
+beside it are read again from their tiles afterwards, so `r + km.tanh(t) * s`, a gate
+`km.sigmoid(b) * km.tanh(a)` and GELU's tanh form build as they are written. The last
+costs less by the identity `0.5 (1 + tanh(z)) = sigmoid(2 z)`, whose template is shorter:
 
 ```python
 @km.tile_function
@@ -553,7 +553,8 @@ What the check does not see:
 | "a comparison of tiles is a lane test, not a value: write km.where(a > b, x, y)" | a comparison is `where`'s first argument and nothing else: stored, pushed, added or given to another function it is refused |
 | "a comparison of tiles has no Python truth value (no if, and, or, chained comparison)", "a block has no Python truth value" | the trace runs the Python once for every lane: a branch picks by `where`, `a < x < b` is two `where`s |
 | "where's first argument is a comparison of tiles" | `where(x, a, b)` of a tile `x` is not a test; write `where(x != 0.0, a, b)` |
-| "more live values than the 8 work registers" in a function with a tanh, naming "0.5 * (1 + tanh(z)) is sigmoid(2 * z)" | the values live across tanh's template need more than the 8 work registers; the sigmoid form holds fewer (GELU's tanh form, above) |
+| "more live values than the 8 registers that a core computes an element in" | values made in the function (not read from a tile, which are read again) wait for each other, more than 8 at once; store what a first function gives, in a field or as a result, and finish it in a second |
+| "torch's tanh takes tensors, not what a tile function is given", "what a tile function is given has no .tanh" | the function runs once, on stand-ins for a tile's elements, to be compiled; km has the functions (`km.tanh(x)`), `x ** n` is taken for a whole n from 1 to 8 |
 | row form: ".col() of a field read whole is not lowered in the row form" | the row form reads a field whole as a resident row, whose per-column tile `.row()` takes; it has no per-row operand for `.col()`; a stream-form tile function reads the field by `.col()`, one tile a call (`x * f.col()`, as group norm's apply does) |
 | "a sum over rows (dim=-2) is not lowered in a tile function" | the vector unit's lowerings sum along a row; the sum over rows is a product with a tile of ones ([A sum over rows](#a-sum-over-rows)) |
 | "a run-time scalar of the unit program is a float word" | a run-time scalar is a handler's float word, loaded by two `TT_SFPLOADI` the core builds from its bits; a size or an int has no such load |

@@ -6,11 +6,13 @@ import ast
 import copy
 import inspect
 import math
+import re
 from pathlib import Path
 
 import numpy as np
 
 from komorebi.dsl import padding
+from komorebi.dsl.compile.records import Refused, Unfit
 from komorebi.dsl.files import builds, camel, put, text_key
 from komorebi.dsl.front import front
 from komorebi.dsl.front.names import spelling
@@ -18,6 +20,7 @@ from komorebi.dsl.program import constants_given
 from komorebi.dsl.threads.owner import constants_known, no_host
 from komorebi.dsl.threads.regular import index, reader
 from komorebi.dsl.threads.regular.plan import MHZ, ROWS, WINDOW, Operand, Plan, Work
+from komorebi.dsl.tile.ir import HANDLER_WAYS
 from komorebi.errors import L1RoomError, ProgramError
 
 SPARE = 64 * 1024  # of a core's L1, left for the plan's words and the output's rows
@@ -90,14 +93,29 @@ def make(
     space |= {f"{class_name(thread)}{n}": f for n, f in thread.functions.items()}
     exec(compile(text, str(folder / file), "exec"), space)
     lowered = space[class_name(thread)]
-    self.lowered = lowered(
-        session=session,
-        rect=(0, 0, *plan.shape.cores),
-        log=log or (lambda line: None),
-        chain=chain,
-        form=form,
-        **{name: tensors[name] for name in parameters(thread)},
-    )
+    try:
+        self.lowered = lowered(
+            session=session,
+            rect=(0, 0, *plan.shape.cores),
+            log=log or (lambda line: None),
+            chain=chain,
+            form=form,
+            **{name: tensors[name] for name in parameters(thread)},
+        )
+    except Unfit:
+        raise
+    except Refused as refused:  # its line is of the class made here
+        said, made, why = (refused.why or "").partition(" cannot be compiled: ")
+        if not made:
+            raise
+        if f" of {file})" not in said:  # a function of the thread's: by its name
+            why = said + made + why
+        end = re.match(r"end_(\d+) ", said)
+        stored = line_at(thread, thread.writes[int(end[1]) if end else 0])
+        way = refused.instead
+        if way in HANDLER_WAYS:
+            way = "store less here, and do the rest in a class with a km.handler"
+        reader.refuse(thread.where, stored, why, way)
     padded(thread, getattr(lowered, thread.name), tensors)
     self.tables = {}  # last: a make refused before leaves no L1 taken
     try:

@@ -95,10 +95,9 @@ def test_sums_not_yet_written_still_hold_dst():
     with pytest.raises(Refused) as refusal:
         compute(Unwritten)
     message = str(refusal.value)
-    assert "`results.push(doubled(tile))`: a tile function's result is DST 0, " in (
-        message
-    )
-    assert "which another tile holds; write or push that tile first" in message
+    assert "`results.push(doubled(tile))`: " in message
+    assert "is a tile in computation still" in message
+    assert "there is no place for doubled's; write or push " in message
 
 
 def test_a_scan_then_sums_written_to_a_field_then_a_tile_build():
@@ -108,6 +107,6 @@ def test_a_scan_then_sums_written_to_a_field_then_a_tile_build():
 def test_a_scans_state_back_in_dst_after_its_loop_holds_it():
     with pytest.raises(Refused) as refusal:
         compute(ScanUnwritten)
-    assert "`doubles.push(doubled(tile))`: a tile function's result is DST 0, " in (
-        str(refusal.value)
-    )
+    message = str(refusal.value)
+    assert "`doubles.push(doubled(tile))`: " in message
+    assert "there is no place for doubled's; write or push " in message

@@ -69,8 +69,8 @@ A tile function a layer over DRAM streams, 8 cores, 8 tiles a core:
 | per-channel scale and shift, a value a row (`g.col()`) | 1.67e-3 | 1.48e-2 | 7.9 |
 | the same, a value a column (`g.row()`) | 1.67e-3 | 2.71e-2 | 7.1 |
 
-The tanh form written with `km.tanh` is refused (more live values than the 8 work
-registers). The sigmoid identity, 0.5 (1 + tanh z) = sigmoid(2 z), builds.
+The tanh form is written by the sigmoid identity, 0.5 (1 + tanh z) = sigmoid(2 z), which
+takes fewer instructions than `km.tanh`.
 
 ## Convolutions (`conv_shift.py`, `conv_more.py`)
 
