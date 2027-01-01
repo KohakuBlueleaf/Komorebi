@@ -229,6 +229,11 @@ r = trace.rsqrt(ms + 1e-6)
 trace.store(ys.tiles[t, :], row * r.col() * weight.row())
 ```
 
+**A formula's row.** `km.row_sum(x)`, `km.row_mean(x)`, `km.row_max(x)` and `km.row_min(x)` are of a tile
+function that is called on whole tensors, as Komorebi-NN's formulas are: the value of the
+whole row each element stands in. A class reads a row itself, in the form above: there the
+four are refused with that way.
+
 **Row form in levels.** Several reductions, each `reduce_sum(..., exact=True)` along
 the row: a reduction whose argument reads a per-row value by `.col()` is a level after
 that value's, and each level is one pass over the row. Each per-row value read by

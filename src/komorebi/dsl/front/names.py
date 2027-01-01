@@ -504,6 +504,10 @@ NAMES = {
             ("reduce_sum", "a row's sum (the row form), reduce_sum(x, exact=)"),
             ("reduce_max", "a row's largest value (the row form)"),
             ("reduce_min", "a row's smallest value (the row form)"),
+            ("row_sum", "x's sum over its row, in a formula on whole tensors"),
+            ("row_mean", "x's mean over its row, in a formula on whole tensors"),
+            ("row_max", "the largest x of its row, in a formula on whole tensors"),
+            ("row_min", "the smallest x of its row, in a formula on whole tensors"),
             (
                 "lagging_max",
                 "a reference that moves only past a lag, lagging_max(m, r, lag) "
