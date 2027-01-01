@@ -9,6 +9,7 @@
 #include <nanobind/stl/shared_ptr.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/tuple.h>
+#include <nanobind/stl/unique_ptr.h>
 #include <nanobind/stl/vector.h>
 
 #include <algorithm>
@@ -82,6 +83,7 @@
 #include "komorebi/abi/km_abi.h"
 #include "km_dispatch.h"
 #include "komorebi/host/km_host_ring.hpp"
+#include "komorebi/host/km_window.h"
 
 namespace nb = nanobind;
 using tt::tt_metal::distributed::MeshDevice;
@@ -812,6 +814,108 @@ namespace {
         };
     }
 
+    // A write-combined window of this process onto `bytes` of a tile's memory. It goes
+    // before its card closes.
+    class Window {
+    public:
+        Window(tt::ChipId chip, uint32_t x, uint32_t y, uint64_t at, uint64_t bytes) {
+            auto& cluster = tt::tt_metal::MetalContext::instance().get_cluster();
+            window_ = cluster.get_driver()->get_tt_device(chip)->create_io_window(
+                tt::umd::TargetIoWindowConfig{
+                    .core_start = {x, y}, .addr = at, .noc = tt::umd::NocId::NOC0
+                },
+                tt::umd::HostIoWindowConfig{.mapping = tt::umd::HostMemoryCaching::WC},
+                tt::umd::IoOrdering::Strict
+            );
+            if (window_->get_size() < bytes) {
+                throw std::runtime_error("no window of that size onto a tile's memory");
+            }
+            bytes_ = bytes;
+        }
+
+        // (a KmWindowWrite, what it is called with), as numbers.
+        std::pair<uint64_t, uint64_t> port() const {
+            open();
+            return {
+                reinterpret_cast<uint64_t>(&store),
+                reinterpret_cast<uint64_t>(window_.get())
+            };
+        }
+
+        void write(uint64_t offset, Numbers words) const {
+            check(offset, words.size());
+            store(window_.get(), offset, words.data(), words.size());
+        }
+
+        std::vector<uint32_t> read(uint64_t offset, uint64_t count) const {
+            check(offset, count);
+            std::vector<uint32_t> words(count);
+            window_->read_block(offset, words.data(), count * 4);
+            return words;
+        }
+
+        void close() {
+            window_.reset();
+        }
+
+    private:
+        static void store(
+            void* window, uint64_t offset, const uint32_t* words, uint64_t count
+        ) {
+            static_cast<tt::umd::IoWindow*>(window)->write_block(
+                offset, words, count * 4
+            );
+            _mm_sfence();
+        }
+
+        void open() const {
+            if (!window_) {
+                throw std::runtime_error("the window is closed");
+            }
+        }
+
+        void check(uint64_t offset, uint64_t count) const {
+            open();
+            if (offset % 4 != 0 || offset > bytes_ || count > (bytes_ - offset) / 4) {
+                throw std::runtime_error("outside the window");
+            }
+        }
+
+        std::shared_ptr<tt::umd::IoWindow> window_;
+        uint64_t bytes_ = 0;
+    };
+
+    // Memory of this process mapped for a card until close(), before the card's own.
+    // A driver without an IOMMU maps one page at a time.
+    class HostMemory {
+    public:
+        HostMemory(tt::ChipId chip, uint64_t address, uint64_t bytes) {
+            auto& cluster = tt::tt_metal::MetalContext::instance().get_cluster();
+            held_ = (
+                cluster.map_sysmem_buffer(
+                    chip, reinterpret_cast<void*>(address), bytes, true
+                )
+            );
+            if (!held_->get_noc_address()) {
+                throw std::runtime_error("host memory has no address on the card");
+            }
+        }
+
+        uint64_t noc_address() const {
+            if (!held_) {
+                throw std::runtime_error("the host memory is not mapped any more");
+            }
+            return *held_->get_noc_address();
+        }
+
+        void close() {
+            held_.reset();
+        }
+
+    private:
+        std::unique_ptr<tt::umd::SysmemBuffer> held_;
+    };
+
     // An open card: the 1 x 1 mesh of the first visible device, opened as ttnn's
     // open_mesh_device opens it, with the program cache off; or an island of Islands.
     class Device {
@@ -976,6 +1080,33 @@ namespace {
             return (
                 reinterpret_cast<uintptr_t>(cluster.host_dma_address(0, dev->id(), 0))
             );
+        }
+
+        // (x, y, address): the PCIe tile's NoC coordinates, and the NoC address there
+        // of the host channel's first byte.
+        std::tuple<uint32_t, uint32_t, uint64_t> host_noc() const {
+            const auto id = chip(mesh())->id();
+            const auto& cluster = tt::tt_metal::MetalContext::instance().get_cluster();
+            const auto tile = (
+                cluster.get_soc_desc(id).get_cores(
+                    tt::CoreType::PCIE, tt::CoordSystem::TRANSLATED
+                )
+            );
+            return {
+                static_cast<uint32_t>(tile.front().x),
+                static_cast<uint32_t>(tile.front().y),
+                cluster.get_pcie_base_addr_from_device(id)
+            };
+        }
+
+        std::unique_ptr<Window> window(
+            uint32_t x, uint32_t y, uint64_t address, uint64_t bytes
+        ) const {
+            return std::make_unique<Window>(chip(mesh())->id(), x, y, address, bytes);
+        }
+
+        std::unique_ptr<HostMemory> map_host(uint64_t address, uint64_t bytes) const {
+            return std::make_unique<HostMemory>(chip(mesh())->id(), address, bytes);
         }
 
         // Waits until every launched program has finished.
@@ -3570,6 +3701,14 @@ NB_MODULE(_km_host, m) {
         },
         nb::arg("path")
     );
+    nb::class_<Window>(m, "Window")
+        .def("port", &Window::port)
+        .def("write", &Window::write, nb::arg("offset"), nb::arg("words"))
+        .def("read", &Window::read, nb::arg("offset"), nb::arg("count"))
+        .def("close", &Window::close);
+    nb::class_<HostMemory>(m, "HostMemory")
+        .def_prop_ro("noc_address", &HostMemory::noc_address)
+        .def("close", &HostMemory::close);
     nb::class_<Device>(m, "Device")
         .def(nb::init<std::optional<size_t>>(), nb::arg("worker_l1_size") = nb::none())
         .def_prop_ro("is_open", &Device::is_open)
@@ -3583,6 +3722,15 @@ NB_MODULE(_km_host, m) {
         .def("dram_core", &Device::dram_core, nb::arg("bank"))
         .def("dram_room", &Device::dram_room, nb::arg("size"), nb::arg("page_size"))
         .def("host_channel", &Device::host_channel)
+        .def("host_noc", &Device::host_noc)
+        .def(
+            "window",
+            &Device::window,
+            nb::arg("x"),
+            nb::arg("y"),
+            nb::arg("address"),
+            nb::arg("bytes")
+        ).def("map_host", &Device::map_host, nb::arg("address"), nb::arg("bytes"))
         // A std::shared_ptr<MeshDevice>, for native modules of their own that take
         // the device; the capsule's name is checked on the receiving side.
         .def(

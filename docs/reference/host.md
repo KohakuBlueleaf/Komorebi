@@ -694,6 +694,17 @@ island 0's channel, island 1's crossing by the page path, inside a loaded run.
 `session.device.mesh_capsule()` hands the device to a native module that takes it: a
 capsule named `komorebi.mesh_device` holding a `std::shared_ptr<MeshDevice>`.
 
+A native library that runs its own queue on an X280 needs less, and no tt-metal to build
+against. `session.device` (an island's: `session.island(i).device`) offers it:
+
+| Call | Gives |
+|---|---|
+| `window(x, y, address, bytes)` | a write-combined window of this process onto `bytes` at `address` of the tile at NoC (x, y): `write(offset, words)` of a uint32 array, `read(offset, count)`, and `port()`, a function and its first argument as two numbers; `komorebi/host/km_window.h` has the function's type, `KmWindowWrite` |
+| `map_host(address, bytes)` | memory of this process mapped for the card: its `noc_address`. Without an IOMMU one page at a time |
+| `host_noc()` | `(x, y, address)`: the PCIe tile, and the NoC address there of the host channel's first byte |
+
+The two objects have `close()`, to be called before the session closes.
+
 A `Tensor` has `address` (its address in every bank, or in every core's L1),
 `shape` (on the card, padded), `dtype`, `layout`, `page_bytes`, `aligned_page_bytes`,
 `pages`, `transposed_tiles`, `page_tiles`, `in_dram` (False for a tensor in L1, made with
