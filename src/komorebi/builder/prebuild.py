@@ -27,11 +27,13 @@ from komorebi.device.mock import (
     active,
     descriptor,
 )
+from komorebi.dsl.compile.records import Refused
 from komorebi.errors import KernelSizeError, L1BudgetError
 
 REFUSED = 75  # the script's exit: its load refused by size, the size now kept
 STOPPED = 76  # the script's exit: an error stopped it before its end (no prebuild)
 EXITED = 77  # the script's exit: non-zero, or its own failed assert, with no load built
+WRONG = 78  # the script's exit: a class of it was refused, as it will be again
 CUT = 400  # a stop's message is cut here, but for the compiler's first error line
 PASSES = 6  # passes at most: each opens at a size the passes before it did not
 LIMIT = (
@@ -98,7 +100,7 @@ def converge(one_pass, memory, log=lambda line: print(line, flush=True)):
     seen, passes = [], 1
     before = scripts_kept(memory)
     code = one_pass().returncode
-    while code == REFUSED or scripts_kept(memory) != before:
+    while code == REFUSED or (code != WRONG and scripts_kept(memory) != before):
         if code == REFUSED:
             lines = refusals_path(memory).read_text().splitlines()
             now = json.loads(lines[-1])
@@ -290,6 +292,9 @@ def main():
         line = next(
             (f.lineno for f in reversed(frames) if Path(f.filename) == script), "?"
         )
+        if isinstance(error, Refused):  # whole: it says what to write
+            print(f"{said}line {line} of the script: {error}", file=sys.stderr)
+            return WRONG
         what = cut(f"{type(error).__name__}: {error}")
         if isinstance(error, AssertionError) and Path(frames[-1].filename) == script:
             # its own assert, on zeros: a check of the script's, as its own exit

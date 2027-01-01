@@ -2,6 +2,8 @@
 so a reader of a MAD result waits behind other ready words (lower and the row forms
 both run it)."""
 
+import itertools
+
 from komorebi.dsl.tile.unit import OPS, WORK
 
 # each instruction's (reads, writes) by id while an interleave call runs: the pass
@@ -206,7 +208,12 @@ def _unit_after(unit, live, left, later, issue=False):
 
 
 def _pressure(code):
-    """The most work registers the allocator needs at one instruction of `code` (as
+    """The most work registers the allocator needs at one instruction of `code`."""
+    return max(live(code), default=0)
+
+
+def live(code):
+    """The work registers the allocator needs at each instruction of `code` (as
     `allocate` counts: a value whose last read is an instruction frees its register
     for that instruction's result)."""
     first, last = {}, {}
@@ -224,11 +231,7 @@ def _pressure(code):
         if end == i or v in _writes(code[end]):  # written there: held through it
             end += 1
         ends[end] += 1
-    most = live = 0
-    for i in range(len(code)):
-        live += starts[i] - ends[i]
-        most = max(most, live)
-    return most
+    return list(itertools.accumulate(s - e for s, e in zip(starts, ends[: len(code)])))
 
 
 def _work(value):

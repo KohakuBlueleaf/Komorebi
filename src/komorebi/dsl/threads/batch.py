@@ -16,7 +16,7 @@ from komorebi.dsl.front.names import spelling
 from komorebi.dsl.threads.front import F32, HALF, Array, type_of
 from komorebi.dsl.threads.graph import said_method
 from komorebi.dsl.threads.owner import km_name, returned, self_name
-from komorebi.dsl.tile.ir import INLINE_WAY
+from komorebi.dsl.tile.ir import HANDLER_WAYS
 
 FIRST = 3  # a question's word of its first value
 QUESTIONS = 32  # a tile's rows
@@ -81,7 +81,9 @@ def refused_here():
         yield
     except Refused as error:
         way = "work that part out in the thread, from the answer"
-        raise Refused(str(error).replace(INLINE_WAY, way)) from error
+        if error.instead not in HANDLER_WAYS:
+            raise
+        raise Refused(str(error).replace(error.instead, way)) from error
 
 
 def product_of(function):

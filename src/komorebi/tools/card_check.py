@@ -22,6 +22,7 @@ from pathlib import Path
 
 from komorebi import _env
 from komorebi.bench import power
+from komorebi.builder.prebuild import WRONG
 from komorebi.device import chips, kernel_buffer, mock, native, remembered
 from komorebi.islands import session as island_session
 from komorebi.program import overlay
@@ -195,6 +196,8 @@ def prebuild_failure(code, compiled, text):
     kernels were built. A prebuild that built no load (a stop at its first, a refusal
     it caught) built nothing for the card: its second pass compiling 0 proves nothing.
     A stop after loads built (the script's own check on the stand-in's zeros) counts."""
+    if code == WRONG:
+        return f"a class is refused: {first_error(text)}"
     if code not in PREBUILD_CODES:
         return f"exit {code} is not a prebuild's own; first error: {first_error(text)}"
     if compiled:

@@ -494,7 +494,7 @@ A tile read after the loop goes by its indices too:
 with a gate of one row:
 
 ```python
-        self.y.tiles[i, j] = self.r.tiles[i, j] + total * self.g.tiles[0, j].row()
+self.y.tiles[i, j] = self.r.tiles[i, j] + total * self.g.tiles[0, j].row()
 ```
 
 A thread may store several results, each once, a tile of each at `[i, j]`: they have one
@@ -502,8 +502,8 @@ shape, and each its own expression of at most 4 tiles. A sum or a read that seve
 made and cast once.
 
 ```python
-        self.y.tiles[i, j] = gated(up, gate)
-        self.z.tiles[i, j] = gate
+self.y.tiles[i, j] = gated(up, gate)
+self.z.tiles[i, j] = gate
 ```
 
 The report names each read and who shares it, the sums and the end:

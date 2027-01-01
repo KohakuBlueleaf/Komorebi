@@ -66,5 +66,7 @@ def built(cls):
 
 
 def test_a_field_read_whole_is_refused():
-    with pytest.raises(Refused, match=r"self.scale .* read by `scale.row\(\)` alone"):
+    with pytest.raises(
+        Refused, match=r"self.scale is read as a whole tile.* or `scale.row\(\)`"
+    ):
         built(Whole)

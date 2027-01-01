@@ -50,7 +50,9 @@ for name, fn in (("tanh", gelu_tanh), ("sigmoid", gelu_sigmoid), ("dim=-2", down
         print(f"{name}: BUILT")
     except Exception as e:  # noqa: BLE001
         text = str(e)
-        print(f"{name}: {type(e).__name__}: ...{text[text.index('tile compiler'):]}")
+        print(
+            f"{name}: {type(e).__name__}: ...{text[text.index('cannot be compiled'):]}"
+        )
 
 
 class Lines(km.Program):

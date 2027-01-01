@@ -232,7 +232,7 @@ def test_a_field_given_to_an_inner_call_is_the_composed_function_s():
     "cls,why",
     [
         (FieldAdded, "self.bias in a tile expression: a field is read by"),
-        (FieldWhole, r"self.bias in a call on a stream's tiles is a row"),
+        (FieldWhole, "self.bias is read as a whole tile, and beside a stream"),
     ],
 )
 def test_a_field_read_otherwise_is_refused(cls, why):

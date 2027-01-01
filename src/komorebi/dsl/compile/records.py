@@ -11,6 +11,8 @@ from komorebi.errors import ProgramError
 class Refused(ProgramError):
     """A line the compiler does not take: the line and what to write instead."""
 
+    why = instead = None
+
 
 class Unfit(Refused):
     """The buffers do not fit the indices or the L1: the build tries the next way of

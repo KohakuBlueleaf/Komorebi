@@ -88,5 +88,5 @@ def test_a_tile_function_no_card_takes_is_refused():
     with pytest.raises(km.ProgramError) as refusal:
         Sums.on_host(**given())
     text = str(refusal.value)
-    assert "Sums.net, line " in text and "the tile function summed" in text
+    assert "Sums.net, line " in text and "`: summed (line " in text
     assert "work that part out in the thread, from the answer" in text

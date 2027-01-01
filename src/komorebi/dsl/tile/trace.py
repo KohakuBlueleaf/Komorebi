@@ -4,13 +4,18 @@ runs on a device here. Moved from Kohaku-TT's `dsl/tile/trace.py` (same owner,
 Apache 2.0) with its names changed.
 """
 
+import functools
+import operator
+
 from komorebi.dsl.tile.ir import (
     BF16,
     F32,
+    SAID,
     Block,
     Grid,
     Int,
     Node,
+    PlanError,
     Range,
     Store,
     TensorParam,
@@ -386,6 +391,70 @@ Block.__abs__ = lambda self: _op("abs", self)
 Block.__getitem__ = _slice
 Block.__bool__ = lambda self: fail(
     f"a block has no Python truth value: use {WHERE} / km.maximum"
+)
+
+
+def _power(self, n):
+    if not isinstance(n, int) or not 1 <= n <= 8:
+        fail(f"x ** {n!r}: n is a whole number from 1 to 8", way=POWER_WAY)
+    return functools.reduce(operator.mul, [self] * n)
+
+
+class NotOfABlock(PlanError, AttributeError):
+    """A method of a torch tensor or a numpy array, asked of a block."""
+
+
+#: What is written for a torch function in a tile function, by its name.
+WRITTEN = {
+    **{
+        name: f"km.{name}(x)"
+        for name in (
+            *("exp", "exp2", "log", "sqrt", "rsqrt", "reciprocal", "sigmoid", "silu"),
+            *("tanh", "erf", "relu", "square", "floor"),
+        )
+    },
+    **{name: f"km.{name}(a, b)" for name in ("maximum", "minimum")},
+    **{"where": "km.where(a > b, x, y)", "abs": "abs(x)", "neg": "-x", "pow": "x ** 2"},
+    **{"add": "a + b", "sub": "a - b", "mul": "a * b", "div": "a / b"},
+    "gelu": "0.5 * x * (1 + km.erf(x * 0.70710678))",
+    "sum": "km.reduce_sum(row).col() in a class whose stream gives rows",
+}
+
+
+POWER_WAY = "write km.sqrt(x), km.reciprocal(x), or km.exp(km.log(x) * n) for x > 0"
+
+
+def _way(name):
+    """What is written for the torch function `name`."""
+    written = WRITTEN.get(name)
+    return f"write {written}" if written else "make it of km's functions"
+
+
+def _method(self, name):
+    if name.startswith("__"):
+        raise AttributeError(name)
+    error = NotOfABlock(
+        f"{SAID}what a tile function is given has no .{name} (at {caller_line()})"
+    )
+    error.way = _way(name)
+    raise error
+
+
+def _torch_function(cls, function, types, args=(), kwargs=None):
+    name = getattr(function, "__name__", str(function))
+    fail(
+        f"torch's {name} takes tensors, not what a tile function is given",
+        way=_way(name),
+    )
+
+
+Block.__pow__ = _power
+Block.__getattr__ = _method
+Block.__torch_function__ = classmethod(_torch_function)
+Block.__float__ = lambda self: fail(
+    "a tile function runs once, to be read: an element has no value in it yet, for "
+    "float(x) or math's functions",
+    way="write km.exp(x) and its like, and km.where(a > b, x, y) for a choice",
 )
 
 

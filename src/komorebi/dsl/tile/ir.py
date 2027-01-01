@@ -28,33 +28,42 @@ class PlanError(ValueError):
 
     way = None
 
+    def __str__(self):
+        said = super().__str__()
+        return f"{said}; {self.way}" if self.way else said
 
+
+SAID = "komorebi.dsl.tile: "  # in front of what the tile level says by itself
 INLINE_WAY = "write this body inline: km.cxx(..., gives=km.Tile)"
-# GELU's tanh form holds x across tanh's template; the sigmoid form does not
-TANH_WAY = (
-    "0.5 * (1 + tanh(z)) is sigmoid(2 * z), which builds: write "
-    "0.5 * x * (1 + km.tanh(z)) as x * km.sigmoid(2.0 * z)"
+ROW_WAY = (
+    "give the function a row of a stream of rows: for row in km.Stream(..., row=n), "
+    "n the tiles of a row"
 )
+SPLIT_WAY = (
+    "make it two functions: store what the first gives, as a result or in a field, "
+    "and finish it in the second"
+)
+HANDLER_WAYS = (INLINE_WAY, ROW_WAY, SPLIT_WAY)  # those a thread's lines cannot take
 
 
-def way_of(error, ir):
-    """The way a refusal of the tile compiler names: the error's own, the sigmoid form
-    when a function with a tanh runs out of work registers, else an inline body."""
-    if getattr(error, "way", None):
-        return error.way
-    if "more live values than the 8 work registers" in str(error) and any(
-        node.kind == "tanh" for node in ir.nodes()
-    ):
-        return TANH_WAY
-    return INLINE_WAY
+def way_of(error):
+    """What a refusal of the tile compiler says to write: its own, else an inline
+    body."""
+    return getattr(error, "way", None) or INLINE_WAY
+
+
+def reason_of(error):
+    """What a refusal of the tile compiler says, as part of another sentence."""
+    return str(error.args[0]).removeprefix(SAID)
 
 
 def caller_line():
-    """`file:line` of the first frame outside the komorebi.dsl package, or None."""
+    """`file:line` of the first frame outside the komorebi.dsl package, and outside
+    torch where one of its functions was called, or None."""
     frame = sys._getframe(1)
     while frame is not None:
         name = os.path.abspath(frame.f_code.co_filename)
-        if not name.startswith(_HERE):
+        if not name.startswith(_HERE) and f"{os.sep}torch{os.sep}" not in name:
             return f"{os.path.basename(name)}:{frame.f_lineno}"
         frame = frame.f_back
     return None
@@ -65,7 +74,7 @@ def fail(message, line=None, way=None):
     `way`: the tile-language way that builds, said in its place of the inline body's."""
     line = line or caller_line()
     at = f" (at {line})" if line else ""
-    error = PlanError(f"komorebi.dsl.tile: {message}{at}")
+    error = PlanError(f"{SAID}{message}{at}")
     error.way = way
     raise error
 
