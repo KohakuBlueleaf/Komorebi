@@ -5,8 +5,11 @@ import json
 import multiprocessing
 import sys
 import time
+from types import SimpleNamespace
 
 from komorebi.program import overlay
+from komorebi.program.addon import code as added
+from komorebi.program.addon import program as added_program
 
 TOOLS = r"""
 import os, re, sys, time
@@ -168,3 +171,52 @@ def test_two_trees_with_one_cache_each_get_their_own_part(tmp_path, monkeypatch)
     objects = [object_of(trees[0]), *inner]
     for tree, code in zip(trees, objects, strict=True):
         assert str(tree / "reader.cpp").encode() in code
+
+
+def test_a_class_put_back_on_two_islands_is_not_compiled_again(tmp_path, monkeypatch):
+    """A room of one class: each add is refused first, the other class taken out, and
+    the add made again, which gives the class its defines in another order."""
+    recipe, room, built = toolchain(tmp_path), [], []
+    for name in ("one", "other"):
+        (tmp_path / f"{name}.cpp").write_text(f"int {name}();\n")
+
+    def prepared(run, program, shift, island):
+        added_program.args_defines(program, run.cores)
+        given = overlay.declare(
+            program.name,
+            {"reader": tmp_path / f"{program.name}.cpp"},
+            2,
+            program.defines,
+        )
+        _, _, found = overlay.build_part_cached(
+            recipe, given, "reader", "reader", tmp_path / "cache"
+        )
+        if not found:
+            built.append(program.name)
+        if room and room != [program.name]:
+            raise added.RoomError("no room")
+
+    monkeypatch.setattr(added_program, "_prepared", prepared)
+    monkeypatch.setattr(
+        added_program, "_commit", lambda run, program, made: room.append(program.name)
+    )
+    monkeypatch.setattr(added_program, "next_field", lambda run: 1)
+    monkeypatch.setattr(added_program, "_shift_of", lambda runs, program: 0)
+    one, other = (
+        SimpleNamespace(
+            name=name, defines={"KM_OWN": 1}, args=True,
+            core_args=lambda core: ([core], [1], [2]),
+        )
+        for name in ("one", "other")
+    )  # fmt: skip
+    refused = 0
+    for program in (one, other, one, other):
+        while True:
+            try:
+                runs = [SimpleNamespace(cores=2)] * 2
+                added_program.add_islands(runs, program, [{"KM_TENSOR_TABLE": 1}] * 2)
+                break
+            except added.RoomError:
+                room.clear()
+                refused += 1
+    assert refused == 3 and built == ["one", "other"]

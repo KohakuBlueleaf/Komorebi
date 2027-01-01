@@ -506,8 +506,9 @@ def build_units(recipe, name, kernel, part, units, cache, slot_bytes=None):
     args, the entry a source's unit keeps or None)]: each compiled with the runtime's
     commands, linked at two bases and checked; kept by the units' texts, arguments and
     included files (overlay.kept_part)."""
+    named = [(text, overlay.by_name(given), *more) for text, given, *more in units]
     key = hashlib.sha256(
-        repr((recipe, units, overlay.builder_key(recipe), OWN_UNIT)).encode()
+        repr((recipe, named, overlay.builder_key(recipe), OWN_UNIT)).encode()
     )
     key.update((overlay.SCRIPT + recipe.provided()).encode())
     key.update(recipe.elf.read_bytes() + _env.code_key("merge.py").encode())
@@ -538,7 +539,8 @@ def compile_units(recipe, name, kernel, part, units, cache, slot_bytes, index):
     made = []
     for number, (text, defines, compile_args, keep) in enumerate(units):
         defines = {**base_defines, **defines}
-        key = hashlib.sha256(repr((recipe, defines, compile_args)).encode()).hexdigest()
+        given = (recipe, overlay.by_name(defines), compile_args)
+        key = hashlib.sha256(repr(given).encode()).hexdigest()
         name_of = f"{stem}-{number}-{key[:16]}-{overlay.text_key(text)}"
         wrapper = scratch / f"{name_of}.cpp"
         overlay.write_into(wrapper, text)

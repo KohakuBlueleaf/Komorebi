@@ -855,6 +855,12 @@ def part_defines(overlay, kernel):
     return defines, compile_args
 
 
+def by_name(defines):
+    """The defines as a key takes them: the same ones in another order (an add tried
+    again, a class put back) are the same build."""
+    return sorted(defines.items())
+
+
 # build_part's, since a load's line or an addon's (addon.code._builds) read it
 PARTS_BUILT = {"found": 0, "compiled": 0}
 
@@ -907,7 +913,7 @@ def compile_part(recipe, overlay, kernel, part, cache, slot_bytes, index, more=N
     defines = {**defines, **(more or {})}
     check_ring(overlay.name, part, recipe, defines)
     recipe_key = hashlib.sha256(
-        repr((recipe, defines, compile_args, builder_key(recipe))).encode()
+        repr((recipe, by_name(defines), compile_args, builder_key(recipe))).encode()
     ).hexdigest()[:16]
     source = Path(overlay.sources[kernel]).resolve()
     text = wrapper_text(overlay, part, source)
@@ -1021,7 +1027,7 @@ def built_key(recipe, overlay, kernel):
             (
                 str(Path(overlay.sources[kernel]).resolve()),
                 recipe,
-                defines,
+                by_name(defines),
                 compile_args,
                 SCRIPT + recipe.provided(),
                 builder_key(recipe),
