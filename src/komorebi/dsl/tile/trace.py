@@ -696,7 +696,7 @@ def _row(op, x):
     them. Only a formula on whole tensors knows its rows: refused in a class."""
     if _STACK and _STACK[-1] is not None:
         fail(f"row_{op} is of a formula on whole tensors", way=ROW_WAY)
-    return _op("row", x, op=op)
+    return _op("row_stat", x, op=op)
 
 
 def row_sum(x):
