@@ -2,8 +2,9 @@
 words that keep one for as long as a run lasts."""
 
 import subprocess
+from pathlib import Path
 
-from test_ordered import ROOT
+ROOT = Path(__file__).resolve().parents[3]
 
 PROGRAM = r"""
 #include <cstdio>
