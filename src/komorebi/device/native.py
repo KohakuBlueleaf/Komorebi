@@ -142,6 +142,8 @@ def _tree(tree):
             f"set {_env.HOME_VARIABLE} to a built tt-metal tree, or install "
             f"{_env.RUNTIME_SOURCE} (pip install 'komorebi-tt[runtime]')"
         )
+    if source == _env.RUNTIME_SOURCE:
+        _refuse_other_runtime()  # before "kmr setup", which would fetch for it
     if source == _env.RUNTIME_SOURCE and _env.x280_compiler(tree) is None:
         raise build.BuildError(
             f"{tree} has no RISC-V compiler yet: run `kmr setup` once (it fetches the "
@@ -257,14 +259,23 @@ def prebuilt_module():
             "this komorebi-tt is installed from its sources, without the host module "
             f"that runs on {_env.RUNTIME_SOURCE}: install its wheel, {other}"
         )
-    wanted = prebuilt.with_name(RUNTIME_FILE).read_text().strip()
-    there = _env.runtime_version()
+    _refuse_other_runtime()
+    return prebuilt
+
+
+def _refuse_other_runtime():
+    """A BuildError where the packaged module names a runtime that is not the one
+    installed. Nothing where there is no module (a clone, a wheel of sources alone)."""
+    named = _env.package_directory() / RUNTIME_FILE
+    if not named.is_file():
+        return
+    wanted, there = named.read_text().strip(), _env.runtime_version()
     if there != wanted:
         raise build.BuildError(
             f"this komorebi-tt runs on {_env.RUNTIME_SOURCE} {wanted}, and {there} is "
-            f"installed: pip install {_env.RUNTIME_SOURCE}=={wanted}, {other}"
+            f"installed: pip install {_env.RUNTIME_SOURCE}=={wanted}, or set "
+            f"{_env.HOME_VARIABLE} to a built tt-metal tree"
         )
-    return prebuilt
 
 
 def module_path(tree=None):
