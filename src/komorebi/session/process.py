@@ -276,13 +276,28 @@ def card_ready(cards, root=None, dev=None):
         return
     states = card_states(todo, root, dev)
     for card in todo:
-        said = card_problems(states[card])
+        state = states[card]
+        said = card_problems(state)
         if said:
+            if state["entry"] or state["node_exists"]:
+                remedy = reset(card, state)
+            else:  # no such card here: a reset mends nothing
+                remedy = (
+                    f"this host has the cards {card_entries(root, dev)}: name one of "
+                    "those (TT_VISIBLE_DEVICES), or check that the driver is loaded"
+                )
             raise CardNotReady(
                 f"card {card} is not ready: {'; '.join(said)} (the open would hang or "
-                f"fail): {reset(card, states[card])}",
+                f"fail): {remedy}",
                 card=card,
-                state=states[card],
+                state=state,
+            )
+        if least := chips.firmware_too_old(state["type"], state["firmware"]):
+            raise CardNotReady(
+                f"card {card} has firmware {state['firmware']} and needs {least} or "
+                "later: update it with Tenstorrent's tt-flash or installer",
+                card=card,
+                state=state,
             )
         _READY.add(card)
 

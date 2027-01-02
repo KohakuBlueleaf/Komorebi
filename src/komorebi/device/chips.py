@@ -327,6 +327,24 @@ CARD_TYPES = {
 }
 
 
+# The oldest firmware bundle (tt_fw_bundle_ver) the pinned tt-metal states it runs on,
+# by architecture (its INSTALLING.md); an architecture not listed is not held to one.
+LEAST_FIRMWARE = {"blackhole": (19, 8, 1)}
+
+
+def firmware_too_old(card_type, firmware):
+    """The oldest firmware for a card of `card_type` when `firmware` ("19.13.1.0") is
+    older, as "19.8.1"; None where it is new enough, or either is not known."""
+    for prefix, arch in CARD_TYPES.items():
+        if card_type and card_type.startswith(prefix):
+            least = LEAST_FIRMWARE.get(arch)
+            parts = (firmware or "").split(".")[:3]
+            known = len(parts) == 3 and all(p.isdigit() for p in parts)
+            if least and known and tuple(map(int, parts)) < least:
+                return ".".join(map(str, least))
+    return None
+
+
 def card_arch(card_type):
     """The architecture of the driver's card type `card_type` ("p150a": its prefix);
     KomorebiError for a type not listed."""

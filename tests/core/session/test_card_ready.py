@@ -120,6 +120,20 @@ def test_the_preflight_refuses_a_card_not_ready_and_waits_once_a_card(driver):
     assert len(driver.waits) == 30 + 1  # the frozen card's whole wait, then one
 
 
+def test_the_preflight_says_what_a_card_that_is_not_there_or_too_old_needs(driver):
+    old = {**LIVE, "tt_fw_bundle_ver": "19.8.0.0"}
+    driver.live.append(fake_card(driver.root, 0, files=old))
+    with pytest.raises(km.CardNotReady) as said:
+        process.card_ready([0])
+    assert str(said.value).startswith(
+        "card 0 has firmware 19.8.0.0 and needs 19.8.1 or later: update it"
+    )
+    with pytest.raises(km.CardNotReady) as said:
+        process.card_ready([7])
+    assert "this host has the cards [0]" in str(said.value)
+    assert "tt-smi -r" not in str(said.value)
+
+
 def test_the_preflight_passes_the_stand_in_card(driver, monkeypatch):
     monkeypatch.setenv(mock.ACTIVE, "1")  # a prebuild: no driver files at all
     process.card_ready([0, 1])

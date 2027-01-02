@@ -1091,7 +1091,7 @@ All derive from `km.KomorebiError`.
 | Error | When | Facts it carries |
 |---|---|---|
 | `CardBusy` | `Session.open`: another live process holds the card (below) | `pid` of the holder |
-| `CardNotReady` | `Session.open` and the open over several cards, before tt-metal's: the card's sysfs entry or device node is missing, or its heartbeat did not advance in 0.3 s (below) | `card`; `state`: what was read |
+| `CardNotReady` | `Session.open` and the open over several cards, before tt-metal's: the card's sysfs entry or device node is missing, its heartbeat did not advance in 0.3 s, or its firmware is too old (below) | `card`; `state`: what was read |
 | `ChipsHidden` | the open over several cards: `TT_VISIBLE_DEVICES` hides chips of the machine and tt-metal cannot make one fabric mesh of the chips left ([hazard](hazards.md#a-galaxy-session-with-tt_visible_devices-set-to-some-of-its-chips)); tt-metal's failure chained | `hidden`, `visible`: the cards |
 | `ProgramError` | a kernel did not compile or the launch failed | the build message |
 | `L1BudgetError` | the buffers, control blocks and overlay slots do not fit a core's L1; a `ProgramError` | `table`: the L1 budget table of a core; `taken`: the bytes of its row "L1 held by the session" |
@@ -1130,7 +1130,9 @@ driver files (`/sys/class/tenstorrent/tenstorrent!N/` and `/dev/tenstorrent/N`, 
 same as `kmr doctor`): a card whose sysfs entry or device node is missing, or whose
 heartbeat (`tt_heartbeat`, about 10 counts a second on a live card) did not advance
 within 0.3 s, is refused with `km.CardNotReady` naming the card, what was read and the
-reset to take. A process checks a card once, at its first open, waiting until every
+reset to take; for a card that is not there, the cards that are. A Blackhole whose firmware
+bundle (`tt_fw_bundle_ver`) is older than 19.8.1, the oldest that tt-metal 0.81.1 states, is
+refused the same way, with the version it has and the one it needs. A process checks a card once, at its first open, waiting until every
 card's heartbeat of that open has advanced (at most 0.1 s on live cards); a later open
 of it in that process does not wait again. The
 stand-in card of `kmr prebuild` (and a script's own mock cluster) is not checked: no
