@@ -45,8 +45,10 @@ int main() {
                 for (uint32_t way = 0; way < 2; way++) {
                     const uint32_t to = 0xf6adfe80u, by = (pages ^ other) << shift;
                     const uint32_t made[16] = {
-                        447785u, 0xf6977e80u, 0x800u, 0u, pages, 0xb000cu, to, 0x179bc0u,
-                        1u, 0u, 1u, 0u, 0x300u, 0x1d4u, 0u, 0u
+                        447785u, 0xf6977e80u, 0x800u, 0u,
+                        pages, 0xb000cu, to, 0x179bc0u,
+                        1u, 0u, 1u, 0u,
+                        0x300u, 0x1d4u, 0u, 0u
                     };
                     uint32_t old[16];
                     for (int w = 0; w < 16; w++) {
@@ -59,11 +61,12 @@ int main() {
                     const uint32_t end = km::line_end(made, made[0]);
                     for (int parts = 1; parts < 8; parts++) {
                         for (int w = 0; w < 16; w++) {
-                            line[w] = w >= 4 && parts >> (w / 4 - 1) & 1 ? old[w] : made[w];
+                            const bool is_old = w >= 4 && parts >> (w / 4 - 1) & 1;
+                            line[w] = is_old ? old[w] : made[w];
                         }
                         const bool same = (parts & 1) == 0;  // the rest is alike
                         if (!same && km::line_end(line, made[0]) == end) {
-                            std::printf("a torn line passes: %%u for %%u pages\n", other, pages);
+                            std::printf("a torn line passes: %%u, %%u\n", other, pages);
                             return 1;
                         }
                     }
