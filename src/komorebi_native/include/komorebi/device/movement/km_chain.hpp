@@ -1537,7 +1537,16 @@ namespace km {
     bool chain_marks_zero(const Writer& writer, uint32_t record) {
         const uint32_t due = *chain_word(kChainMarksDue + 4 * (record & 1u));
         const uint32_t at = chain_marks_at(record);
-        if (!chain_reached(writer, at, due, kStWriter)) {
+        const uint32_t code = writer.poll_at(
+            kWhereData,
+            [&] {  // a count, which may be 0: no tag, so not chain_reached
+                invalidate_l1_cache();
+                return *chain_word(at) >= due;
+            },
+            writer.args().wait_limit
+        );
+        if (code != kGaveNone) {
+            writer.gave_up(kStWriter, code, kWhereData, 0xC1u, due);
             return false;
         }
         volatile tt_l1_ptr uint32_t* marks = chain_word(at);

@@ -79,6 +79,40 @@ int main() {
 }
 """
 
+# A record's marks word is a count, and none may be due: no tag's comparison.
+MARKS = r"""
+#include <cstdint>
+#include <cstdio>
+#define tt_l1_ptr
+constexpr uint32_t kChainMarksDue = 0, kGaveNone = 0, kGaveLimit = 1, kGaveBadItem = 2;
+constexpr uint32_t kStWriter = 0, kWhereData = 0, kWherePort = 0;
+uint32_t words[3];  // the marks due of records 0 and 1, the marks that came
+inline volatile uint32_t* chain_word(uint32_t at) { return words + at / 4; }
+inline uint32_t chain_marks_at(uint32_t) { return 8; }
+inline void invalidate_l1_cache() {}
+struct Writer {
+    struct Arguments { uint32_t wait_limit; };
+    Arguments args() const { return {1}; }
+    template <typename Ready>
+    uint32_t poll_at(uint32_t, Ready ready, uint32_t) const {
+        return ready() ? kGaveNone : kGaveLimit;
+    }
+    void gave_up(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) const {}
+};
+CODE
+int main() {
+    for (uint32_t due = 0; due < 4; due++) {
+        for (uint32_t came = 0; came < 4; came++) {
+            words[0] = 9, words[1] = due, words[2] = came;
+            if (chain_marks_zero(Writer(), 1) != (came == due)) {
+                return printf("%u marks of %u\n", came, due), 1;
+            }
+        }
+    }
+    return 0;
+}
+"""
+
 
 def run(folder, source):
     (folder / "numbers.cpp").write_text(source)
@@ -99,4 +133,13 @@ def test_a_chains_tags_say_nothing_of_an_older_chain(tmp_path):
     begin = text.index("inline uint32_t chain_tag(")
     end = text.index("}", text.index("inline bool chain_said(")) + 1
     ran = run(tmp_path, CHAIN.replace("CODE", text[begin:end]))
+    assert ran.returncode == 0, ran.stdout
+
+
+def test_a_record_that_waits_for_no_mark_goes_on(tmp_path):
+    header = ROOT / "src/komorebi_native/include/komorebi/device/movement/km_chain.hpp"
+    text = header.read_text()
+    begin = text.index("template <typename Writer>\n    bool chain_marks_zero(")
+    end = text.index("\n    }\n", begin) + 6
+    ran = run(tmp_path, MARKS.replace("CODE", text[begin:end]))
     assert ran.returncode == 0, ran.stdout
