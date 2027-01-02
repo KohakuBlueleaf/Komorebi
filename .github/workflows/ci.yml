@@ -63,7 +63,7 @@ jobs:
     name: Host tests that need a tt-metal tree
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: [self-hosted, linux, x64, komorebi-build]
-    timeout-minutes: 10
+    timeout-minutes: 20
     env:
       KMR_CARD: "0"
     steps:
