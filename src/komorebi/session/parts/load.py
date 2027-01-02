@@ -97,6 +97,7 @@ class LoadMixin:
         self.link_plan = None  # Session.load's `link`
         self.link_plans = None  # per island LinkPlan of a load over a split card
         self.packet = 0  # an island session's link packet bytes (0: none)
+        self.link_chunk_most = kernel_module.LINK_CHUNK_MOST  # the islands' least
         self.tensor_table = 0  # its tensor table's L1 address (load's `tensors`)
         self._starting = None  # the Dispatch of a load before its Run exists
 
@@ -120,6 +121,7 @@ class LoadMixin:
             link_plan=self.link_plan,
             link_plans=self.link_plans,
             packet=self.packet,
+            link_chunk_most=self.link_chunk_most,
             tensor_table=self.tensor_table,
             page_bounds=self.page_bounds,
             slow_code=self.slow_code,

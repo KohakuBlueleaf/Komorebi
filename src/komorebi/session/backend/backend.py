@@ -747,7 +747,7 @@ class _Backend:
         return [("KM_LINK_QUEUE", "1")]
 
     def _link_chunk(self, program, cores, apart=0):
-        """A link CPU's own chunk (bytes; 0: none): at most LINK_CHUNK_MOST, at least
+        """A link CPU's own chunk (bytes; 0: none): at most link_chunk_most, at least
         link_chunk_least, whole 64 KiB, two in what a link core has left after the
         program's buffers (unless `apart`), the transfer buffer, what the session keeps
         and the put queue."""
@@ -771,7 +771,7 @@ class _Backend:
             - kernel_module.LINK_CHUNK_MARGIN
         )
         chunk = min(
-            kernel_module.LINK_CHUNK_MOST, max(spare, 0) // 2 // (64 << 10) * (64 << 10)
+            self.card.link_chunk_most, max(spare, 0) // 2 // (64 << 10) * (64 << 10)
         )
         least = kernel_module.link_chunk_least(self.card.packet or 0)
         return chunk if chunk >= least else 0  # else no ring: the transfer chunk's

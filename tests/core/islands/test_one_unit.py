@@ -28,7 +28,8 @@ INTERNAL = {
     Session: {
         "grid_timeout", "island", "keep", "kept_run", "kernel_followed", "l1_held",
         "l1_rows", "l1_taken", "load_kept", "unload",
-        "largest_page", "link_area", "link_plan", "link_plans", "load_islands",
+        "largest_page", "link_area", "link_chunk_most", "link_plan", "link_plans",
+        "load_islands",
         "log_given", "page_bounds", "page_bounds_list", "slow_code", "stuck",
         "tensor_table", "transfer_chunk", "transfer_cores", "transfer_cycles",
     },

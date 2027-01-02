@@ -74,6 +74,24 @@ def check_link_blocks(ports):
         )
 
 
+class ChunksApart(Exception):
+    """A load whose islands' link cores have chunks of different sizes, each what its
+    program leaves: loaded again with `least` for all (a put goes into the far one)."""
+
+    def __init__(self, least):
+        super().__init__(f"link chunks of {least:,} B on every island")
+        self.least = least
+
+
+def chunks_apart(places):
+    """The least chunk of the islands' put queues (check_link_queues' places) where the
+    queues lie at one offset and only the chunks differ; else None."""
+    seen = {place for place in places if place is not None}
+    if len(seen) > 1 and len({offset for offset, _ in seen}) == 1:
+        return min(chunk for _, chunk in seen)
+    return None
+
+
 def check_link_queues(places):
     """Refuses islands whose link cores' put queues (offset from their buffers' base,
     chunk bytes) differ: a sender writes its lines' arrival at its own queue's place."""
@@ -633,6 +651,22 @@ class LoadMixin:
         return self._load_cards(program, options)
 
     def _load_cards(self, program, options):
+        """_load_islands(), a second time with one size for every island's link chunks
+        where the first gave them different ones."""
+        try:
+            return self._load_islands(program, options)
+        except ChunksApart as apart:
+            kept = [session.link_chunk_most for session in self.sessions]
+            self.log(f"{apart}: loaded again")
+            try:
+                for session in self.sessions:
+                    session.link_chunk_most = apart.least
+                return self._load_islands(program, options)
+            finally:
+                for session, most in zip(self.sessions, kept):
+                    session.link_chunk_most = most
+
+    def _load_islands(self, program, options):
         """load() over cards (or one card's one island): each island's Session.load
         in turn, an IslandRun over them; kernel_buffer.Resize when the cards follow
         kernels over their buffer (_follow)."""
@@ -704,9 +738,11 @@ class LoadMixin:
                         )
                         error = second_link_refusal(error, name, links) or error
                     raise island_run._named(error, island) from None
-            check_link_queues(
-                [getattr(run.backend, "link_queue_at", None) for run in runs]
-            )
+            places = [getattr(run.backend, "link_queue_at", None) for run in runs]
+            least = chunks_apart(places)
+            if least is not None:
+                raise ChunksApart(least)
+            check_link_queues(places)
             check_link_blocks([getattr(run, "port", None) for run in runs])
             if mock.active():  # every island built: a mock run for the launch
                 self.run = mock.Run(

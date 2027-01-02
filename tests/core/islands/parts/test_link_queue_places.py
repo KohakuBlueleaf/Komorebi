@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from komorebi.errors import KomorebiError
-from komorebi.islands.parts.load import check_link_queues
+from komorebi.islands.parts.load import check_link_queues, chunks_apart
 from komorebi.program import several as programs
 from komorebi.session.backend import backend as card_backend
 
@@ -39,3 +39,11 @@ def test_equal_queues_and_no_queue_pass():
 def test_queues_at_different_places_are_refused_naming_both():
     with pytest.raises(KomorebiError, match=r"\(103616, 0\), \(103872, 0\)"):
         check_link_queues([(103872, 0), (103616, 0)])
+
+
+def test_chunks_of_two_sizes_at_one_offset_become_the_least():
+    assert chunks_apart([(10944, 524288), (10944, 458752)]) == 458752
+    assert chunks_apart([(10944, 524288), None, (10944, 0)]) == 0
+    assert chunks_apart([(10944, 524288), (10944, 524288)]) is None
+    assert chunks_apart([(103872, 524288), (103616, 458752)]) is None
+    assert chunks_apart([None, None]) is None

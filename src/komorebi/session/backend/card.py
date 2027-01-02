@@ -20,6 +20,7 @@ class Card(NamedTuple):
     link_plan: Any  # Session.load's `link`
     link_plans: Any  # per island LinkPlan of a load over a split card
     packet: int  # an island session's link packet bytes (0: none)
+    link_chunk_most: int  # of a link core's own chunk (kernels.py LINK_CHUNK_MOST)
     tensor_table: int  # its tensor table's L1 address (load's `tensors`)
     page_bounds: int  # the most a load's list of page bounds holds (0: none)
     slow_code: bool  # slots may end above L1_FAST_CODE
