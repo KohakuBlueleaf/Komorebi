@@ -514,8 +514,11 @@ namespace km {
     // so a copy read as the line lands fails when any word in it is the old line's.
     constexpr uint32_t kLineFirst = KM_ASK_NUMBER + 1, kLineLast = KM_ASK_END;
 
-    // A line's last word (KM_ASK_END): its number folded with its other words, each
-    // rotated; one word changed always changes it. A torn copy fails it, is read again.
+    // A line's last word (KM_ASK_END): its number folded with its other words. A word
+    // goes in by a product, whose bits the next step spreads: with rotations and xor
+    // alone two old words of a torn copy can cancel, as a count of pages and an address
+    // that grows with it do. One word changed always changes it. A torn copy fails it,
+    // is read again.
     template <typename Words>
     inline uint32_t line_end(const Words& line, uint32_t number) {
         uint32_t words[kLineLast];
@@ -526,7 +529,8 @@ namespace km {
         uint32_t check = number;
 #pragma GCC unroll 14
         for (uint32_t w = kLineFirst; w < kLineLast; w++) {
-            check = (check << 5 | check >> 27) ^ words[w];
+            check = (check ^ words[w]) * 0x9E3779B1u;
+            check ^= check >> 16;
         }
         return check;
     }
