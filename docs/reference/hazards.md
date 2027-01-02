@@ -2097,10 +2097,17 @@ again and counts nothing).
 service's slots.
 
 **The guard.** In the runtime, a line's last word is its number folded with every other
-word (1 to 14, each rotated before it is added by exclusive or), and every reader takes
-a line only when that word checks, whether it reads across or in its own L1; a copy with
-any one word old always fails it and is read again, as a line not yet landed is (with
-several words old, it passes by chance once in 2^32 copies). A line changed in place (a
+word (1 to 14, each added by exclusive or, then a product and a shift), and every reader
+takes a line only when that word checks, whether it reads across or in its own L1; a copy
+with any one word old always fails it and is read again, as a line not yet landed is
+(with several words old, it passes by chance once in some 2^32 copies). Until 2027-01-03
+each word was only rotated by 5 before its exclusive or. Two old words then cancel where
+the one's difference is the other's shifted, and a line's middle 16 bytes hold both a
+count of pages and an address, which in tensors side by side grows with it. Such a copy
+passed once in some 500,000 puts of mixed sizes between two cards: a page CPU sent the
+older line's share (128 pages of 512 were to be its own, it sent 32, and the put was
+given up after its time limit), or its pages to the older line's address, which nothing
+told. A line changed in place (a
 put confirmed with no page, a far line spoiled or done, a delivery's pieces) is sealed
 again. A packet of commands across (128 bytes, the X280 dispatchers' link) carries its
 number in every 16-byte row that holds words, and the link core that sends it and the

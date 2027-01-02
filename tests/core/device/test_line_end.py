@@ -1,6 +1,6 @@
 """A line's last word as an X280 rank seals it (kmx_line.h, C) against the one the link
-cores check it with (km_pages.hpp line_end, C++): the two folds agree on every line
-(no card)."""
+cores check it with (km_pages.hpp line_end, C++): the two folds agree on every line,
+and no line of which a part is an older one's passes (no card)."""
 
 import random
 import re
@@ -36,6 +36,41 @@ int main() {
             return 1;
         }
     }
+    // A line read as it lands over an older one: any of its four parts of 16 bytes
+    // still the older one's, whose address differs from its own by its pages times a
+    // power of two, as addresses of tensors do.
+    for (uint32_t pages = 1; pages <= 512; pages++) {
+        for (uint32_t other = 1; other <= 512; other += 1 + other / 8) {
+            for (uint32_t shift = 0; shift < 22 && other != pages; shift++) {
+                for (uint32_t way = 0; way < 2; way++) {
+                    const uint32_t to = 0xf6adfe80u, by = (pages ^ other) << shift;
+                    const uint32_t made[16] = {
+                        447785u, 0xf6977e80u, 0x800u, 0u, pages, 0xb000cu, to, 0x179bc0u,
+                        1u, 0u, 1u, 0u, 0x300u, 0x1d4u, 0u, 0u
+                    };
+                    uint32_t old[16];
+                    for (int w = 0; w < 16; w++) {
+                        old[w] = made[w];
+                    }
+                    old[0] -= 512u;
+                    old[1] -= by;
+                    old[4] = other;
+                    old[6] = way == 0 ? to ^ by : to - by;
+                    const uint32_t end = km::line_end(made, made[0]);
+                    for (int parts = 1; parts < 8; parts++) {
+                        for (int w = 0; w < 16; w++) {
+                            line[w] = w >= 4 && parts >> (w / 4 - 1) & 1 ? old[w] : made[w];
+                        }
+                        const bool same = (parts & 1) == 0;  // the rest is alike
+                        if (!same && km::line_end(line, made[0]) == end) {
+                            std::printf("a torn line passes: %%u for %%u pages\n", other, pages);
+                            return 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
     std::printf("ok\n");
     return 0;
 }
@@ -54,7 +89,7 @@ def device_fold():
 
 
 @pytest.mark.skipif(shutil.which("c++") is None, reason="needs a C++ compiler")
-def test_the_x280_fold_is_the_link_cores_fold(tmp_path):
+def test_the_folds_agree_and_no_torn_line_passes(tmp_path):
     source = tmp_path / "fold.cpp"
     source.write_text(MAIN % (device_fold(), random.getrandbits(31)))
     exe = tmp_path / "fold"
